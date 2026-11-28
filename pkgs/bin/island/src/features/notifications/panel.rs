@@ -285,7 +285,7 @@ impl Notifications {
             on_select: p.on_local_with::<Self, usize>(|_, cards, tab| {
                 cards.show_earlier_view(tab == 1);
             }),
-            pick: Some(pick),
+            picks: vec![pick],
             segments: None,
             field: None,
             buttons: Vec::new(),

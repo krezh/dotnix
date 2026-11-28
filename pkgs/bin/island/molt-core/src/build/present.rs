@@ -283,7 +283,7 @@ fn list(build: &Build, limit: usize, now: Instant, units: &dyn Units) -> ListVie
         }
     }
     ListView {
-        title: format!("{title} · {}", rows.len()),
+        title: title.to_owned(),
         tabs,
         tab,
         query: build.query.clone(),

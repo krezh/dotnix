@@ -160,6 +160,7 @@ impl Session {
             menu: None,
             end: false,
             fill: true,
+            labels: false,
         });
         let blocks = vec![hero, progress, rows(exit, leaving.total), buttons];
         Some(PanelView {

@@ -1,14 +1,22 @@
+use std::time::Duration;
+
 use super::{
     Ai,
     cite::{self, Cited},
-    conversation::{Chat, Line, MODELS, Steps, model_name},
-    harness,
+    context::{self, Look as Marked, Offer},
+    conversation::{Chat, EFFORTS, Line, MODELS, Steps, effort_name, model_name},
+    harness, keys,
+    starters::{self, Glyph},
     state::{self, State},
     view::View,
 };
 use crate::{
-    components::{card, item, tabs},
-    copy,
+    components::{
+        card::{self, FrameView, Look, Motion},
+        item::Trail,
+        tabs,
+    },
+    compositor, copy,
     features::PanelCx,
     launch, markdown,
     panel::{
@@ -20,14 +28,27 @@ use crate::{
     units::plural,
 };
 
+/// The field's words while a picked question types itself in, asking to be drawn again until
+/// all of it shows.
+fn typed(view: &View, p: &PanelCx<'_>) -> String {
+    let Some(started) = view.typing else {
+        return view.draft.clone();
+    };
+    let count = view.draft.chars().count();
+    let done = started.elapsed().as_secs_f32() / TYPING.as_secs_f32();
+    let shown = ((done * count as f32).ceil() as usize).min(count);
+    if shown < count {
+        p.redraw_in(TYPING_STEP);
+    }
+    view.draft.chars().take(shown).collect()
+}
+
 const INPUT_LINES: usize = 6;
 const LEAD: f32 = 40.0;
-/// Ways to start, each filling the field with the start of a question.
-const STARTERS: [(&str, &str); 3] = [
-    ("Explain a command", "Explain what this command does: "),
-    ("Write a jq filter", "Write a jq filter that "),
-    ("Ask about Nix", "In Nix, how do I "),
-];
+/// How long a picked question takes to type itself into the field.
+const TYPING: Duration = Duration::from_millis(600);
+/// How often the field shows more of it meanwhile.
+const TYPING_STEP: Duration = Duration::from_millis(16);
 
 /// Its marks as styles, each `[n]` raised in teal and opening source n when there is one, and all
 /// of it bold when `strong`.
@@ -178,17 +199,42 @@ fn detail(steps: &Steps, p: &PanelCx<'_>) -> Option<Detail> {
     })
 }
 
-/// Who answered, and how long it took or that it is still writing.
-fn overline(line: &Line, streaming: bool, activity: Option<&str>) -> String {
-    let model = model_name(line.model);
-    match (streaming, line.took_ms) {
-        (true, _) => format!("{model} · {}…", activity.unwrap_or("writing")),
-        (false, Some(took)) => format!("{model} · {:.1}s", took as f64 / 1000.0),
-        (false, None) => model.to_owned(),
+/// Who answered, and how long it took or that it is still writing; and, said fainter, that it
+/// was stopped.
+fn overline(line: &Line, streaming: bool, activity: Option<&str>) -> (String, Option<String>) {
+    let model = format!("{} · {}", model_name(line.model), effort_name(line.effort));
+    match (streaming, line.stopped, line.took_ms) {
+        (true, _, _) => (format!("{model} · {}…", activity.unwrap_or("writing")), None),
+        (false, true, _) => (format!("{model} ·"), Some("stopped".to_owned())),
+        (false, false, Some(took)) => (format!("{model} · {:.1}s", took as f64 / 1000.0), None),
+        (false, false, None) => (model, None),
     }
 }
 
-fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
+/// Your question with Copy under it, and Edit on the last; they show on the last, and on any other
+/// the pointer came onto, while nothing is on its way or being edited.
+fn mine(chat: &Chat, view: &View, index: usize, line: &Line, p: &PanelCx<'_>) -> Turn {
+    let last = chat.lines.iter().rposition(|line| line.mine) == Some(index);
+    let mut actions = Vec::new();
+    if last {
+        let text = line.text.clone();
+        actions.push((
+            "Edit".into(),
+            p.on_local::<Ai>(move |_, view| view.edit(index, text.clone())),
+        ));
+    }
+    actions.push(("Copy".into(), copier(line.text.clone())));
+    Turn::Mine {
+        text: Text::new(Tone::Reading, line.text.clone()),
+        actions,
+        shown: !chat.busy
+            && view.editing.is_none()
+            && (last || view.hovered_mine == Some(index)),
+        on_hover: Some(p.on_local::<Ai>(move |_, view| view.hovered_mine = Some(index))),
+    }
+}
+
+fn turns(chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Turn> {
     let count = chat.lines.len();
     let mut turns: Vec<Turn> = chat
         .lines
@@ -196,7 +242,7 @@ fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
         .enumerate()
         .map(|(index, line)| {
             if line.mine {
-                return Turn::Mine(Text::new(Tone::Reading, line.text.clone()));
+                return mine(chat, view, index, line, p);
             }
             let last = index + 1 == count;
             let streaming = chat.busy && last;
@@ -205,6 +251,9 @@ fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
                 actions.push(("Copy".into(), copier(markdown::plain(&line.text))));
                 if last && chat.error.is_some() {
                     actions.push(("Retry".into(), p.call::<Ai>(Ai::chat_retry)));
+                }
+                if last && !chat.busy {
+                    actions.push(("Terminal".into(), p.call::<Ai>(Ai::chat_hand_off)));
                 }
             }
             let (body, cited) = cite::split(&line.text);
@@ -218,8 +267,10 @@ fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
                     }
                 })
                 .collect();
+            let (said, faint) = overline(line, streaming, chat.activity.as_deref());
             Turn::Theirs {
-                overline: overline(line, streaming, chat.activity).into(),
+                overline: said.into(),
+                faint: faint.map(Into::into),
                 detail: detail(&line.steps, p),
                 pieces: pieces(body, &cited),
                 streaming,
@@ -230,12 +281,16 @@ fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
         })
         .collect();
     if chat.busy && chat.lines.last().is_some_and(|line| line.mine) {
-        let model = chat.lines.last().map_or(chat.model, |line| line.model);
+        let (model, effort) = chat
+            .lines
+            .last()
+            .map_or((chat.model, chat.effort), |line| (line.model, line.effort));
         turns.push(Turn::Waiting {
             overline: format!(
-                "{} · {}…",
+                "{} · {} · {}…",
                 model_name(model),
-                chat.activity.unwrap_or("thinking")
+                effort_name(effort),
+                chat.activity.as_deref().unwrap_or("thinking")
             )
             .into(),
         });
@@ -243,78 +298,219 @@ fn turns(chat: &Chat, p: &PanelCx<'_>) -> Vec<Turn> {
     turns
 }
 
-/// What an empty chat shows: the mark, what it is for, and a few ways to start.
-fn welcome(p: &PanelCx<'_>) -> Vec<Block> {
-    let starters = STARTERS
-        .iter()
-        .map(|(label, start)| {
-            IconButton::text(
-                *label,
-                false,
-                p.on_local::<Ai>(move |_, view| view.draft = (*start).to_owned()),
-            )
-        })
-        .collect();
-    vec![
-        Block::Item(
-            Item {
-                id: "ai-chat-welcome".into(),
-                lead: Some(Lead {
-                    mark: Some(Mark::Glyph(
-                        harness::glyph(state::Source::Claude).to_path_buf(),
-                        PEACH,
-                    )),
-                    tint: Some(PEACH),
-                    size: Some(LEAD),
-                    ..Default::default()
-                }),
-                overline: Some("Claude".into()),
-                title: "Ask something quick".into(),
-                ..Default::default()
-            },
-            vec![Block::Text(Text::new(
-                Tone::Body,
-                "Nothing here is saved. The chat clears with New chat, or after 10 quiet minutes.",
-            ))],
-        ),
-        Block::Buttons(ButtonRow {
-            lead: None,
-            fill: false,
-            buttons: starters,
-            compact: true,
-            indent: LEAD + item::LEAD_GAP,
-            menu: None,
-            end: false,
-        }),
-    ]
+/// What the welcome says under its title.
+const ABOUT: &str = "Quick answers that can search the web. Nothing is kept: it clears with New \
+chat or after 10 quiet minutes, unless you continue it in a terminal.";
+
+/// The keys that are not obvious, each named in a stronger color.
+fn keys_line() -> Text {
+    let parts: [(&str, bool); 6] = [
+        ("↑", true),
+        (" edits your last question · ", false),
+        ("Esc", true),
+        (" stops a reply · ", false),
+        ("Shift+Enter", true),
+        (" starts a new line", false),
+    ];
+    let mut words = String::new();
+    let mut spans = Vec::new();
+    for (part, key) in parts {
+        let start = words.len();
+        words.push_str(part);
+        if key {
+            let style = TextStyle {
+                bold: true,
+                color: Some(SUBTEXT0),
+                ..TextStyle::default()
+            };
+            spans.push((start..words.len(), style));
+        }
+    }
+    Text {
+        spans,
+        ..Text::new(Tone::Caption(OVERLAY2), words)
+    }
 }
 
-/// Which model answers next.
-pub(super) fn pick(state: &State, view: &View, p: &PanelCx<'_>) -> Dropdown {
+/// Something going on, as a row that fills the field with its question.
+fn offer_row(index: usize, offer: &Offer, worded: Option<&String>, p: &PanelCx<'_>) -> Block {
+    let (mark, tint) = match &offer.look {
+        Marked::Glyph(key, tint) => (
+            p.glyph(key).map(|path| Mark::Glyph(path, *tint)),
+            Some(*tint),
+        ),
+        Marked::Icon(path) => (Some(Mark::Image(path.clone())), None),
+        Marked::Letter(name) => (Some(Mark::Letter(name.clone().into(), OVERLAY2)), None),
+    };
+    let question = match (offer.open, worded) {
+        (false, Some(worded)) => worded.clone(),
+        _ => offer.question.clone(),
+    };
+    let title = if offer.open {
+        format!("{} …", question.trim_end())
+    } else {
+        question.clone()
+    };
+    Block::Frame(
+        FrameView {
+            id: format!("ai-chat-offer-{index}").into(),
+            look: Look::Inset,
+            on_click: Some(p.on_local::<Ai>(move |_, view| view.fill(question.clone()))),
+            on_dismiss: None,
+            countdown: None,
+            selected: false,
+            motion: Motion::Still,
+            shown_height: None,
+            min_height: None,
+        },
+        vec![Block::Item(
+            Item {
+                id: format!("ai-chat-offer-item-{index}").into(),
+                lead: Some(Lead {
+                    mark,
+                    tint,
+                    ..Default::default()
+                }),
+                overline: Some(offer.from.clone().into()),
+                title: title.into(),
+                trail: vec![Trail::Faint(
+                    if offer.open { "Write" } else { "Ask" }.into(),
+                )],
+                ..Default::default()
+            },
+            Vec::new(),
+        )],
+    )
+}
+
+/// What an empty chat shows: the mark, what it is for, what is going on as questions to ask,
+/// ways to start, and the keys that are not obvious, rising in one after another.
+fn welcome(ai: &Ai, chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
+    let settings = &ai.settings.chat;
+    let windows = compositor::windows();
+    let window = windows.first();
+    let offers = context::offers(window, p.suggestions(), &settings.ignore_apps);
+    let unworded: Vec<String> = offers
+        .iter()
+        .filter(|offer| !offer.open && !chat.worded.contains_key(&offer.about))
+        .map(|offer| offer.about.clone())
+        .collect();
+    if !unworded.is_empty() {
+        ai.chat_word(unworded);
+    }
+    let focused = window
+        .filter(|window| !window.class.is_empty())
+        .map(|window| (window.class.as_str(), context::kind(&window.class)));
+    let starters = starters::shown(settings, focused, view.opens)
+        .into_iter()
+        .map(|starter| {
+            let glyph = match starter.glyph {
+                Glyph::Key(key) => p.glyph(key),
+                Glyph::Path(path) => Some(path),
+                Glyph::None => None,
+            };
+            let fill = starter.fill;
+            IconButton {
+                glyph,
+                color: Some(starter.tint),
+                ..IconButton::text(
+                    starter.label,
+                    false,
+                    p.on_local::<Ai>(move |_, view| view.fill(fill.clone())),
+                )
+            }
+        })
+        .collect();
+    let mut parts = vec![Block::Text(Text::new(Tone::Body, ABOUT))];
+    if !offers.is_empty() {
+        parts.push(Block::Rows(
+            offers
+                .iter()
+                .enumerate()
+                .map(|(index, offer)| offer_row(index, offer, chat.worded.get(&offer.about), p))
+                .collect(),
+        ));
+    }
+    parts.push(Block::Buttons(ButtonRow {
+        lead: None,
+        fill: false,
+        labels: true,
+        buttons: starters,
+        compact: true,
+        indent: 0.0,
+        menu: None,
+        end: false,
+    }));
+    parts.push(Block::Text(keys_line()));
+    vec![Block::Item(
+        Item {
+            id: "ai-chat-welcome".into(),
+            lead: Some(Lead {
+                mark: Some(Mark::Glyph(
+                    harness::glyph(state::Source::Claude).to_path_buf(),
+                    PEACH,
+                )),
+                tint: Some(PEACH),
+                size: Some(LEAD),
+                top: true,
+                ..Default::default()
+            }),
+            overline: Some("Claude".into()),
+            title: "Ask something quick".into(),
+            ..Default::default()
+        },
+        vec![Block::Staggered(parts)],
+    )]
+}
+
+fn choices(names: impl Iterator<Item = &'static str>) -> Vec<Choice> {
+    names
+        .map(|name| Choice {
+            label: name.into(),
+            glyph: None,
+            detail: None,
+        })
+        .collect()
+}
+
+/// Which model answers next, and how hard it thinks.
+pub(super) fn picks(state: &State, view: &View, p: &PanelCx<'_>) -> Vec<Dropdown> {
     let chat = &state.chat;
-    Dropdown {
+    let model = Dropdown {
         id: "ai-chat-model".into(),
-        choices: MODELS
-            .iter()
-            .map(|(name, _)| Choice {
-                label: (*name).into(),
-                glyph: None,
-                detail: None,
-            })
-            .collect(),
+        choices: choices(MODELS.iter().map(|(name, _)| *name)),
         selected: Some(chat.model.min(MODELS.len() - 1)),
         open: view.picking_model,
         height: Some(tabs::STRIP_H),
-        on_toggle: p.on_local::<Ai>(|_, view| view.picking_model = !view.picking_model),
+        on_toggle: p.on_local::<Ai>(|_, view| {
+            view.picking_model = !view.picking_model;
+            view.picking_effort = false;
+        }),
         on_select: p.on_local_with::<Ai, usize>(|ai, view, index| {
             view.picking_model = false;
             ai.chat_model(index.min(MODELS.len() - 1));
         }),
-    }
+    };
+    let effort = Dropdown {
+        id: "ai-chat-effort".into(),
+        choices: choices(EFFORTS.iter().map(|(name, _)| *name)),
+        selected: Some(chat.effort.min(EFFORTS.len() - 1)),
+        open: view.picking_effort,
+        height: Some(tabs::STRIP_H),
+        on_toggle: p.on_local::<Ai>(|_, view| {
+            view.picking_effort = !view.picking_effort;
+            view.picking_model = false;
+        }),
+        on_select: p.on_local_with::<Ai, usize>(|ai, view, index| {
+            view.picking_effort = false;
+            ai.chat_effort(index.min(EFFORTS.len() - 1));
+        }),
+    };
+    vec![model, effort]
 }
 
 pub(super) fn panel(
-    _ai: &Ai,
+    ai: &Ai,
     state: &State,
     view: &View,
     p: &PanelCx<'_>,
@@ -328,28 +524,29 @@ pub(super) fn panel(
         .map(|error| Block::caption(error.clone(), RED));
     // The turns sit on the panel itself; only the welcome has a card.
     let mut blocks = if chat.lines.is_empty() {
-        let mut welcome = welcome(p);
+        let mut welcome = welcome(ai, chat, view, p);
         welcome.extend(error);
         vec![Block::Card(None, card::Size::Full, welcome)]
     } else {
         let mut blocks = vec![Block::Transcript(Transcript {
-            turns: turns(chat, p),
+            turns: turns(chat, view, p),
             glyph: Some(harness::glyph(state::Source::Claude).to_path_buf()),
             color: PEACH,
             appear_from: view.seen_lines,
+            faded_from: view.editing,
         })];
         blocks.extend(error);
         blocks
     };
     let ready = !chat.busy && !view.draft.trim().is_empty();
     blocks.push(Block::Input(InputView {
-        text: view.draft.clone().into(),
+        text: typed(view, p).into(),
         placeholder: "Ask Claude…".into(),
         max_lines: INPUT_LINES,
         send_glyph: p.glyph("ai-send"),
-        on_send: ready
-            .then(|| p.on_local::<Ai>(|ai, view| ai.chat_send(std::mem::take(&mut view.draft)))),
+        on_send: ready.then(|| p.on_local::<Ai>(keys::send)),
         busy: chat.busy,
+        on_stop: chat.busy.then(|| p.call::<Ai>(Ai::chat_stop)),
         secret: false,
         focused: true,
         on_focus: None,

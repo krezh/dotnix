@@ -67,7 +67,7 @@ fn code_line(line: CodeLine, numbered: bool, wrap: bool) -> Node {
         )
 }
 
-fn chip(label: impl Into<SharedString>, handler: Handler) -> Node {
+fn chip_face(label: impl Into<SharedString>) -> Node {
     control(Some(surface_fill(false)), BADGE_RADIUS)
         .flex_none()
         .h(24.0)
@@ -77,7 +77,10 @@ fn chip(label: impl Into<SharedString>, handler: Handler) -> Node {
         .weight(SEMIBOLD)
         .color(SUBTEXT1)
         .child(text(label).nowrap())
-        .on_click(handler)
+}
+
+fn chip(label: impl Into<SharedString>, handler: Handler) -> Node {
+    chip_face(label).on_click(handler)
 }
 
 pub fn code(view: Code) -> Node {
@@ -157,6 +160,8 @@ const BUBBLE_PAD_Y: f32 = 10.0;
 const REPLY_PAD: f32 = 16.0;
 const OVERLINE: f32 = 12.0;
 const BUBBLE_SHARE: f32 = 0.7;
+/// How strongly a faded turn still shows.
+const FADED: f32 = 0.35;
 const DOT: f32 = 6.0;
 
 fn turn_mark(path: Option<&std::path::Path>, tint: u32, alive: bool) -> Node {
@@ -197,6 +202,17 @@ fn overline(words: SharedString, tint: u32) -> Node {
         .weight(SEMIBOLD)
         .color(tint)
         .child(text(words))
+}
+
+fn overline_with(words: SharedString, faint: Option<SharedString>, tint: u32) -> Node {
+    match faint {
+        None => overline(words, tint),
+        Some(faint) => div()
+            .flex()
+            .gap(4.0)
+            .child(overline(words, tint))
+            .child(overline(faint, OVERLAY2)),
+    }
 }
 
 const DETAIL_GAP: f32 = 4.0;
@@ -337,15 +353,40 @@ fn source_chip(number: usize, source: Source, tint: u32) -> Node {
         .on_click(source.on_click)
 }
 
-fn mine(content: &Text) -> Node {
-    div().flex().justify_end().child(
+fn mine(
+    content: &Text,
+    actions: Vec<(SharedString, Handler)>,
+    shown: bool,
+    on_hover: Option<Handler>,
+) -> Node {
+    let bubble = div().flex().justify_end().child(
         div()
             .max_w_share(BUBBLE_SHARE)
             .px(BUBBLE_PAD_X)
             .py(BUBBLE_PAD_Y)
             .bg(tinted(ACCENT, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
             .child(text_block(content)),
-    )
+    );
+    let chips = (!actions.is_empty()).then(|| {
+        div()
+            .flex()
+            .justify_end()
+            .gap(6.0)
+            .children(actions.into_iter().map(|(label, handler)| {
+                if shown {
+                    chip(label, handler)
+                } else {
+                    chip_face(label).unlit()
+                }
+            }))
+            .eases(Easing::Strength, f32::from(u8::from(shown)), CONTENT_IN)
+    });
+    div()
+        .col()
+        .gap(6.0)
+        .child(bubble)
+        .children(chips)
+        .when_some(on_hover, Node::on_hover)
 }
 
 pub fn transcript(view: Transcript) -> Node {
@@ -354,19 +395,29 @@ pub fn transcript(view: Transcript) -> Node {
         glyph: path,
         color: tint,
         appear_from,
+        faded_from,
         ..
     } = view;
     let rows: Vec<Node> = turns
         .into_iter()
         .enumerate()
-        .map(|(index, turn)| (index >= appear_from, turn))
-        .map(|(rising, turn)| {
+        .map(|(index, turn)| {
+            let faded = faded_from.is_some_and(|from| index >= from);
+            ((index >= appear_from, faded), turn)
+        })
+        .map(|(marks, turn)| {
             (
-                rising,
+                marks,
                 match turn {
-                    Turn::Mine(content) => mine(&content),
+                    Turn::Mine {
+                        text: content,
+                        actions,
+                        shown,
+                        on_hover,
+                    } => mine(&content, actions, shown, on_hover),
                     Turn::Theirs {
                         overline: line,
+                        faint,
                         detail,
                         pieces,
                         streaming,
@@ -426,7 +477,7 @@ pub fn transcript(view: Transcript) -> Node {
                                             div()
                                                 .col()
                                                 .gap(DETAIL_GAP)
-                                                .child(overline(line, tint))
+                                                .child(overline_with(line, faint, tint))
                                                 .children(detail.map(detail_line)),
                                         )
                                         .children(body)
@@ -462,7 +513,13 @@ pub fn transcript(view: Transcript) -> Node {
                 },
             )
         })
-        .map(|(rising, row)| row.when(rising, Node::rises))
+        .map(|((rising, faded), row)| {
+            row.when(rising, Node::rises).eases(
+                Easing::Strength,
+                if faded { FADED } else { 1.0 },
+                CONTENT_IN,
+            )
+        })
         .collect();
     div().col().gap(TURN_GAP).children(rows)
 }

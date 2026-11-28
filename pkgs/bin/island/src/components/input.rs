@@ -1,5 +1,5 @@
 //! A text field that wraps onto more lines as you type, such as a message to send, with a send
-//! button inside it at its end.
+//! button inside it at its end that can turn into a stop button while an answer is on its way.
 
 use std::path::PathBuf;
 
@@ -19,6 +19,8 @@ pub struct InputView {
     pub on_send: Option<Handler>,
     /// A beam runs round the field while what was sent is being answered.
     pub busy: bool,
+    /// While `busy`, the send button turns into a stop button that calls this.
+    pub on_stop: Option<Handler>,
     /// Shows a dot for each character, such as for a password.
     pub secret: bool,
     /// Typing goes here, so the caret shows; one of several fields may not have it.

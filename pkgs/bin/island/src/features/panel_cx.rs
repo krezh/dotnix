@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use super::{AnyLocal, Local, Surface, instance::instance, widget_cx::redraw_by};
+use super::{AnyLocal, Local, Suggestion, Surface, instance::instance, widget_cx::redraw_by};
 use crate::{
     components::{dropdown::Select, slider::OnChange},
     glyphs::Glyphs,
@@ -23,6 +23,9 @@ pub struct PanelCx<'a> {
     pub(super) instance: Option<Rc<dyn Any>>,
     /// The mark a feature lends, by its name, as [`Feature::lead`] gives it; asked only when needed.
     lend: Box<dyn Fn(&str, Option<&str>) -> Option<Mark> + 'a>,
+    /// What every feature knows is going on, as [`Feature::suggestion`] gives it; asked only when
+    /// needed.
+    suggest: Box<dyn Fn() -> Vec<Suggestion> + 'a>,
 }
 
 impl<'a> PanelCx<'a> {
@@ -31,6 +34,7 @@ impl<'a> PanelCx<'a> {
         local: Option<&'a dyn AnyLocal>,
         redraw: &'a Cell<Option<Duration>>,
         lend: Box<dyn Fn(&str, Option<&str>) -> Option<Mark> + 'a>,
+        suggest: Box<dyn Fn() -> Vec<Suggestion> + 'a>,
     ) -> Self {
         Self {
             glyphs,
@@ -38,7 +42,14 @@ impl<'a> PanelCx<'a> {
             redraw,
             instance: None,
             lend,
+            suggest,
         }
+    }
+
+    /// What the other features know is going on now, such as the song playing; the panel then
+    /// follows their changes.
+    pub fn suggestions(&self) -> Vec<Suggestion> {
+        (self.suggest)()
     }
 
     /// Asks to redraw the panel after `after`, when time-based text it shows next changes.

@@ -140,6 +140,7 @@ fn card(card: &Card, height: f32, p: &PanelCx<'_>) -> Block {
                 menu: None,
                 end: true,
                 fill: false,
+                labels: false,
             }),
         ],
     )

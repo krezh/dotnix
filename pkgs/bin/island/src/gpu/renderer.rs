@@ -698,6 +698,13 @@ impl Sprite {
         self
     }
 
+    /// Whether any of it lies inside what cuts it off; one cut off whole draws nothing.
+    pub fn seen(&self) -> bool {
+        let [x, y, w, h] = self.rect;
+        let [left, top, right, bottom] = self.clip;
+        x < right && y < bottom && x + w > left && y + h > top && left < right && top < bottom
+    }
+
     /// As [`Self::within`], for what may have nothing cutting it off.
     pub fn within_any(self, clip: Option<[f32; 4]>) -> Self {
         clip.map_or(self, |clip| self.within(clip))

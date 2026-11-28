@@ -111,8 +111,8 @@ pub struct Views {
     pub tabs: Vec<TabLabel>,
     pub selected: usize,
     pub on_select: tabs::Select,
-    /// Beside the tabs in a page's row, such as which of a view's items to show.
-    pub pick: Option<Dropdown>,
+    /// Beside the tabs in a page's row, in order, such as which of a view's items to show.
+    pub picks: Vec<Dropdown>,
     /// A choice of a few, as tabs, at the end of the header rather than its middle, such as how
     /// a view's list is sorted.
     pub segments: Option<Segments>,
@@ -226,6 +226,9 @@ pub struct ButtonRow {
     pub end: bool,
     /// The buttons share the row's width evenly, such as a choice between two that end something.
     pub fill: bool,
+    /// Each button shows its label beside its glyph, its color only on the glyph, such as
+    /// suggestions told apart by their glyphs.
+    pub labels: bool,
 }
 
 /// Lines of history over a shared ceiling, as wide as their place and this tall.
@@ -332,6 +335,9 @@ pub enum Block {
     Scrolled(SharedString, f32, Vec<Block>),
     /// One under another, close together, such as a list's rows.
     Rows(Vec<Block>),
+    /// One under another, a block's gap apart, each rising in after the one before the first time
+    /// they show, such as a card's parts as its panel opens.
+    Staggered(Vec<Block>),
     /// The blocks go under its title.
     Item(Item, Vec<Block>),
     /// Blocks on a surface of their own, such as one of many in a grid, or a message.
@@ -503,7 +509,7 @@ impl Block {
                 }
             }
             Block::Scrolled(_, height, _) => height.to_bits().hash(hasher),
-            Block::Rows(blocks) => {
+            Block::Rows(blocks) | Block::Staggered(blocks) => {
                 for block in blocks {
                     block.hash_shape(hasher);
                 }
@@ -602,7 +608,7 @@ impl Block {
                 views.tabs.len(),
                 views.buttons.len(),
                 views.icons.iter().map(Vec::len).collect::<Vec<_>>(),
-                views.pick.is_some(),
+                views.picks.len(),
             )
                 .hash(hasher),
             // Text that wraps decides the height, so the panel grows as it is typed or arrives.
@@ -610,7 +616,10 @@ impl Block {
             Block::Transcript(transcript) => {
                 for turn in &transcript.turns {
                     match turn {
-                        Turn::Mine(text) => text.text.hash(hasher),
+                        Turn::Mine { text, actions, .. } => {
+                            text.text.hash(hasher);
+                            actions.len().hash(hasher);
+                        }
                         Turn::Theirs {
                             detail,
                             pieces,

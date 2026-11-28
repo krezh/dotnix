@@ -44,7 +44,7 @@ pub(super) fn views(lead: Option<HeaderLead>, back: Option<Handler>, _: &PanelCx
         tabs: Vec::new(),
         selected: 0,
         on_select: Rc::new(|_, _| {}),
-        pick: None,
+        picks: Vec::new(),
         segments: None,
         field: None,
         buttons: Vec::new(),

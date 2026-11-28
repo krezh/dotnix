@@ -120,6 +120,16 @@ pub struct View {
     pub(super) draft: String,
     /// The chat's model list is open.
     pub(super) picking_model: bool,
+    /// The chat's effort list is open.
+    pub(super) picking_effort: bool,
+    /// Your question at this line is in the field to be asked again; what follows it is faded.
+    pub(super) editing: Option<usize>,
+    /// Your question at this line had the pointer last, so its actions show.
+    pub(super) hovered_mine: Option<usize>,
+    /// How many times the panel opened, so the starters show other examples each time.
+    pub(super) opens: usize,
+    /// A suggestion picked then is typing itself into the field.
+    pub(super) typing: Option<Instant>,
     /// The requests as last seen, to tell which went.
     known: Vec<Request>,
     /// Ones just gone, still sliding out, until then.
@@ -153,6 +163,7 @@ impl View {
             0.0
         };
         self.picking_model = false;
+        self.picking_effort = false;
         self.passing.from = Some(self.tab);
         self.passing.width.set(None);
         self.tab = tab;
@@ -174,6 +185,18 @@ impl View {
         self.sync_jelly(state, now);
         if open && !self.open {
             self.seen_lines = state.chat.lines.len();
+            self.opens += 1;
+        }
+        let lines = &state.chat.lines;
+        if self
+            .editing
+            .is_some_and(|index| state.chat.busy || !lines.get(index).is_some_and(|line| line.mine))
+        {
+            self.editing = None;
+            self.draft.clear();
+        }
+        if self.hovered_mine.is_some_and(|index| index >= lines.len()) {
+            self.hovered_mine = None;
         }
         if !open || self.spent != state.redeem.done {
             self.resetting = None;
@@ -299,6 +322,28 @@ impl View {
     }
 
     /// Picks `option` of the question being asked; one of a single choice replaces the last.
+    /// Puts `text` in the field, typing itself in.
+    pub(super) fn fill(&mut self, text: String) {
+        self.editing = None;
+        self.draft = text;
+        self.typing = Some(Instant::now());
+    }
+
+    /// Puts your question at `index` in the field to ask it again.
+    pub(super) fn edit(&mut self, index: usize, text: String) {
+        self.editing = Some(index);
+        self.draft = text;
+    }
+
+    /// Puts back what an edit took out of the field; false when nothing was being edited.
+    pub(super) fn cancel_edit(&mut self) -> bool {
+        let editing = self.editing.take().is_some();
+        if editing {
+            self.draft.clear();
+        }
+        editing
+    }
+
     pub(super) fn pick(&mut self, id: u64, option: usize, multi: bool) {
         let picks = self.picks.entry(id).or_default();
         let step = picks.step;
@@ -344,6 +389,7 @@ impl Local for View {
         self.seen = None;
         self.open = false;
         self.picking_model = false;
+        self.picking_effort = false;
         self.passing = Passing::default();
         self.point(None);
     }

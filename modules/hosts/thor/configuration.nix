@@ -94,6 +94,7 @@
           touchpad.accelProfile = "flat";
         };
         timesyncd.servers = [ ];
+        logind.settings.Login.WallMessages = false;
       };
 
       # Boot configuration
@@ -119,6 +120,7 @@
       systemd = {
         coredump.enable = false;
         oomd.enableUserSlices = true;
+        settings.Manager.RebootWatchdogSec = "off";
       };
 
       security = {

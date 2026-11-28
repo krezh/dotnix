@@ -71,6 +71,7 @@ impl Feature for Ai {
 
 impl Surface for Ai {
     const PANEL: Option<&'static str> = Some("ai");
+    const POINTER: bool = true;
 
     const GLYPHS: &'static [GlyphSpec] = &[
         ("ai", &["sparkles"]),
@@ -84,6 +85,11 @@ impl Surface for Ai {
             &["github-copilot-symbolic", "github-copilot", "copilot"],
         ),
         ("ai-send", &["arrow-up"]),
+        ("ai-command", &["square-terminal", "terminal"]),
+        ("ai-jq", &["braces"]),
+        ("ai-nix", &["snowflake"]),
+        ("ai-web", &["globe"]),
+        ("ai-code", &["code"]),
         ("ai-search", &["search"]),
         ("ai-chat", &["message-circle"]),
         ("ai-usage", &["gauge"]),

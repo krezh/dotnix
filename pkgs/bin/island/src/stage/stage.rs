@@ -189,15 +189,21 @@ impl Stage {
         elapsed
     }
 
-    pub fn set_pointer(&mut self, hovered: bool) {
+    /// The features whose panels change with it.
+    pub fn set_pointer(&mut self, hovered: bool) -> Vec<&'static str> {
         self.hovered = hovered;
         let features = self.features.clone();
+        let mut changed = Vec::new();
         for (name, local) in &mut self.locals {
             local.pointer(hovered);
             if let Some(feature) = features.get(name) {
                 feature.pointer(&mut **local, hovered);
+                if feature.follows_pointer() {
+                    changed.push(feature.name());
+                }
             }
         }
+        changed
     }
 
     /// Collapsing shows the pop-ups instead while any is waiting.
@@ -348,7 +354,25 @@ impl Stage {
             self.lent.borrow_mut().insert(lender.to_owned());
             self.features.get(lender)?.lead(self.local(lender)?, mood)
         };
-        PanelCx::new(glyphs.clone(), self.local(name), redraw, Box::new(lend))
+        let asker = name.to_owned();
+        let suggest = move || {
+            self.features
+                .iter()
+                .filter(|feature| feature.name() != asker)
+                .filter_map(|feature| {
+                    let suggestion = feature.suggestion()?;
+                    self.lent.borrow_mut().insert(feature.name().to_owned());
+                    Some(suggestion)
+                })
+                .collect()
+        };
+        PanelCx::new(
+            glyphs.clone(),
+            self.local(name),
+            redraw,
+            Box::new(lend),
+            Box::new(suggest),
+        )
     }
 
     pub fn feature_panel(

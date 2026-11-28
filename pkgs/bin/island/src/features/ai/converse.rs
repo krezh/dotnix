@@ -1,8 +1,11 @@
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -104,22 +107,55 @@ pub fn parse(line: &str) -> Option<Streamed> {
     }
 }
 
-/// A running reply, which can be stopped.
+/// One question as a line of `--input-format stream-json`.
+pub fn question(text: &str) -> String {
+    serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": text },
+        "parent_tool_use_id": null,
+    })
+    .to_string()
+}
+
+/// A Claude Code process kept open for the whole chat, which takes one question at a time.
 #[derive(Clone)]
-pub struct Running(Arc<Mutex<Child>>);
+pub struct Running {
+    child: Arc<Mutex<Child>>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    /// A question is waiting for its `result`.
+    asking: Arc<AtomicBool>,
+}
 
 impl Running {
+    pub fn ask(&self, text: &str) -> Result<(), String> {
+        let mut stdin = sync::lock(&self.stdin);
+        let stdin = stdin.as_mut().ok_or("claude has stopped")?;
+        self.asking.store(true, Ordering::SeqCst);
+        writeln!(stdin, "{}", question(text))
+            .and_then(|()| stdin.flush())
+            .map_err(|error| {
+                self.asking.store(false, Ordering::SeqCst);
+                format!("cannot ask claude: {error}")
+            })
+    }
+
+    pub fn alive(&self) -> bool {
+        matches!(sync::lock(&self.child).try_wait(), Ok(None))
+    }
+
     pub fn stop(&self) {
-        let _ = sync::lock(&self.0).kill();
+        sync::lock(&self.stdin).take();
+        let _ = sync::lock(&self.child).kill();
     }
 }
 
-/// Starts `program -p` (Claude Code) on `prompt` in `dir`, following up `resume` if given, and
-/// passes each line it streams to `each` on a thread of its own, ending with [`Streamed::Done`].
+/// Starts `program -p` (Claude Code) in `dir`, following up `resume` if given, waiting for
+/// questions on its input. Each line it streams goes to `each` on a thread of its own; every
+/// question ends with [`Streamed::Done`], also when the process stops before answering.
 pub fn start(
     program: &str,
-    prompt: &str,
     model: &str,
+    effort: &str,
     resume: Option<&str>,
     dir: &Path,
     each: impl Fn(Streamed) + Send + 'static,
@@ -130,14 +166,16 @@ pub fn start(
     command
         .current_dir(dir)
         .env(CHAT_ENV, "1")
-        .args(["-p", prompt])
+        .arg("-p")
         .args([
+            "--input-format",
+            "stream-json",
             "--output-format",
             "stream-json",
             "--include-partial-messages",
             "--verbose",
         ])
-        .args(["--model", model])
+        .args(["--model", model, "--effort", effort])
         .args(["--tools", TOOLS, "--allowedTools", TOOLS])
         .args([
             "--permission-prompts",
@@ -147,7 +185,7 @@ pub fn start(
             "",
         ])
         .args(["--system-prompt", SYSTEM_PROMPT])
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if let Some(session) = resume {
@@ -157,26 +195,28 @@ pub fn start(
         .spawn()
         .map_err(|error| format!("cannot start claude: {error}"))?;
     let stdout = child.stdout.take().ok_or("claude gave no output")?;
-    let running = Running(Arc::new(Mutex::new(child)));
-    let waited = running.clone();
+    let stdin = child.stdin.take().ok_or("claude takes no input")?;
+    let running = Running {
+        child: Arc::new(Mutex::new(child)),
+        stdin: Arc::new(Mutex::new(Some(stdin))),
+        asking: Arc::new(AtomicBool::new(false)),
+    };
+    let child = Arc::clone(&running.child);
+    let asking = Arc::clone(&running.asking);
     thread::Builder::new()
         .name("ai-chat".to_owned())
         .spawn(move || {
-            let mut finished = false;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(streamed) = parse(&line) {
-                    finished |= matches!(streamed, Streamed::Done(_));
+                    if matches!(streamed, Streamed::Done(_)) {
+                        asking.store(false, Ordering::SeqCst);
+                    }
                     each(streamed);
                 }
             }
-            let status = waited.0.lock().ok().and_then(|mut child| child.wait().ok());
-            if !finished {
-                let stopped = status.is_none_or(|status| !status.success());
-                each(Streamed::Done(if stopped {
-                    Err("Claude stopped before answering".to_owned())
-                } else {
-                    Ok(())
-                }));
+            let _ = sync::lock(&child).wait();
+            if asking.swap(false, Ordering::SeqCst) {
+                each(Streamed::Done(Err("Claude stopped before answering".to_owned())));
             }
         })
         .map_err(|error| format!("cannot follow claude: {error}"))?;
@@ -203,15 +243,27 @@ pub fn project_folder(dir: &Path) -> String {
     dir.to_string_lossy().replace(['/', '.'], "-")
 }
 
-/// Removes what Claude Code saved of the conversation, so a chat leaves nothing behind.
+/// Removes what Claude Code saved of the conversation, so a chat leaves nothing behind. The
+/// project folder goes too, with what Claude Code keeps beside its conversations, once no other
+/// conversation is left in it, such as one carried on in a terminal.
 pub fn forget(dir: &Path, session: &str) {
     let folder = project_folder(dir);
     for config in config_dirs() {
         let project = config.join("projects").join(&folder);
         let _ = std::fs::remove_file(project.join(format!("{session}.jsonl")));
         let _ = std::fs::remove_dir_all(project.join(session));
-        let _ = std::fs::remove_dir(&project);
+        if !holds_conversations(&project) {
+            let _ = std::fs::remove_dir_all(&project);
+        }
     }
+}
+
+fn holds_conversations(project: &Path) -> bool {
+    std::fs::read_dir(project).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
+    })
 }
 
 #[cfg(test)]

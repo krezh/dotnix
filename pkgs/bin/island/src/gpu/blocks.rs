@@ -62,6 +62,8 @@ pub(super) const ROW_RADIUS: f32 = 8.0;
 const STATUS_DOT: f32 = 7.0;
 /// Between the rows of [`Block::Rows`].
 const ROWS_GAP: f32 = 2.0;
+/// Between one of [`Block::Staggered`]'s blocks starting to rise and the next.
+const STAGGER: std::time::Duration = std::time::Duration::from_millis(60);
 /// How thick a [`Block::Bar`] is.
 const PROGRESS_H: f32 = 8.0;
 pub(super) const BADGE_RADIUS: f32 = 6.0;
@@ -579,6 +581,12 @@ impl Blocks<'_, '_> {
                     .child(div().col().gap(RAISED_GAP).children(held))
             }
             Block::Rows(blocks) => div().col().gap(ROWS_GAP).children(self.all(blocks, at)),
+            Block::Staggered(blocks) => div().col().gap(BLOCK_GAP).children(
+                self.all(blocks, at)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, node)| node.rises_after(STAGGER * index as u32)),
+            ),
             Block::Rule => div()
                 .flex_none()
                 .h(1.0)
@@ -999,7 +1007,7 @@ impl Blocks<'_, '_> {
             }
             (back, lead) => back.or(lead),
         };
-        let pick = views.pick.map(|pick| self.dropdown(pick)).or_else(|| {
+        let pick = self.dropdowns(views.picks).or_else(|| {
             views
                 .segments
                 .map(|segments| self::tabs(segments.labels, segments.selected, segments.on_select))
@@ -1060,7 +1068,7 @@ impl Blocks<'_, '_> {
 
     fn views_row(&mut self, views: Views) -> Node {
         let tabs = self.strip(views.tabs, views.selected, views.on_select, false);
-        let pick = views.pick.map(|pick| self.dropdown(pick));
+        let pick = self.dropdowns(views.picks);
         let icons = icon_strip(views.icons);
         div()
             .min_h(HEADER_H)
@@ -1084,6 +1092,19 @@ impl Blocks<'_, '_> {
                     .children(views.buttons.into_iter().map(button_node))
                     .children(icons),
             )
+    }
+
+    /// Side by side, in order; none when there are none.
+    fn dropdowns(&mut self, dropdowns: Vec<Dropdown>) -> Option<Node> {
+        let mut nodes: Vec<Node> = dropdowns
+            .into_iter()
+            .map(|dropdown| self.dropdown(dropdown))
+            .collect();
+        match nodes.len() {
+            0 => None,
+            1 => nodes.pop(),
+            _ => Some(div().flex().items_center().gap(8.0).children(nodes)),
+        }
     }
 
     fn dropdown(&mut self, dropdown: Dropdown) -> Node {
@@ -1901,7 +1922,7 @@ const TICK_BOX: f32 = 24.0;
 const TICK_MARK: f32 = 16.0;
 const STEPPER_H: f32 = 28.0;
 /// How narrow a field in a row's trail gets when the row runs out of room.
-const FIELD_MIN_W: f32 = 110.0;
+const FIELD_MIN_W: f32 = 80.0;
 const STEP_W: f32 = 26.0;
 const STEP_VALUE_W: f32 = 34.0;
 const STEP_RADIUS: f32 = 8.0;
@@ -2797,7 +2818,8 @@ fn routes(entries: Vec<Route>) -> Node {
 }
 
 fn buttons(row: ButtonRow) -> Node {
-    buttons_shown(row, false)
+    let labels = row.labels;
+    buttons_shown(row, labels)
 }
 
 /// With `labels`, each button shows its label beside its glyph rather than as its tooltip.
@@ -2830,6 +2852,7 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
     };
     let compact = row.compact;
     let fill = row.fill;
+    let glyph_only = row.labels;
     div()
         .flex()
         .items_center()
@@ -2839,21 +2862,20 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
         .children(row.buttons.into_iter().map(move |button| {
             let side = if compact { CONTROL_H } else { ICON_BUTTON };
             let labelled = labels || button.glyph.is_none();
-            let tint = button
-                .color
-                .unwrap_or(if labelled { TEXT } else { SUBTEXT1 });
+            let glyph_color = button.color.filter(|_| glyph_only);
+            let own = button.color.filter(|_| !glyph_only);
+            let tint = own.unwrap_or(if labelled { TEXT } else { SUBTEXT1 });
             let lit = button.active;
-            let rest = match (lit, button.color) {
+            let rest = match (lit, own) {
                 (true, Some(own)) => color(own),
                 (true, None) => surface_fill(true),
                 (false, Some(own)) if labelled => tinted(own, ACCENT_TINT_ALPHA),
                 (false, _) => surface_fill(false),
             };
-            let edge = button
-                .color
+            let edge = own
                 .filter(|_| labelled && !lit)
                 .map(|own| tinted(own, CARD_BORDER_ALPHA));
-            let shown = if lit && button.color.is_some() {
+            let shown = if lit && own.is_some() {
                 ON_ACCENT
             } else if lit {
                 ACCENT
@@ -2879,7 +2901,11 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
                         .weight(SEMIBOLD)
                 })
                 .color(shown)
-                .children(button.glyph.map(|path| glyph(path, glyph_side, shown)))
+                .children(
+                    button
+                        .glyph
+                        .map(|path| glyph(path, glyph_side, glyph_color.unwrap_or(shown))),
+                )
                 .when(labelled, |node| {
                     node.child(text(button.label.clone()).nowrap())
                 })
@@ -3602,20 +3628,39 @@ pub(super) fn input(view: InputView) -> Node {
     let words = div()
         .when(empty, |words| words.color(OVERLAY2))
         .child(node::styled(shown, vec![(caret, accent)], Vec::new(), None));
+    const STOP_SIDE: f32 = 11.0;
     let ready = view.on_send.is_some();
-    let send = control(Some(surface_fill(ready)), CONTROL_RADIUS)
-        .size(ICON_BUTTON)
-        .flex_none()
+    let stopping = view.busy && view.on_stop.is_some();
+    let lit = f32::from(u8::from(stopping));
+    let layer = || {
+        div()
+            .absolute()
+            .inset(0.0)
+            .flex()
+            .items_center()
+            .justify_center()
+    };
+    let arrow = layer()
         .color(if ready { ACCENT } else { SUBTEXT1 })
         .children(
             view.send_glyph
                 .clone()
                 .map(|path| glyph(path, ICON_GLYPH, if ready { ACCENT } else { SUBTEXT1 })),
         )
-        .when(view.send_glyph.is_none(), |send| send.child(text("↑")));
-    let send = match view.on_send {
-        Some(handler) => send.on_click(handler),
-        None => send,
+        .when(view.send_glyph.is_none(), |send| send.child(text("↑")))
+        .eases(Easing::Strength, 1.0 - lit, CONTENT_IN);
+    let stop = layer()
+        .bg(tinted(RED, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
+        .child(div().size(STOP_SIDE).bg(color(RED), 2.5))
+        .eases(Easing::Strength, lit, CONTENT_IN);
+    let send = control(Some(surface_fill(ready)), CONTROL_RADIUS)
+        .size(ICON_BUTTON)
+        .flex_none()
+        .child(stop)
+        .child(arrow);
+    let send = match (stopping, view.on_stop, view.on_send) {
+        (true, Some(handler), _) | (false, _, Some(handler)) => send.on_click(handler),
+        _ => send,
     };
     let inset = (LINE + 2.0 * PAD_Y - ICON_BUTTON) / 2.0;
     div()
@@ -4302,6 +4347,7 @@ fn search_preview(preview: SearchPreview, width: f32, height: f32) -> Node {
         menu: None,
         end: false,
         fill: false,
+        labels: false,
     };
     let actions = (!preview.buttons.is_empty() || !preview.end.is_empty()).then(|| {
         div()

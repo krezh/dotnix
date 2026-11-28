@@ -2,7 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
-use super::{conversation::MODELS, state::Source};
+use super::{
+    conversation::{EFFORTS, MODELS},
+    state::Source,
+};
 use crate::features::parse_settings;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -45,6 +48,31 @@ pub(super) struct Chat {
     pub(super) command: String,
     /// The model a new chat starts with: haiku, sonnet or opus.
     pub(super) model: String,
+    /// How hard a new chat thinks: low, medium, high, xhigh or max.
+    pub(super) effort: String,
+    /// Runs a command in a terminal, given it after these: where a chat continues.
+    pub(super) terminal: Vec<String>,
+    /// The starters island comes with show beside your own.
+    pub(super) builtin_starters: bool,
+    /// Your own ways to start, after the built-in ones.
+    pub(super) starters: Vec<OwnStarter>,
+    /// Apps never offered as suggestions, by window class or app name, in any case: the focused
+    /// window, the player of what is playing, or the app a notification came from.
+    pub(super) ignore_apps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OwnStarter {
+    pub(super) label: String,
+    /// A Lucide icon's name, such as `git-commit`.
+    #[serde(default)]
+    pub(super) glyph: Option<String>,
+    /// What it puts in the field.
+    pub(super) fill: String,
+    /// Window classes it belongs to; it shows only while one of them is focused. Empty for always.
+    #[serde(default)]
+    pub(super) apps: Vec<String>,
 }
 
 impl Default for Chat {
@@ -52,6 +80,11 @@ impl Default for Chat {
         Self {
             command: "claude".to_owned(),
             model: "haiku".to_owned(),
+            effort: "low".to_owned(),
+            terminal: vec!["xdg-terminal-exec".to_owned()],
+            builtin_starters: true,
+            starters: Vec::new(),
+            ignore_apps: Vec::new(),
         }
     }
 }
@@ -134,6 +167,31 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
         .any(|(_, alias)| *alias == settings.chat.model)
     {
         return Err("chat.model must be haiku, sonnet or opus".to_owned());
+    }
+    if !EFFORTS
+        .iter()
+        .any(|(_, level)| *level == settings.chat.effort)
+    {
+        return Err("chat.effort must be low, medium, high, xhigh or max".to_owned());
+    }
+    if settings
+        .chat
+        .terminal
+        .first()
+        .is_none_or(|program| program.trim().is_empty())
+    {
+        return Err(
+            "chat.terminal must contain a nonempty program followed by optional arguments"
+                .to_owned(),
+        );
+    }
+    if settings
+        .chat
+        .starters
+        .iter()
+        .any(|starter| starter.label.trim().is_empty() || starter.fill.trim().is_empty())
+    {
+        return Err("each of chat.starters must have a nonempty label and fill".to_owned());
     }
     if !(5..=3600).contains(&settings.sessions.answer_seconds) {
         return Err("sessions.answer_seconds must be from 5 to 3600".to_owned());

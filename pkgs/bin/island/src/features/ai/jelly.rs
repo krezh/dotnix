@@ -129,7 +129,7 @@ pub(super) fn title(sources: &[Source], state: &State, tab: Tab) -> String {
                 || {
                     if state.chat.busy {
                         let replying = state.chat.lines.last().is_some_and(|line| !line.mine);
-                        let doing = state.chat.activity.unwrap_or(if replying {
+                        let doing = state.chat.activity.as_deref().unwrap_or(if replying {
                             "writing"
                         } else {
                             "thinking"

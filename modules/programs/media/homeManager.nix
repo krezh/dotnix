@@ -78,6 +78,7 @@
             profile = "high-quality";
             hwdec = "auto-safe";
             vo = "gpu-next";
+            target-colorspace-hint = "no";
             video-sync = "display-resample";
             interpolation = true;
             tscale = "oversample";

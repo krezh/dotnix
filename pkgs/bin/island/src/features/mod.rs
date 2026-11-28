@@ -31,6 +31,7 @@ mod instance;
 mod islands;
 mod panel_cx;
 mod registry;
+mod suggestion;
 mod widget_cx;
 
 pub use battery::Battery;
@@ -41,4 +42,5 @@ pub use islands::{Frontend, Islands};
 pub use osd::Osd;
 pub use panel_cx::PanelCx;
 pub use registry::*;
+pub use suggestion::Suggestion;
 pub use widget_cx::WidgetCx;
