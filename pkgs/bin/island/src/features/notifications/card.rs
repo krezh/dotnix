@@ -372,6 +372,7 @@ fn message(
         blocks.push(Block::Buttons(ButtonRow {
             lead: None,
             fill: false,
+            labels: false,
             buttons,
             compact: true,
             indent: ICON + item::LEAD_GAP,

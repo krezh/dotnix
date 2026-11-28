@@ -34,7 +34,7 @@
           # Quiet boot
           "quiet"
           "loglevel=3" # kernel messages: errors and above
-          "systemd.show_status=auto"
+          "systemd.show_status=false"
           "udev.log_level=3"
           "rd.udev.log_level=3" # same, but in the initrd
           "vt.global_cursor_default=0" # no blinking cursor on the console

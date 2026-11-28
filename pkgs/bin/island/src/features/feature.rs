@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Battery, Feed, Islands, Osd, PanelCx, WidgetCx};
+use super::{Battery, Feed, Islands, Osd, PanelCx, Suggestion, WidgetCx};
 use crate::{
     bar_widget::BarWidget,
     cli::Client,
@@ -54,6 +54,12 @@ pub trait Feature: Sized + 'static {
 
     fn inhibits_idle(_: &Self::State) -> bool {
         false
+    }
+
+    /// What is going on that it knows of, such as the song playing, for the AI chat to offer to
+    /// ask about.
+    fn suggestion(&self, _: &Self::State) -> Option<Suggestion> {
+        None
     }
 
     /// The `island ctl` commands it answers. `island ctl` checks them against these before they
@@ -186,6 +192,10 @@ pub trait Surface: Feature {
     /// The pointer came over this island or left it, as [`Local::pointer`] hears, for a feature
     /// whose shared state cares.
     fn pointer(&self, _local: &mut Self::Local, _over: bool) {}
+
+    /// What it shows in a panel changes as the pointer comes over the island or leaves it, so an
+    /// open panel showing it is laid out again then.
+    const POINTER: bool = false;
 
     /// A mark it lends to another feature's rows, asked for by its name, such as what leads a
     /// notification it sent, showing the `mood` that notification was sent with.

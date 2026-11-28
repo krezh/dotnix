@@ -37,6 +37,9 @@ pub const BODY: &str = "panel-body";
 /// What a view growing out of a part of another is named by while it passes, and the one it replaces.
 pub const GROW_COMING: &str = "grow-coming";
 pub const GROW_LEAVING: &str = "grow-leaving";
+/// The height of a table row with a second line; a beam round anything taller is drawn as thick
+/// as round it.
+const BEAM_TALLEST: f32 = 46.0;
 /// Through which part of the growing the view behind, zooming in with the card, fades away.
 const GROW_GONE: (f32, f32) = (0.2, 0.5);
 /// Through which part of the growing the card's own words, zooming in with it, hand over to what
@@ -234,6 +237,10 @@ pub struct Hit {
     pub immediate: bool,
     /// Nothing under it shows a hover or a tip.
     pub blocks: bool,
+    /// Where it was laid out, cut off only by what scrolls with it.
+    pub raw: [f32; 4],
+    /// What it scrolls in.
+    pub area: Option<usize>,
     /// The sprites it dims while held.
     pub from: usize,
     pub to: usize,
@@ -443,9 +450,9 @@ impl Beam {
     }
 }
 
-/// Round the inside of `rect`, a control.
+/// Round the inside of `rect`, a control; past [`BEAM_TALLEST`] it grows no thicker.
 pub fn beam_sprites(rect: [f32; 4], phase: f32, opacity: f32, out: &mut Vec<Sprite>) {
-    let scale = (rect[3] - 2.0) / energy::UNIT_H;
+    let scale = (rect[3].min(BEAM_TALLEST) - 2.0) / energy::UNIT_H;
     edge_beam(
         rect,
         CONTROL_RADIUS,
@@ -495,6 +502,8 @@ pub struct Rise {
     pub from: usize,
     pub to: usize,
     pub leaving: bool,
+    /// How long coming into view waits before it starts.
+    pub delay: Duration,
 }
 
 /// A list growing out of what opens it, with what it needs to morph from that to itself.
@@ -745,7 +754,9 @@ pub struct Countdown {
     pub opacity: f32,
 }
 
-/// What scrolls inside `rect`, by up to `reach`.
+/// What scrolls inside `rect`, by up to `reach`. What it holds is laid out once, at `painted`; a
+/// scroll moves it, cuts it off and fades its edges as it is drawn, unless it holds something drawn
+/// apart from its sprites, which is laid out again.
 pub struct Scrolling {
     pub key: SharedString,
     pub rect: [f32; 4],
@@ -755,6 +766,43 @@ pub struct Scrolling {
     /// The sprites of what it holds.
     pub from: usize,
     pub to: usize,
+    /// What scrolls around it.
+    pub parent: Option<usize>,
+    /// How far down it was scrolled when laid out.
+    pub painted: f32,
+    /// Where it starts when nothing scrolled it yet.
+    pub start: f32,
+    /// How far down it goes, wheel or not.
+    pub most: f32,
+    /// Scrolled by its owner rather than the wheel.
+    pub fixed: bool,
+    /// What of it shows when laid out, moving with what scrolls around it.
+    pub clip: [f32; 4],
+    /// How far its edges fade, if they do.
+    pub soft: Option<f32>,
+    /// Holds something drawn apart from its sprites, so a scroll lays it out again.
+    pub rebuilds: bool,
+    /// How far what it holds has moved since laid out.
+    pub moved: f32,
+    /// How far it has moved itself, with what scrolls around it.
+    pub carried: f32,
+    /// What of it shows now.
+    pub seen: [f32; 4],
+}
+
+impl Scrolling {
+    /// How far down it is scrolled now.
+    pub fn now(&self, offsets: &HashMap<SharedString, f32>) -> f32 {
+        if self.fixed {
+            self.painted
+        } else {
+            offsets
+                .get(&self.key)
+                .copied()
+                .unwrap_or(self.start)
+                .min(self.most)
+        }
+    }
 }
 
 /// A track the pointer can drag along.
@@ -788,8 +836,8 @@ pub struct Built {
     /// What each place shows now, for the next time it is built.
     pub texts: HashMap<u64, Shown>,
     pub surfaces: Vec<Surface>,
-    /// What runs a beam round it, by name: whether it is busy, and where.
-    pub beams: Vec<(u64, bool, [f32; 4])>,
+    /// What runs a beam round it, by name: whether it is busy, where, and what it is seen through.
+    pub beams: Vec<(u64, bool, [f32; 4], Option<[f32; 4]>)>,
     /// The sprites of each anchored part.
     pub anchored: HashMap<SharedString, (usize, usize)>,
     /// Sprites from here on are drawn by the surfaces, over everything, past the island's edge.
@@ -800,11 +848,53 @@ pub struct Built {
     pub carets: Vec<([f32; 4], Option<[f32; 4]>)>,
     /// Where each anchored part came out, for what opens from it.
     pub anchors: HashMap<SharedString, [f32; 4]>,
+    /// The anchored parts that scroll: what they scroll in, and where they were laid out.
+    pub scrolled_anchors: HashMap<SharedString, (usize, [f32; 4])>,
     pub reveals: Vec<Reveal>,
     /// Sprites that fade in and out, each from and to.
     pub pulsing: Vec<(usize, usize)>,
     /// A view growing out of a part of the one it replaces, and how far.
     pub grow: Option<(Grow, f32)>,
+    /// The sprites that may show where things are scrolled to, in order; all of them when none.
+    pub kept: Option<Vec<u32>>,
+}
+
+/// How far past what shows of a scrolling area its sprites are still drawn, so whatever moves them
+/// a little, such as a pull past the end or a rise, never brings in one left out.
+const KEPT_REACH: f32 = 256.0;
+
+/// Where the sprites a panel keeps land among those it draws.
+#[derive(Clone, Copy)]
+pub struct Kept<'a>(pub Option<&'a [u32]>);
+
+impl Kept<'_> {
+    /// Where the kept ones of sprites `from` to `to` are.
+    pub fn range(&self, from: usize, to: usize) -> std::ops::Range<usize> {
+        match self.0 {
+            None => from..to,
+            Some(kept) => {
+                let at = |index: usize| kept.partition_point(|&kept| (kept as usize) < index);
+                at(from)..at(to)
+            }
+        }
+    }
+
+    /// Where sprites `from` to `to` are, if all of them are kept.
+    pub fn whole(&self, from: usize, to: usize) -> Option<std::ops::Range<usize>> {
+        let range = self.range(from, to);
+        (range.len() == to.saturating_sub(from)).then_some(range)
+    }
+
+    pub fn at(&self, index: usize) -> Option<usize> {
+        match self.0 {
+            None => Some(index),
+            Some(kept) => kept.binary_search(&(index as u32)).ok(),
+        }
+    }
+}
+
+fn shifted([left, top, right, bottom]: [f32; 4], by: f32) -> [f32; 4] {
+    [left, top + by, right, bottom + by]
 }
 
 /// `at` is where the glyph's middle is across a slot `slot` wide; 1 clear of both edges.
@@ -921,6 +1011,115 @@ pub fn countdown_sprites(countdown: &Countdown, gone: f32, out: &mut Vec<Sprite>
 }
 
 impl Built {
+    /// Moves what scrolls to where `offsets` say, and what answers the pointer with it.
+    pub fn rescroll(&mut self, offsets: &HashMap<SharedString, f32>) {
+        for index in 0..self.scrolling.len() {
+            let (carried, outer) = match self.scrolling[index].parent {
+                Some(parent) => {
+                    let parent = &self.scrolling[parent];
+                    (parent.moved, Some(parent.seen))
+                }
+                None => (0.0, None),
+            };
+            let area = &mut self.scrolling[index];
+            area.moved = area.painted - area.now(offsets) + carried;
+            area.carried = carried;
+            let clip = shifted(area.clip, carried);
+            area.seen = outer.map_or(clip, |outer| overlap(clip, outer));
+        }
+        for hit in &mut self.hits {
+            let Some(area) = hit.area.and_then(|area| self.scrolling.get(area)) else {
+                continue;
+            };
+            let [x, y, w, h] = hit.raw;
+            let [left, top, right, bottom] = overlap([x, y + area.moved, x + w, y + area.moved + h], area.seen);
+            hit.rect = [left, top, (right - left).max(0.0), (bottom - top).max(0.0)];
+        }
+        for (key, (area, [x, y, w, h])) in &self.scrolled_anchors {
+            if let (Some(area), Some(anchor)) = (self.scrolling.get(*area), self.anchors.get_mut(key)) {
+                *anchor = [*x, y + area.moved, *w, *h];
+            }
+        }
+        self.cull();
+    }
+
+    /// Leaves out what is scrolled far out of sight, unless a view is growing, which moves all of
+    /// it.
+    fn cull(&mut self) {
+        self.kept = None;
+        if self.grow.is_some() || self.scrolling.is_empty() {
+            return;
+        }
+        let above = self.above.unwrap_or(self.sprites.len()).min(self.sprites.len());
+        let mut owner = vec![u32::MAX; above];
+        for (index, area) in self.scrolling.iter().enumerate() {
+            owner[area.from.min(above)..area.to.min(above)].fill(index as u32);
+        }
+        let kept: Vec<u32> = (0..self.sprites.len())
+            .filter(|&at| {
+                let Some(area) = owner.get(at).and_then(|&owner| self.scrolling.get(owner as usize))
+                else {
+                    return true;
+                };
+                let [_, y, _, h] = self.sprites[at].rect;
+                let top = y + area.moved;
+                top + h > area.seen[1] - KEPT_REACH && top < area.seen[3] + KEPT_REACH
+            })
+            .map(|at| at as u32)
+            .collect();
+        if kept.len() < self.sprites.len() {
+            self.kept = Some(kept);
+        }
+    }
+
+    /// The sprites it keeps, as [`Kept`] finds them.
+    pub fn kept(&self) -> Kept<'_> {
+        Kept(self.kept.as_deref())
+    }
+
+    /// What scrolls around `area`, and all around that, holds something drawn apart from its
+    /// sprites, so a scroll lays it out again.
+    pub fn rebuilds(&mut self, mut area: Option<usize>) {
+        while let Some(at) = area {
+            let scrolling = &mut self.scrolling[at];
+            scrolling.rebuilds = true;
+            area = scrolling.parent;
+        }
+    }
+
+    /// `own` is the sprites of this panel it keeps; moves, cuts off and fades what scrolls in them.
+    pub fn scroll_sprites(&self, offsets: &HashMap<SharedString, f32>, own: &mut [Sprite]) {
+        let len = own.len();
+        let kept = self.kept();
+        let within = |area: &Scrolling| {
+            let range = kept.range(area.from, area.to);
+            range.start.min(len)..range.end.min(len)
+        };
+        for area in &self.scrolling {
+            let by = area.moved - area.carried;
+            if by != 0.0 {
+                for sprite in &mut own[within(area)] {
+                    *sprite = sprite.moved(0.0, by);
+                }
+            }
+        }
+        for area in self.scrolling.iter().rev() {
+            let edges = area.soft.and_then(|reach| {
+                let above = area.now(offsets).min(reach);
+                let shown = |past: f32| (past / super::node::EDGE_RAMP).clamp(0.0, 1.0);
+                let top = area.rect[1] + area.carried;
+                let edges = [top, shown(above), top + area.rect[3], shown(reach - above)];
+                (edges[1] > 0.0 || edges[3] > 0.0).then_some(edges)
+            });
+            for sprite in &mut own[within(area)] {
+                *sprite = sprite.within(area.seen);
+                if let Some(edges) = edges {
+                    *sprite = sprite.fading(edges);
+                }
+            }
+        }
+    }
+
     /// What is under `local`, innermost first.
     pub fn under(&self, local: (f32, f32)) -> impl Iterator<Item = &Hit> {
         self.hits

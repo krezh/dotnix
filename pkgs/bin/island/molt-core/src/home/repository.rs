@@ -417,7 +417,7 @@ fn run(
             stderr: MAX_OUTPUT,
         },
         |_| {},
-        |detail| String::from_utf8_lossy(detail).trim().to_owned(),
+        command::terminal_text,
     )
 }
 

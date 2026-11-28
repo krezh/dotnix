@@ -24,7 +24,7 @@ pub enum Tone {
     Reading,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Style {
     pub bold: bool,
     pub italic: bool,

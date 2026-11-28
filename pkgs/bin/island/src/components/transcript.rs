@@ -1,7 +1,8 @@
 //! A conversation: your turns on the right, the other side's on the left beside its mark, each
 //! reply on a surface of its own under a faint line saying who and how long, the newest at the
 //! bottom, with dots while a reply is on its way. A reply reads as text, lists, quotes, tables and
-//! code, and may say what it looked up and end in numbered chips for where it read things.
+//! code, and may say what it looked up and end in numbered chips for where it read things. Your
+//! turns may have small actions under them, and later turns can be faded.
 
 use std::path::PathBuf;
 
@@ -44,10 +45,19 @@ pub struct Source {
 }
 
 pub enum Turn {
-    Mine(Text),
-    /// `overline` says who answered and how long it took; `streaming` while more is coming.
+    /// Small buttons under your own words, such as Edit, show while `shown`; their room is kept
+    /// either way, so showing them moves nothing. `on_hover` is told when the pointer comes onto it.
+    Mine {
+        text: Text,
+        actions: Vec<(SharedString, Handler)>,
+        shown: bool,
+        on_hover: Option<Handler>,
+    },
+    /// `overline` says who answered and how long it took, `faint` anything after it in a quieter
+    /// color, such as that it was stopped; `streaming` while more is coming.
     Theirs {
         overline: SharedString,
+        faint: Option<SharedString>,
         detail: Option<Detail>,
         pieces: Vec<Piece>,
         streaming: bool,
@@ -71,4 +81,6 @@ pub struct Transcript {
     /// Turns from this one on rise in as they first show; those before, already there, such as
     /// history, are shown still.
     pub appear_from: usize,
+    /// Turns from this one on are faded, such as ones about to be replaced.
+    pub faded_from: Option<usize>,
 }

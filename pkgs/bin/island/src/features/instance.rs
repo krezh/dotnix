@@ -12,7 +12,7 @@ use tracing::debug;
 
 use super::{
     AnyLocal, Battery, Dashboard, Feed, Frontend, IslandInfo, Islands, Local, Outcome, PanelCx,
-    Surface, WidgetCx, battery, feature::widgets_of, owner,
+    Suggestion, Surface, WidgetCx, battery, feature::widgets_of, owner,
 };
 use crate::{
     bar_widget::BarWidget,
@@ -87,10 +87,12 @@ pub trait AnyFeature {
     fn popup<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
     fn elapse(&self, local: &mut dyn AnyLocal, hovered: bool);
     fn pointer(&self, local: &mut dyn AnyLocal, over: bool);
+    fn follows_pointer(&self) -> bool;
     fn lead(&self, local: &dyn AnyLocal, mood: Option<&str>) -> Option<Mark>;
     fn dashboard_order(&self) -> u8;
     fn dashboard(&self, p: &mut PanelCx<'_>) -> Dashboard;
     fn batteries(&self) -> Vec<Battery>;
+    fn suggestion(&self) -> Option<Suggestion>;
     fn inhibits_idle(&self) -> bool;
     fn command(&self, args: &[&str]) -> Reply;
     fn status(&self) -> Vec<Row>;
@@ -167,6 +169,10 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
         }
     }
 
+    fn follows_pointer(&self) -> bool {
+        F::POINTER
+    }
+
     fn lead(&self, local: &dyn AnyLocal, mood: Option<&str>) -> Option<Mark> {
         let local = local.as_any().downcast_ref::<F::Local>()?;
         self.feature.lead(local, mood)
@@ -183,6 +189,10 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
 
     fn batteries(&self) -> Vec<Battery> {
         self.feature.batteries(&self.state.borrow())
+    }
+
+    fn suggestion(&self) -> Option<Suggestion> {
+        self.feature.suggestion(&self.state.borrow())
     }
 
     fn inhibits_idle(&self) -> bool {

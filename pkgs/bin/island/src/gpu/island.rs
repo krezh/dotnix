@@ -37,7 +37,7 @@ use super::{
     chrome::{self, Action, Chrome},
     laps::Laps,
     menu::{self, Menu},
-    node::Painting,
+    node::{Layouts, Painting},
     node::div,
     paint::Painter,
     panel::{self, BODY, Built, DROP, MorphText, Shown},
@@ -284,6 +284,9 @@ pub struct Island {
     strip: TabStrip,
     /// Each panel on show, as it was last laid out.
     built: HashMap<usize, Built>,
+    /// Each layer's panel as last measured and laid out, so doing it again works out only what
+    /// changed.
+    layouts: HashMap<usize, (Layouts, Layouts)>,
     /// Where everything easing in each built panel has got to.
     eases: HashMap<usize, HashMap<u64, Spring>>,
     /// Each busy widget's beam.
@@ -402,6 +405,7 @@ impl Island {
             moved_at: Instant::now(),
             strip: TabStrip::default(),
             built: HashMap::new(),
+            layouts: HashMap::new(),
             eases: HashMap::new(),
             bar_beams: HashMap::new(),
             panel_beams: HashMap::new(),
@@ -927,6 +931,7 @@ impl Island {
         for key in following {
             self.offsets.insert(key, f32::MAX);
         }
+        let (mut measured, mut kept) = self.layouts.remove(&panel.layer()).unwrap_or_default();
         let nothing = HashMap::new();
         let before = self
             .texts
@@ -946,6 +951,8 @@ impl Island {
             align: 0.0,
             paints: 0,
             still: false,
+            full: None,
+            area: None,
         };
         let max = (
             view.room()
@@ -977,7 +984,7 @@ impl Island {
                 .child(blocks.panel(view, shape.w, (shape.w, shape.h)).named(BODY)),
             None => {
                 let panel = blocks.panel(view, 0.0, max).named(BODY);
-                let (width, _) = blocks.painting.measure(&panel, None);
+                let (width, _) = blocks.painting.measure_kept(&panel, None, &mut measured);
                 panel.w(width)
             }
         };
@@ -987,7 +994,7 @@ impl Island {
         let grow = blocks.grow.take();
         self.chosen = blocks.chosen;
         painting.still = grow.is_some();
-        let (width, mut height) = painting.paint(&node, None, (0.0, 0.0));
+        let (width, mut height) = painting.paint_kept(&node, None, (0.0, 0.0), &mut kept);
         if let Some(prompt) = prompt {
             let (_, tall) =
                 painting.paint(&records::prompt(prompt, (width, height)), None, (0.0, 0.0));
@@ -998,6 +1005,12 @@ impl Island {
             let Some(anchor) = painting.built.anchors.get(&popover.anchor).copied() else {
                 continue;
             };
+            let scrolls = painting
+                .built
+                .scrolled_anchors
+                .get(&popover.anchor)
+                .map(|(area, _)| *area);
+            painting.built.rebuilds(scrolls);
             let hits = painting.built.hits.len();
             if popover.open {
                 painting.built.hits.push(panel::Hit {
@@ -1063,12 +1076,14 @@ impl Island {
             });
         }
         let mut built = painting.built;
+        self.layouts.insert(panel.layer(), (measured, kept));
         built.grow = grow;
         for area in &built.scrolling {
             if let Some(offset) = self.offsets.get_mut(&area.key) {
                 *offset = offset.min(area.reach);
             }
         }
+        built.rescroll(&self.offsets);
         self.stale = sliding;
         // Laid out again on the next frame, so once one view has passed to the next it is laid
         // out without the passing, rather than waiting for something else to draw.
@@ -1123,7 +1138,11 @@ impl Island {
                     (0.0, 1.0, CONTENT_IN)
                 };
                 let mut spring = Spring::new(from, config, FILL_EPSILON);
-                spring.retarget(to, config);
+                if rise.delay.is_zero() {
+                    spring.retarget(to, config);
+                } else {
+                    spring.retarget_at(to, config, Instant::now() + rise.delay);
+                }
                 spring
             });
         }
@@ -1395,8 +1414,13 @@ impl Island {
                 self.panel_at = (x, y);
             }
             let first = out.len();
-            let above = built.above.unwrap_or(built.sprites.len());
-            out.extend(built.sprites.iter().copied());
+            let laid_above = built.above.unwrap_or(built.sprites.len());
+            let kept = built.kept();
+            match &built.kept {
+                Some(indices) => out.extend(indices.iter().map(|&at| built.sprites[at as usize])),
+                None => out.extend(built.sprites.iter().copied()),
+            }
+            let above = kept.range(0, laid_above).end;
             let own = &mut out[first..];
             let eases = self.eases.get(&layer);
             if let Some(springs) = eases {
@@ -1404,9 +1428,12 @@ impl Island {
                     let Some(spring) = springs.get(&ease.key) else {
                         continue;
                     };
-                    panel::ease_sprites(ease, spring.value(), &mut own[ease.from..ease.to]);
+                    if let Some(range) = kept.whole(ease.from, ease.to) {
+                        panel::ease_sprites(ease, spring.value(), &mut own[range]);
+                    }
                 }
             }
+            built.scroll_sprites(&self.offsets, own);
             let local = self
                 .pointer
                 .filter(|_| Some(layer) == active)
@@ -1414,13 +1441,13 @@ impl Island {
             let hovered = local.and_then(|local| built.answering(local, |hit| hit.hover.is_some()));
             if let Some(hit) = hovered {
                 if let Some((tint, sprites)) = &hit.lit {
-                    for &(from, to) in sprites.iter().filter(|(_, to)| *to <= above) {
-                        for sprite in &mut own[from..to] {
+                    for &(from, to) in sprites.iter().filter(|(_, to)| *to <= laid_above) {
+                        for sprite in &mut own[kept.range(from, to)] {
                             sprite.color = *tint;
                         }
                     }
                 }
-                if let Some(fill) = hit.hover {
+                if let Some(fill) = hit.hover.and_then(|fill| kept.at(fill)) {
                     own[fill].color = tinted(ACCENT, HOVER_ALPHA);
                 }
             }
@@ -1430,7 +1457,7 @@ impl Island {
                     .get(&surface.key)
                     .is_some_and(|growing| growing.open || growing.grown.value().abs() > 0.01);
                 if let Some((from, to)) = surface.chip.filter(|_| out_now) {
-                    for sprite in &mut own[from..to] {
+                    for sprite in &mut own[kept.range(from, to)] {
                         sprite.color = [0.0; 4];
                     }
                 }
@@ -1438,7 +1465,7 @@ impl Island {
             for area in &built.scrolling {
                 let stretch = self.stretch_of(&area.key);
                 if stretch != 0.0 {
-                    for sprite in &mut own[area.from..area.to] {
+                    for sprite in &mut own[kept.range(area.from, area.to)] {
                         sprite.rect[1] += stretch;
                     }
                 }
@@ -1446,44 +1473,42 @@ impl Island {
             if let Some(held) = &self.pressed
                 && held.panel
                 && Some(layer) == active
-                && held.sprites.1 <= above
+                && held.sprites.1 <= laid_above
             {
-                for sprite in &mut own[held.sprites.0..held.sprites.1] {
+                for sprite in &mut own[kept.range(held.sprites.0, held.sprites.1)] {
                     *sprite = sprite.faded(HELD_DIM);
                 }
             }
-            for reveal in built.reveals.iter().filter(|reveal| reveal.to <= above) {
+            for reveal in built.reveals.iter().filter(|reveal| reveal.to <= laid_above) {
                 let shown = built
                     .anchors
                     .get(&reveal.group)
                     .is_some_and(|rect| local.is_some_and(|local| inside(*rect, local)));
                 if !shown {
-                    for sprite in &mut own[reveal.from..reveal.to] {
+                    for sprite in &mut own[kept.range(reveal.from, reveal.to)] {
                         *sprite = sprite.faded(0.0);
                     }
                 }
             }
-            for &(from, to) in built.pulsing.iter().filter(|(_, to)| *to <= above) {
-                for sprite in &mut own[from..to] {
+            for &(from, to) in built.pulsing.iter().filter(|(_, to)| *to <= laid_above) {
+                for sprite in &mut own[kept.range(from, to)] {
                     *sprite = sprite.faded(pulse_shown);
                 }
             }
             for track in &built.sliding {
-                if self.pulled == Some(track.key) {
-                    panel::pulled_sprites(
-                        track.rect,
-                        self.stretch.value(),
-                        &mut own[track.from..track.to],
-                    );
+                if self.pulled == Some(track.key)
+                    && let Some(range) = kept.whole(track.from, track.to)
+                {
+                    panel::pulled_sprites(track.rect, self.stretch.value(), &mut own[range]);
                 }
             }
             if let Some(risen) = self.rises.get(&layer) {
-                for rise in built.rises.iter().filter(|rise| rise.to <= above) {
+                for rise in built.rises.iter().filter(|rise| rise.to <= laid_above) {
                     let Some(spring) = risen.get(&rise.key) else {
                         continue;
                     };
                     let shown = spring.value().clamp(0.0, 1.0);
-                    for sprite in &mut own[rise.from..rise.to] {
+                    for sprite in &mut own[kept.range(rise.from, rise.to)] {
                         *sprite = sprite
                             .moved(0.0, (1.0 - shown) * CONTENT_DRIFT)
                             .faded(shown);
@@ -1532,7 +1557,7 @@ impl Island {
             for pulse in built.pulses.iter().filter(|_| !growing) {
                 out.push(panel::pulse_sprite(pulse, seconds));
             }
-            for (key, busy, rect) in built.beams.iter().filter(|_| !growing) {
+            for (key, busy, rect, clip) in built.beams.iter().filter(|_| !growing) {
                 let shone = self
                     .panel_beams
                     .entry(*key)
@@ -1540,7 +1565,13 @@ impl Island {
                     .shine(*busy, self.shown_at);
                 if let Some((phase, strength)) = shone {
                     self.beaming = true;
+                    let from = out.len();
                     panel::beam_sprites(*rect, phase, strength, out);
+                    if let Some(clip) = clip {
+                        for sprite in &mut out[from..] {
+                            *sprite = sprite.within(*clip);
+                        }
+                    }
                 }
             }
             for track in &built.sliding {
@@ -1587,19 +1618,46 @@ impl Island {
                     panel::surface_sprites(
                         surface,
                         &over,
-                        above,
+                        laid_above,
                         (growing.left.value(), growing.width.value()),
                         (growing.grown.value(), growing.revealed.value()),
                         out,
                     );
                 }
             }
-            for sprite in &mut out[first..inner] {
-                *sprite = sprite.moved(x, y).faded(opacity).within(clip);
+            let mut shown = first;
+            for at in first..inner {
+                let sprite = out[at].moved(x, y).faded(opacity).within(clip);
+                if sprite.seen() {
+                    out[shown] = sprite;
+                    shown += 1;
+                }
             }
-            for sprite in &mut out[inner..] {
+            out.drain(shown..inner);
+            for sprite in &mut out[shown..] {
                 *sprite = sprite.moved(x, y).faded(opacity);
             }
+        }
+    }
+
+    /// Moves what scrolls in `key` to its offset, laying the panel out again only if it holds
+    /// something drawn apart from its sprites.
+    fn rescrolled(&mut self, key: &SharedString) {
+        self.dirty = true;
+        let Some(layer) = self.stage.active_layer() else {
+            return;
+        };
+        let Some(built) = self.built.get_mut(&layer) else {
+            return;
+        };
+        if built
+            .scrolling
+            .iter()
+            .any(|area| &area.key == key && area.rebuilds)
+        {
+            self.stale = true;
+        } else {
+            built.rescroll(&self.offsets);
         }
     }
 
@@ -2028,7 +2086,8 @@ impl Island {
                 })
             })
             .collect();
-        let shown = (self.bar_shaped(), self.stage.fullscreen);
+        let taken = self.stage.fullscreen || self.stage.stance().centered();
+        let shown = (self.bar_shaped(), taken);
         self.bubble
             .aim(&carried, &inside, shown, self.stage.morph.sized);
     }
@@ -2194,6 +2253,7 @@ impl Island {
         });
         let built = &self.built;
         self.eases.retain(|layer, _| built.contains_key(layer));
+        self.layouts.retain(|layer, _| built.contains_key(layer));
         self.growing.retain(|key, growing| {
             !growing.is_settled()
                 || built
@@ -2364,8 +2424,9 @@ impl Island {
         if self.stage.hovered == over {
             return;
         }
-        self.stage.set_pointer(over);
-        self.stale = true;
+        for name in self.stage.set_pointer(over) {
+            self.note_change(name);
+        }
         self.dirty = true;
     }
 
@@ -2975,14 +3036,17 @@ impl Island {
                 .scrolling
                 .iter()
                 .rev()
-                .find(|area| inside(area.rect, local))
+                .find(|area| {
+                    let [left, top, right, bottom] = area.seen;
+                    inside([left, top, right - left, bottom - top], local)
+                })
                 .map(|area| (area.key.clone(), area.reach))
         });
         if let Some((key, reach)) = area {
             if touch && reach > 0.0 {
                 let moved = delta * PIXELS_PER_NOTCH;
                 let offset = self.offsets.entry(key.clone()).or_default();
-                let over = self.overs.entry(key).or_insert_with(|| Over {
+                let over = self.overs.entry(key.clone()).or_insert_with(|| Over {
                     pull: 0.0,
                     last: None,
                     stretch: Spring::new(0.0, SHAPE_SPRING, 0.1),
@@ -2997,14 +3061,12 @@ impl Island {
                     over.last = Some(Instant::now());
                 }
                 *offset = -y;
-                self.stale = true;
-                self.dirty = true;
+                self.rescrolled(&key);
                 return;
             }
-            let offset = self.offsets.entry(key).or_default();
+            let offset = self.offsets.entry(key.clone()).or_default();
             *offset = (*offset - delta * WHEEL_PIXELS).clamp(0.0, reach);
-            self.stale = true;
-            self.dirty = true;
+            self.rescrolled(&key);
             return;
         }
         let scroll = self.answer_at(at, |hit| hit.on_scroll.clone());

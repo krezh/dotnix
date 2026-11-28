@@ -140,6 +140,7 @@ fn connected(device: &Device, open: bool, now: i64, subsec: Duration, p: &PanelC
             Block::Buttons(ButtonRow {
                 lead: None,
                 fill: false,
+                labels: false,
                 buttons: vec![IconButton::text(
                     "Disconnect",
                     false,
@@ -367,6 +368,7 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
     blocks.push(Block::Buttons(ButtonRow {
         lead: None,
         fill: false,
+        labels: false,
         buttons: buttons(state, now, subsec, p),
         compact: false,
         indent: 0.0,

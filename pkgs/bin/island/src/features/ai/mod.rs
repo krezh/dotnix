@@ -3,6 +3,7 @@ mod asking;
 mod cache;
 mod chat;
 mod cite;
+mod context;
 mod conversation;
 pub(crate) mod converse;
 mod feature;
@@ -24,8 +25,10 @@ mod runtime;
 mod session;
 mod settings;
 mod sources;
+mod starters;
 mod state;
 mod view;
 mod widget;
+mod wording;
 
 pub use runtime::Ai;

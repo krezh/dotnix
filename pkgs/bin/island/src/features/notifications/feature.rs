@@ -2,7 +2,7 @@
 //! pop-ups, and `island ctl dnd|private|clear`.
 
 use crate::bar_widget::BarWidget;
-use std::any::Any;
+use std::{any::Any, time::SystemTime};
 
 use super::{
     cards::{self, Cards},
@@ -10,12 +10,13 @@ use super::{
     runtime::Notifications,
     settings,
     state::{Event, State},
+    suggest,
 };
 use crate::{
     control::{Command, Report, Row, Switch},
     features::{
-        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Islands, PanelCx, Surface, WidgetCx,
-        notice,
+        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Islands, PanelCx, Suggestion, Surface,
+        WidgetCx, notice,
     },
     panel::{ActionTile, PanelView},
     theme::FLAMINGO,
@@ -45,10 +46,15 @@ impl Feature for Notifications {
     fn status(&self, state: &State) -> Vec<Row> {
         self.status(state)
     }
+
+    fn suggestion(&self, state: &State) -> Option<Suggestion> {
+        suggest::newest(state, SystemTime::now())
+    }
 }
 
 impl Surface for Notifications {
     const PANEL: Option<&'static str> = Some("notifications");
+    const POINTER: bool = true;
 
     const TAB: Option<(&'static str, u8)> = Some(("Notifications", 0));
 

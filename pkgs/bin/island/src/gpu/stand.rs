@@ -123,7 +123,8 @@ pub struct Stand {
     /// The whole screen has been asked for.
     pub asked: bool,
     lift: Spring,
-    /// Since when it has been switching off, and whether in the middle of the screen.
+    /// Since when it has been switching off, and whether in the middle of the screen; otherwise it
+    /// switches off where it stands in the bar.
     off: Option<(Instant, bool)>,
     beam: Beam,
 }
@@ -175,7 +176,11 @@ impl Stand {
             self.off = None;
         }
         self.stance = stance;
-        let middle = stance.centered() && self.holds_screen();
+        let centered = match stance {
+            Stance::Off => self.off.is_some_and(|(_, centered)| centered),
+            _ => stance.centered(),
+        };
+        let middle = centered && self.holds_screen();
         let lift = if middle {
             lift_to_middle(self.size.1, panel, top)
         } else {
@@ -243,14 +248,8 @@ impl Stand {
                 edge_beam(body, radius, 1.0, (phase, strength), Hue::of(tint), sprites);
             }
         }
-        match crt {
-            Some((crt, true)) => self.fold(sprites, body, crt),
-            Some((crt, false)) => {
-                for sprite in sprites.iter_mut() {
-                    *sprite = sprite.faded(1.0 - crt.black);
-                }
-            }
-            None => {}
+        if let Some((crt, _)) = crt {
+            self.fold(sprites, body, crt);
         }
         let black = crt.map_or(0.0, |(crt, _)| crt.black);
         if black > 0.001 {

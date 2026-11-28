@@ -929,6 +929,7 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
             on_send: ready
                 .then(|| p.on_local::<Network>(|network, view: &mut View| view.submit(network))),
             busy,
+            on_stop: None,
             secret: !prompt.shown,
             focused: true,
             on_focus: None,
@@ -995,6 +996,7 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
     blocks.push(Block::Buttons(ButtonRow {
         lead: None,
         fill: false,
+        labels: false,
         buttons: buttons(state, p),
         compact: false,
         indent: 0.0,

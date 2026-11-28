@@ -17,6 +17,7 @@ mod runtime;
 mod server;
 mod settings;
 mod state;
+mod suggest;
 mod toasts;
 mod widget;
 

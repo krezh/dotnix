@@ -204,6 +204,29 @@ fn run_inner(
     }
 }
 
+/// Output as a terminal would have shown it: each `\r` returns to the start of its line, so what
+/// follows writes over what was there.
+pub fn terminal_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(|line| {
+            let mut shown: Vec<char> = Vec::new();
+            for part in line.split('\r') {
+                for (column, character) in part.chars().enumerate() {
+                    match shown.get_mut(column) {
+                        Some(cell) => *cell = character,
+                        None => shown.push(character),
+                    }
+                }
+            }
+            shown.into_iter().collect::<String>().trim_end().to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned()
+}
+
 struct BoundedOutput {
     bytes: Vec<u8>,
     exceeded: bool,
@@ -396,6 +419,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("stdout exceeded the 4-byte limit"));
+    }
+
+    #[test]
+    fn carriage_returns_write_over_their_line() {
+        let stderr = b"Fetching from Git remotes: origin\ngit: ssh: Could not resolve hostname x: Name or service not known      \rgit: \nError: Git process failed\r\n\nPlease check\n";
+        assert_eq!(
+            terminal_text(stderr),
+            "Fetching from Git remotes: origin\ngit: ssh: Could not resolve hostname x: Name or service not known\nError: Git process failed\n\nPlease check"
+        );
+        assert_eq!(terminal_text(b"50%\r100%\rok"), "ok0%");
     }
 
     #[test]

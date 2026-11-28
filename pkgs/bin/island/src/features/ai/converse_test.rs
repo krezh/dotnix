@@ -1,6 +1,17 @@
 use std::path::Path;
 
-use super::{Streamed, parse, project_folder};
+use super::{Streamed, parse, project_folder, question};
+
+#[test]
+fn a_question_is_one_user_message_line() {
+    let line = question("what is \"jq\"?\nshort");
+    assert!(!line.contains('\n'));
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["type"], "user");
+    assert_eq!(value["message"]["role"], "user");
+    assert_eq!(value["message"]["content"], "what is \"jq\"?\nshort");
+    assert!(value["parent_tool_use_id"].is_null());
+}
 
 #[test]
 fn stream_lines_read_as_session_text_and_result() {

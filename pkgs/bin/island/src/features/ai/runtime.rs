@@ -13,7 +13,7 @@ use tracing::{debug, warn};
 use super::{
     alerts::Alerts,
     cache,
-    conversation::{Chat, Conversation, MODELS, model_index},
+    conversation::{self, Chat, Conversation, EFFORTS, MODELS, effort_index, model_index},
     converse::Streamed,
     format, history,
     hook::{self, Hook, server::Call},
@@ -24,6 +24,7 @@ use super::{
     settings::Settings,
     sources::{self, Failure},
     state::{Provider, Source, SourceReport, State},
+    wording,
 };
 use crate::{
     features::Feed,
@@ -64,8 +65,16 @@ enum Message {
 enum ChatMessage {
     Send(String),
     Retry,
+    Edit(usize, String),
+    HandOff,
+    Stop,
     New,
     Model(usize),
+    Effort(usize),
+    /// Asks for questions worded about these.
+    Word(Vec<String>),
+    /// The questions worded about these, in order.
+    Worded(Vec<String>, Result<Vec<String>, String>),
     Streamed(u64, Streamed),
 }
 
@@ -109,12 +118,33 @@ impl Ai {
         let _ = self.requests.send(Message::Chat(ChatMessage::Retry));
     }
 
+    pub(super) fn chat_edit(&self, index: usize, text: String) {
+        let _ = self.requests.send(Message::Chat(ChatMessage::Edit(index, text)));
+    }
+
+    pub(super) fn chat_hand_off(&self) {
+        let _ = self.requests.send(Message::Chat(ChatMessage::HandOff));
+    }
+
+    pub(super) fn chat_stop(&self) {
+        let _ = self.requests.send(Message::Chat(ChatMessage::Stop));
+    }
+
     pub(super) fn chat_new(&self) {
         let _ = self.requests.send(Message::Chat(ChatMessage::New));
     }
 
     pub(super) fn chat_model(&self, model: usize) {
         let _ = self.requests.send(Message::Chat(ChatMessage::Model(model)));
+    }
+
+    /// Asks Haiku to word a question about each of `abouts`; each is asked about once.
+    pub(super) fn chat_word(&self, abouts: Vec<String>) {
+        let _ = self.requests.send(Message::Chat(ChatMessage::Word(abouts)));
+    }
+
+    pub(super) fn chat_effort(&self, effort: usize) {
+        let _ = self.requests.send(Message::Chat(ChatMessage::Effort(effort)));
     }
 
     pub(super) fn redeem(&self, provider: String) {
@@ -192,6 +222,18 @@ fn chat(
             conversation.retry(chat, &settings.chat.command, replies());
             true
         }
+        ChatMessage::Edit(index, text) => {
+            conversation.edit(chat, &settings.chat.command, index, text, replies());
+            true
+        }
+        ChatMessage::HandOff => {
+            conversation.hand_off(chat, &settings.chat.command, &settings.chat.terminal);
+            true
+        }
+        ChatMessage::Stop => {
+            conversation.stop(chat);
+            true
+        }
         ChatMessage::New => {
             conversation.clear(chat);
             true
@@ -200,6 +242,35 @@ fn chat(
             chat.model = model.min(MODELS.len() - 1);
             true
         }
+        ChatMessage::Effort(effort) => {
+            chat.effort = effort.min(EFFORTS.len() - 1);
+            true
+        }
+        ChatMessage::Word(abouts) => {
+            let fresh = conversation.to_word(abouts);
+            if fresh.is_empty() {
+                return false;
+            }
+            let replies = sender.clone();
+            let program = settings.chat.command.clone();
+            let _ = thread::Builder::new()
+                .name("ai-wording".to_owned())
+                .spawn(move || {
+                    let worded = wording::word(&program, &conversation::folder(), &fresh);
+                    let _ = replies.send(Message::Chat(ChatMessage::Worded(fresh, worded)));
+                });
+            false
+        }
+        ChatMessage::Worded(abouts, worded) => match worded {
+            Ok(questions) => {
+                conversation.worded(chat, abouts, questions);
+                true
+            }
+            Err(error) => {
+                debug!("cannot word the chat's suggestions: {error}");
+                false
+            }
+        },
         ChatMessage::Streamed(run, streamed) => conversation.streamed(chat, run, streamed),
     }
 }
@@ -281,6 +352,7 @@ fn work(
         windows: Arc::new(windows),
         chat: Arc::new(Chat {
             model: model_index(&settings.chat.model),
+            effort: effort_index(&settings.chat.effort),
             ..Chat::default()
         }),
         ..State::default()

@@ -57,6 +57,7 @@ fn buttons(buttons: Vec<IconButton>, lead: f32) -> Block {
     Block::Buttons(ButtonRow {
         lead: None,
         fill: false,
+        labels: false,
         buttons,
         compact: true,
         indent: lead + item::LEAD_GAP,

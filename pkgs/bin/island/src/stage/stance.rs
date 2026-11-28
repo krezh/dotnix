@@ -17,8 +17,8 @@ pub enum Stance {
     /// In the bar on a screen without the pop-ups, holding the whole screen so it can go black
     /// with them.
     Backdrop,
-    /// Switched off like an old screen: in the middle it folds into a line, then a dot that flares
-    /// and goes, and the screen goes black, taking `SWITCH_OFF`; in the bar it fades into the black.
+    /// Switched off like an old screen where it stands, in the middle or in the bar: it folds into
+    /// a line, then a dot that flares and goes, and the screen goes black, taking `SWITCH_OFF`.
     Off,
 }
 

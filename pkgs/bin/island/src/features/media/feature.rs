@@ -5,12 +5,13 @@ use super::{
     commands,
     mpris::Track,
     runtime::Media,
+    suggest,
     widget::{self, MEDIA, VISUALIZER},
 };
 use crate::bar_widget::BarWidget;
 use crate::{
     control::{Command, Report, Row},
-    features::{Feature, Feed, GlyphSpec, PanelCx, Surface, WidgetCx},
+    features::{Feature, Feed, GlyphSpec, PanelCx, Suggestion, Surface, WidgetCx},
     panel::PanelView,
 };
 
@@ -33,6 +34,10 @@ impl Feature for Media {
 
     fn status(&self, track: &Option<Track>) -> Vec<Row> {
         vec![commands::row(track)]
+    }
+
+    fn suggestion(&self, track: &Option<Track>) -> Option<Suggestion> {
+        suggest::playing(track.as_ref()?)
     }
 }
 

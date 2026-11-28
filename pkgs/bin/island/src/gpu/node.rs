@@ -7,6 +7,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     rc::Rc,
+    time::Duration,
 };
 
 use taffy::{
@@ -48,7 +49,7 @@ pub const MEDIUM: u16 = 500;
 pub const SEMIBOLD: u16 = 600;
 /// Past any child's index, so a node's eases are named apart from its children.
 const EASES: usize = 1 << 20;
-const EDGE_RAMP: f32 = 24.0;
+pub(super) const EDGE_RAMP: f32 = 24.0;
 const STRIPE_W: f32 = 1.9;
 const STRIPE_EVERY: f32 = 5.5;
 const DASH: f32 = 2.5;
@@ -71,7 +72,7 @@ struct Inherited {
     strike: Option<bool>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Words {
     size: f32,
     weight: u16,
@@ -221,6 +222,8 @@ pub struct Node {
     shadow: Option<f32>,
     /// Comes into view, or with `true`, goes.
     rises: Option<bool>,
+    /// How long coming into view waits before it starts.
+    rise_delay: Duration,
     /// Runs a beam round itself while this is true.
     busy: Option<bool>,
 }
@@ -255,6 +258,7 @@ pub fn div() -> Node {
         hidden: false,
         shadow: None,
         rises: None,
+        rise_delay: Duration::ZERO,
         busy: None,
     }
 }
@@ -779,6 +783,13 @@ impl Node {
         self
     }
 
+    /// As [`Node::rises`], once `delay` has passed, such as one of several rising in turn.
+    pub fn rises_after(mut self, delay: Duration) -> Self {
+        self.rises = Some(false);
+        self.rise_delay = delay;
+        self
+    }
+
     /// Fades out as it slides aside, from the first time it is drawn.
     pub fn leaves(mut self) -> Self {
         self.rises = Some(true);
@@ -965,6 +976,7 @@ impl Node {
     }
 }
 
+#[derive(PartialEq)]
 struct Context {
     text: SharedString,
     words: Words,
@@ -976,6 +988,116 @@ struct Laid {
     id: NodeId,
     words: Words,
     children: Vec<Laid>,
+    /// What it was laid out with, to tell next time whether it changed.
+    style: Style,
+    leaf: bool,
+}
+
+/// A panel's layout, kept from one time it is laid out to the next, so only what changed is
+/// worked out again.
+#[derive(Default)]
+pub struct Layouts {
+    taffy: Option<TaffyTree<Context>>,
+    root: Option<Laid>,
+}
+
+impl Layouts {
+    fn resync(&mut self, node: &Node, scale: f32) -> (&mut TaffyTree<Context>, Laid) {
+        let taffy = self.taffy.get_or_insert_with(|| {
+            let mut taffy = TaffyTree::new();
+            taffy.disable_rounding();
+            taffy
+        });
+        let laid = resync(node, Words::base(scale), taffy, self.root.take());
+        (taffy, laid)
+    }
+}
+
+fn leaf_context(node: &Node, words: Words) -> Option<Context> {
+    match &node.content {
+        Content::Text { text, lines, .. } => Some(Context {
+            text: text.clone(),
+            words,
+            lines: *lines,
+            styles: None,
+        }),
+        Content::Styled {
+            text,
+            styles,
+            lines,
+            ..
+        } => Some(Context {
+            text: text.clone(),
+            words,
+            lines: *lines,
+            styles: Some(Rc::new(styles.clone())),
+        }),
+        _ => None,
+    }
+}
+
+fn forget(laid: Laid, taffy: &mut TaffyTree<Context>) {
+    for child in laid.children {
+        forget(child, taffy);
+    }
+    let _ = taffy.remove(laid.id);
+}
+
+/// Lays `node` over what was laid out before in its place, `old`, changing only what differs.
+fn resync(node: &Node, parent: Words, taffy: &mut TaffyTree<Context>, old: Option<Laid>) -> Laid {
+    let words = parent.with(node.words);
+    let context = leaf_context(node, words);
+    let old = match old {
+        Some(old) if old.leaf == context.is_some() => old,
+        Some(old) => {
+            forget(old, taffy);
+            return tree(node, parent, taffy);
+        }
+        None => return tree(node, parent, taffy),
+    };
+    let style = snapped(&node.style, words.scale);
+    if old.style != style {
+        taffy
+            .set_style(old.id, style.clone())
+            .expect("taffy never fails to restyle a node");
+    }
+    if let Some(context) = context {
+        if taffy.get_node_context(old.id) != Some(&context) {
+            taffy
+                .set_node_context(old.id, Some(context))
+                .expect("taffy never fails to change a node");
+        }
+        return Laid {
+            id: old.id,
+            words,
+            children: Vec::new(),
+            style,
+            leaf: true,
+        };
+    }
+    let before: Vec<NodeId> = old.children.iter().map(|child| child.id).collect();
+    let mut olds = old.children.into_iter();
+    let children: Vec<Laid> = node
+        .children
+        .iter()
+        .map(|child| resync(child, words, taffy, olds.next()))
+        .collect();
+    let ids: Vec<NodeId> = children.iter().map(|child| child.id).collect();
+    if ids != before {
+        taffy
+            .set_children(old.id, &ids)
+            .expect("taffy never fails to add a node");
+    }
+    for gone in olds {
+        forget(gone, taffy);
+    }
+    Laid {
+        id: old.id,
+        words,
+        children,
+        style,
+        leaf: false,
+    }
 }
 
 /// On a whole pixel of the screen, halves going toward zero.
@@ -1034,30 +1156,16 @@ fn snapped(style: &Style, scale: f32) -> Style {
 fn tree(node: &Node, parent: Words, taffy: &mut TaffyTree<Context>) -> Laid {
     let words = parent.with(node.words);
     let style = snapped(&node.style, words.scale);
-    let leaf = match &node.content {
-        Content::Text { text, lines, .. } => Some((text, lines, None)),
-        Content::Styled {
-            text,
-            styles,
-            lines,
-            ..
-        } => Some((text, lines, Some(Rc::new(styles.clone())))),
-        _ => None,
-    };
-    if let Some((text, lines, styles)) = leaf {
-        let context = Context {
-            text: text.clone(),
-            words,
-            lines: *lines,
-            styles,
-        };
+    if let Some(context) = leaf_context(node, words) {
         let id = taffy
-            .new_leaf_with_context(style, context)
+            .new_leaf_with_context(style.clone(), context)
             .expect("taffy never fails to add a node");
         return Laid {
             id,
             words,
             children: Vec::new(),
+            style,
+            leaf: true,
         };
     }
     let children: Vec<Laid> = node
@@ -1067,12 +1175,14 @@ fn tree(node: &Node, parent: Words, taffy: &mut TaffyTree<Context>) -> Laid {
         .collect();
     let ids: Vec<NodeId> = children.iter().map(|child| child.id).collect();
     let id = taffy
-        .new_with_children(style, &ids)
+        .new_with_children(style.clone(), &ids)
         .expect("taffy never fails to add a node");
     Laid {
         id,
         words,
         children,
+        style,
+        leaf: false,
     }
 }
 
@@ -1185,6 +1295,10 @@ pub struct Painting<'a> {
     /// Text that changes is drawn as it now is rather than turning into it, such as while a view
     /// grows, which moves only what is drawn as part of it.
     pub still: bool,
+    /// Everything that cuts off the node being painted, what scrolls with it or not.
+    pub full: Option<[f32; 4]>,
+    /// What scrolls around the node being painted.
+    pub area: Option<usize>,
 }
 
 impl Painting<'_> {
@@ -1198,6 +1312,23 @@ impl Painting<'_> {
         self.path = branch(0, self.paints as usize);
         self.node(node, &laid, &taffy, origin, 1.0, None);
         size
+    }
+
+    /// Answers the pointer over `rect`, cut off by `clip` and whatever else cuts it off.
+    fn hit(&mut self, rect: [f32; 4], clip: Option<[f32; 4]>, hit: Hit) -> usize {
+        self.built.hits.push(Hit {
+            rect: seen_part(rect, self.full),
+            raw: seen_part(rect, clip),
+            area: self.area,
+            ..hit
+        });
+        self.built.hits.len() - 1
+    }
+
+    /// Something drawn apart from the sprites, which a scroll does not move, so what scrolls
+    /// around it is laid out again instead.
+    fn drawn_apart(&mut self) {
+        self.built.rebuilds(self.area);
     }
 
     /// How big `node` comes out, without painting it.
@@ -1214,13 +1345,52 @@ impl Painting<'_> {
         let mut taffy: TaffyTree<Context> = TaffyTree::new();
         taffy.disable_rounding();
         let laid = tree(node, Words::base(self.scale), &mut taffy);
+        let size = self.compute(&mut taffy, laid.id, room)?;
+        Some((taffy, laid, size))
+    }
+
+    /// As [`Self::paint`], laying `node` over what `kept` holds from the last time, so only what
+    /// changed since is laid out again.
+    pub fn paint_kept(
+        &mut self,
+        node: &Node,
+        room: Option<f32>,
+        origin: (f32, f32),
+        kept: &mut Layouts,
+    ) -> (f32, f32) {
+        let (taffy, laid) = kept.resync(node, self.scale);
+        let Some(size) = self.compute(taffy, laid.id, room) else {
+            kept.root = Some(laid);
+            return (0.0, 0.0);
+        };
+        self.paints += 1;
+        self.path = branch(0, self.paints as usize);
+        self.node(node, &laid, taffy, origin, 1.0, None);
+        kept.root = Some(laid);
+        size
+    }
+
+    /// As [`Self::measure`], laying `node` over what `kept` holds from the last time.
+    pub fn measure_kept(&mut self, node: &Node, room: Option<f32>, kept: &mut Layouts) -> (f32, f32) {
+        let (taffy, laid) = kept.resync(node, self.scale);
+        let size = self.compute(taffy, laid.id, room);
+        kept.root = Some(laid);
+        size.unwrap_or((0.0, 0.0))
+    }
+
+    fn compute(
+        &mut self,
+        taffy: &mut TaffyTree<Context>,
+        root: NodeId,
+        room: Option<f32>,
+    ) -> Option<(f32, f32)> {
         let (painter, scale) = (&mut *self.painter, self.scale);
         let space = Size {
             width: room.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
             height: AvailableSpace::MaxContent,
         };
         taffy
-            .compute_layout_with_measure(laid.id, space, |inputs, _, context, style| {
+            .compute_layout_with_measure(root, space, |inputs, _, context, style| {
                 compute_leaf_layout(
                     inputs,
                     style,
@@ -1232,10 +1402,11 @@ impl Painting<'_> {
                 )
             })
             .ok()?;
-        let size = taffy
-            .layout(laid.id)
-            .map_or((0.0, 0.0), |layout| (layout.size.width, layout.size.height));
-        Some((taffy, laid, size))
+        Some(
+            taffy
+                .layout(root)
+                .map_or((0.0, 0.0), |layout| (layout.size.width, layout.size.height)),
+        )
     }
 
     fn marquee(
@@ -1278,6 +1449,7 @@ impl Painting<'_> {
             self.scale,
             &mut sprites,
         );
+        self.drawn_apart();
         self.built.marquees.push(Marquee {
             key: self.path,
             hover: on_hover.then_some(self.holder_rect),
@@ -1332,6 +1504,7 @@ impl Painting<'_> {
             self.scale,
             &mut rest,
         );
+        self.drawn_apart();
         self.built.morphs.push(MorphText {
             rect,
             align: self.align,
@@ -1424,11 +1597,14 @@ impl Painting<'_> {
                     links.iter().find(|(link, _)| link.contains(&range.start))
                 {
                     let address = address.clone();
-                    self.built.hits.push(Hit {
-                        rect: seen_part([x, box_top, *wide, line], clip),
-                        on_click: Some(Rc::new(move |_| crate::launch::open(&address, "Link"))),
-                        ..Hit::default()
-                    });
+                    self.hit(
+                        [x, box_top, *wide, line],
+                        clip,
+                        Hit {
+                            on_click: Some(Rc::new(move |_| crate::launch::open(&address, "Link"))),
+                            ..Hit::default()
+                        },
+                    );
                 }
             }
         }
@@ -1513,6 +1689,8 @@ impl Painting<'_> {
         if let Some(name) = node.name {
             self.path = name;
         }
+        let full = self.full;
+        let areas_before = self.built.scrolling.len();
         let (raw_x, raw_y) = (ox + layout.location.x, oy + layout.location.y);
         let (x, y) = (snap(raw_x, self.scale), snap(raw_y, self.scale));
         let w = snap(raw_x + layout.size.width, self.scale) - x;
@@ -1562,7 +1740,7 @@ impl Painting<'_> {
         match &node.content {
             Content::None => {}
             Content::Text { text, lines, moves } => {
-                if !*moves || !self.morphed(text, laid.words, rect, clip, fade) {
+                if !*moves || !self.morphed(text, laid.words, rect, full, fade) {
                     self.words(text, laid.words, *lines, layout.size.width, rect);
                 }
             }
@@ -1596,17 +1774,21 @@ impl Painting<'_> {
                 self.scale,
                 &mut self.built.sprites,
             ),
-            Content::Chart(series, phase) => self.built.charts.push(Chart {
-                rect,
-                series: series.clone(),
-                phase: *phase,
-                clip,
-                fade,
-            }),
+            Content::Chart(series, phase) => {
+                self.drawn_apart();
+                self.built.charts.push(Chart {
+                    rect,
+                    series: series.clone(),
+                    phase: *phase,
+                    clip: full,
+                    fade,
+                });
+            }
             Content::Countdown(countdown) => {
                 let mut countdown = countdown.as_ref().clone();
                 countdown.rect = rect;
                 countdown.opacity = fade;
+                self.drawn_apart();
                 self.built.countdowns.push(countdown);
             }
             Content::Sprites(own) => self
@@ -1617,16 +1799,22 @@ impl Painting<'_> {
                 text,
                 slot,
                 on_hover,
-            } => self.marquee(text, *slot, *on_hover, laid.words, rect, clip, fade),
-            Content::Caret => self.built.carets.push((rect, clip)),
-            Content::Pulse(kind, tint, radius) => self.built.pulses.push(Pulse {
-                rect,
-                tint: *tint,
-                radius: *radius,
-                kind: *kind,
-                clip,
-                fade,
-            }),
+            } => self.marquee(text, *slot, *on_hover, laid.words, rect, full, fade),
+            Content::Caret => {
+                self.drawn_apart();
+                self.built.carets.push((rect, full));
+            }
+            Content::Pulse(kind, tint, radius) => {
+                self.drawn_apart();
+                self.built.pulses.push(Pulse {
+                    rect,
+                    tint: *tint,
+                    radius: *radius,
+                    kind: *kind,
+                    clip: full,
+                    fade,
+                });
+            }
             Content::Stripes(tint) => {
                 let own = [x, y, x + w, y + h];
                 let mut at = x - h;
@@ -1672,6 +1860,9 @@ impl Painting<'_> {
         }
         let answers = &node.answers;
         if let Some(key) = &answers.anchor {
+            if let Some(area) = self.area {
+                self.built.scrolled_anchors.insert(key.clone(), (area, rect));
+            }
             self.built.anchors.insert(key.clone(), rect);
         }
         let mut hit_at = None;
@@ -1685,30 +1876,36 @@ impl Painting<'_> {
             || answers.lit.is_some()
             || answers.blocks
         {
-            hit_at = Some(self.built.hits.len());
-            self.built.hits.push(Hit {
-                rect: seen_part(rect, clip),
-                hover,
-                on_click: answers.on_click.clone(),
-                on_right: answers.on_right.clone(),
-                on_hover: answers.on_hover.clone(),
-                on_point: answers.on_point.clone(),
-                on_rows: answers.on_rows.clone(),
-                tip: answers.tip.clone(),
-                immediate: answers.immediate,
-                blocks: answers.blocks,
-                from: first,
-                to: first,
-                lit: answers.lit.map(|tint| (solid(tint), Vec::new())),
-            });
+            hit_at = Some(self.hit(
+                rect,
+                clip,
+                Hit {
+                    hover,
+                    on_click: answers.on_click.clone(),
+                    on_right: answers.on_right.clone(),
+                    on_hover: answers.on_hover.clone(),
+                    on_point: answers.on_point.clone(),
+                    on_rows: answers.on_rows.clone(),
+                    tip: answers.tip.clone(),
+                    immediate: answers.immediate,
+                    blocks: answers.blocks,
+                    from: first,
+                    to: first,
+                    lit: answers.lit.map(|tint| (solid(tint), Vec::new())),
+                    ..Hit::default()
+                },
+            ));
         }
-        let own_clip = node.clip.then(|| {
-            let mine = [x, y, x + w, y + h];
-            clip.map_or(mine, |outer| overlap(mine, outer))
-        });
-        let inner = own_clip.or(clip);
+        let mine = [x, y, x + w, y + h];
+        let own_clip = node
+            .clip
+            .then(|| clip.map_or(mine, |outer| overlap(mine, outer)));
+        let own_full = node
+            .clip
+            .then(|| full.map_or(mine, |outer| overlap(mine, outer)));
+        let mut inner = own_clip.or(clip);
+        let area = self.area;
         let mut offset = 0.0;
-        let mut reached = None;
         let mut scrolled = None;
         if let Some(key) = &node.scroll {
             let bottom = laid
@@ -1724,8 +1921,9 @@ impl Painting<'_> {
                 Some(at) => at.clamp(0.0, reach),
                 None => self.offsets.get(key).copied().unwrap_or(start).min(reach),
             };
-            reached = Some(room);
-            scrolled = Some(self.built.scrolling.len());
+            let at = self.built.scrolling.len();
+            let seen = own_full.unwrap_or(mine);
+            scrolled = Some(at);
             self.built.scrolling.push(Scrolling {
                 key: key.clone(),
                 rect,
@@ -1733,8 +1931,22 @@ impl Painting<'_> {
                 follows: node.follows,
                 from: self.built.sprites.len(),
                 to: 0,
+                parent: area,
+                painted: offset,
+                start,
+                most: reach,
+                fixed: node.scroll_at.is_some(),
+                clip: own_clip.unwrap_or(mine),
+                soft: node.soft.then(|| room.min(node.soft_reach).max(0.0)),
+                rebuilds: false,
+                moved: 0.0,
+                carried: 0.0,
+                seen,
             });
+            self.area = Some(at);
+            inner = None;
         }
+        self.full = own_full.or(full);
         let lighting = self.lighting;
         if answers.lit.is_some() {
             self.lighting = hit_at.map(|hit| (hit, laid.words.color));
@@ -1756,7 +1968,6 @@ impl Painting<'_> {
                 0.0
             };
         }
-        let inside = self.built.sprites.len();
         for (index, (child, laid)) in node.children.iter().zip(&laid.children).enumerate() {
             self.path = branch(path, index);
             self.node(child, laid, taffy, (raw_x, raw_y - offset), fade, inner);
@@ -1765,19 +1976,10 @@ impl Painting<'_> {
         self.align = align;
         self.lighting = lighting;
         self.holder_rect = holder_rect;
+        self.area = area;
+        self.full = full;
         if let Some(at) = scrolled {
             self.built.scrolling[at].to = self.built.sprites.len();
-        }
-        if let Some(reach) = reached.filter(|_| node.soft) {
-            let reach = reach.min(node.soft_reach).max(0.0);
-            let above = offset.min(reach);
-            let shown = |past: f32| (past / EDGE_RAMP).clamp(0.0, 1.0);
-            let edges = [y, shown(above), y + h, shown(reach - above)];
-            if edges[1] > 0.0 || edges[3] > 0.0 {
-                for sprite in &mut self.built.sprites[inside..] {
-                    *sprite = sprite.fading(edges);
-                }
-            }
         }
         let count = self.built.sprites.len();
         if let Some(group) = &node.answers.shown_in {
@@ -1827,10 +2029,11 @@ impl Painting<'_> {
             for ease in eases {
                 ease.follows = Some(rect);
             }
+            self.drawn_apart();
             self.built.sliding.push(Sliding {
                 key: path,
                 rect,
-                seen: seen_part(rect, clip),
+                seen: seen_part(rect, full),
                 on_change: on_change.clone(),
                 fill,
                 from: first,
@@ -1838,7 +2041,8 @@ impl Painting<'_> {
             });
         }
         if let Some(busy) = node.busy {
-            self.built.beams.push((path, busy, rect));
+            self.drawn_apart();
+            self.built.beams.push((path, busy, rect, full));
         }
         if let Some(leaving) = node.rises {
             self.built.rises.push(Rise {
@@ -1846,13 +2050,21 @@ impl Painting<'_> {
                 from: first,
                 to: count,
                 leaving,
+                delay: node.rise_delay,
             });
         }
-        for sprite in &mut self.built.sprites[first..count] {
+        let scrolls: Vec<(usize, usize)> = self.built.scrolling[areas_before..]
+            .iter()
+            .filter(|scrolling| scrolling.parent == area)
+            .map(|scrolling| (scrolling.from, scrolling.to))
+            .collect();
+        for (at, sprite) in self.built.sprites[first..count].iter_mut().enumerate() {
             if node.opacity < 1.0 {
                 *sprite = sprite.faded(node.opacity);
             }
-            if let Some(clip) = own_clip {
+            let at = first + at;
+            let scrolling = scrolls.iter().any(|&(from, to)| (from..to).contains(&at));
+            if let Some(clip) = own_clip.filter(|_| !scrolling) {
                 *sprite = sprite.within(clip);
             }
         }
