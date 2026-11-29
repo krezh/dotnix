@@ -10,7 +10,7 @@ use std::{
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
 
-use crate::{icons, share::Image, sync::lock};
+use crate::{icons, share::Image, sync::lock, theme};
 
 #[derive(Clone)]
 pub enum Picture {
@@ -88,7 +88,13 @@ const SVG_DETAIL: f32 = 2.0;
 /// The picture in the file at `path`, red first.
 pub fn decode(path: &Path) -> Option<RgbaImage> {
     if !icons::is_svg(path) {
-        return image::open(path).ok().map(|image| image.to_rgba8());
+        return image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?
+            .decode()
+            .ok()
+            .map(|image| image.to_rgba8());
     }
     let tree = usvg::Tree::from_data(&std::fs::read(path).ok()?, &usvg::Options::default()).ok()?;
     let size = tree.size();
@@ -110,6 +116,52 @@ pub fn decode(path: &Path) -> Option<RgbaImage> {
         }
     }
     RgbaImage::from_raw(width, height, rgba)
+}
+
+/// Pixels looked at along each side when finding a picture's color.
+const SAMPLES: u32 = 64;
+/// Grey and dark pixels say little about a picture's color.
+const VIVID: f32 = 0.25;
+const BRIGHT: f32 = 0.2;
+/// Below this share of vivid pixels a picture has no color of its own.
+const COLORFUL: f32 = 0.02;
+
+/// The palette's color a picture shows most of, counting its vivid pixels by how vivid they are;
+/// `None` for one mostly grey.
+pub fn main_color(image: &RgbaImage) -> Option<u32> {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut votes: Vec<(u32, f32)> = Vec::new();
+    let mut total = 0.0;
+    for row in 0..SAMPLES {
+        for column in 0..SAMPLES {
+            let pixel = image.get_pixel(column * width / SAMPLES, row * height / SAMPLES);
+            if pixel[3] < 128 {
+                continue;
+            }
+            let rgb = u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2]);
+            let (_, saturation, value) = theme::hsv(rgb);
+            if saturation < VIVID || value < BRIGHT {
+                continue;
+            }
+            let weight = saturation * value;
+            total += weight;
+            let accent = theme::nearest_accent(rgb);
+            match votes.iter_mut().find(|(color, _)| *color == accent) {
+                Some((_, count)) => *count += weight,
+                None => votes.push((accent, weight)),
+            }
+        }
+    }
+    if total < COLORFUL * (SAMPLES * SAMPLES) as f32 {
+        return None;
+    }
+    votes
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(color, _)| color)
 }
 
 /// Pixel images compare by identity: decoding them again makes a new image, even when the pixels

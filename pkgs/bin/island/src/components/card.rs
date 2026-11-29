@@ -160,18 +160,10 @@ pub fn stat(text: impl Into<SharedString>, color: u32) -> Stat {
 }
 
 pub const BALANCED: usize = 2;
-/// Taken for a card not yet drawn.
-const UNDRAWN_H: f32 = 160.0;
 /// Past this many cards, every split is too many to try, and each goes under the shorter column.
 const TRIED: usize = 16;
 
-/// Which of two columns each of `keys`' cards goes in, in order, before their heights are known:
-/// as if each were as tall as a card usually is.
-pub fn balance(keys: &[SharedString]) -> Vec<usize> {
-    balance_heights(&vec![UNDRAWN_H + GAP; keys.len()])
-}
-
-/// As [`balance`], for cards whose heights are known.
+/// Which of two columns each card goes in, in order, so the taller column is as short as can be.
 pub fn balance_heights(heights: &[f32]) -> Vec<usize> {
     if heights.len() > TRIED {
         let mut filled = [0.0f32; BALANCED];

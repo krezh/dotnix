@@ -1,90 +1,95 @@
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, time::Instant};
 
-use super::{Feature, Feed, IslandInfo, Local, Surface, WidgetCx};
+use super::{Feature, Feed, IslandInfo, Local, Surface};
 use crate::{
-    bar_widget::{BarWidget, Frame, Part, notches},
+    bar_widget::notches,
+    components::badge::{PULSE, pulsed},
     compositor,
+    rim::{Length, Rim, Tone},
     spring::Spring,
-    spring::SpringConfig,
+    stage::{SHAPE_SPRING, glide},
     supervisor,
-    theme::{ACCENT, CRITICAL, OVERLAY1, SUBTEXT1},
     wm::Monitor,
 };
 
-const DOT: f32 = 8.0;
-const ACTIVE_W: f32 = 22.0;
-const GAP: f32 = 6.0;
-const MOTION: SpringConfig = SpringConfig::new(420.0, 41.0, 1.0);
+const EPSILON: f32 = 0.002;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DotState {
+enum State {
     Active,
     Occupied,
     Empty,
     Urgent,
 }
 
-struct Dot {
+struct Mark {
     id: i64,
-    state: DotState,
-    width: Spring,
+    state: State,
     presence: Spring,
 }
 
-#[derive(Default)]
-pub struct Dots {
-    dots: Vec<Dot>,
-    /// Shared with the scroll handler.
-    scrolled: Rc<Cell<f32>>,
+/// Each workspace on this island's monitor, as lengths of the rim, and the light over the active
+/// one, counted in lengths from the first.
+pub struct Track {
+    marks: Vec<Mark>,
+    from: Spring,
+    to: Spring,
+    shown: Spring,
+    since: Instant,
 }
 
-impl Dots {
-    fn update(&mut self, monitor: Option<&Monitor>) {
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            marks: Vec::new(),
+            from: Spring::new(0.0, SHAPE_SPRING, EPSILON),
+            to: Spring::new(1.0, SHAPE_SPRING, EPSILON),
+            shown: Spring::new(0.0, SHAPE_SPRING, EPSILON),
+            since: Instant::now(),
+        }
+    }
+}
+
+impl Track {
+    fn update(&mut self, monitor: Option<&Monitor>, animate: bool) {
         let workspaces = monitor.map_or(&[][..], |monitor| &monitor.workspaces[..]);
         let active = monitor.and_then(|monitor| monitor.active);
 
-        let order: Vec<i64> = self.dots.iter().map(|dot| dot.id).collect();
-        let mut old = std::mem::take(&mut self.dots);
-        let mut next: Vec<Dot> = Vec::with_capacity(workspaces.len() + old.len());
+        let order: Vec<i64> = self.marks.iter().map(|mark| mark.id).collect();
+        let mut old = std::mem::take(&mut self.marks);
+        let mut next: Vec<Mark> = Vec::with_capacity(workspaces.len() + old.len());
         for workspace in workspaces {
             let state = if Some(workspace.id) == active {
-                DotState::Active
+                State::Active
             } else if workspace.urgent {
-                DotState::Urgent
+                State::Urgent
             } else if workspace.occupied {
-                DotState::Occupied
+                State::Occupied
             } else {
-                DotState::Empty
+                State::Empty
             };
-            let width = if state == DotState::Active {
-                ACTIVE_W
-            } else {
-                DOT
-            };
-            let dot = match old.iter().position(|dot| dot.id == workspace.id) {
+            let mark = match old.iter().position(|mark| mark.id == workspace.id) {
                 Some(index) => {
-                    let mut dot = old.remove(index);
-                    dot.state = state;
-                    dot.width.retarget(width, MOTION);
-                    dot.presence.retarget(1.0, MOTION);
-                    dot
+                    let mut mark = old.remove(index);
+                    mark.state = state;
+                    mark.presence.retarget(1.0, SHAPE_SPRING);
+                    mark
                 }
                 None => {
-                    let mut presence = Spring::new(0.0, MOTION, 0.002);
-                    presence.retarget(1.0, MOTION);
-                    Dot {
+                    let mut presence = Spring::new(0.0, SHAPE_SPRING, EPSILON);
+                    presence.retarget(1.0, SHAPE_SPRING);
+                    Mark {
                         id: workspace.id,
                         state,
-                        width: Spring::new(width, MOTION, 0.05),
                         presence,
                     }
                 }
             };
-            next.push(dot);
+            next.push(mark);
         }
 
         for mut gone in old {
-            gone.presence.retarget(0.0, MOTION);
+            gone.presence.retarget(0.0, SHAPE_SPRING);
             let at = order
                 .iter()
                 .position(|id| *id == gone.id)
@@ -92,52 +97,114 @@ impl Dots {
                     order[..index]
                         .iter()
                         .rev()
-                        .find_map(|before| next.iter().position(|dot| dot.id == *before))
+                        .find_map(|before| next.iter().position(|mark| mark.id == *before))
                 })
                 .map_or(0, |index| index + 1);
             next.insert(at, gone);
         }
-        self.dots = next;
+        self.marks = next;
+
+        if let Some(index) = self
+            .marks
+            .iter()
+            .position(|mark| mark.state == State::Active)
+        {
+            let start: f32 = self.marks[..index]
+                .iter()
+                .map(|mark| mark.presence.target())
+                .sum();
+            let end = start + 1.0;
+            self.from
+                .retarget(start, glide(start < self.from.target()));
+            self.to.retarget(end, glide(end > self.to.target()));
+        }
+        let staying = self
+            .marks
+            .iter()
+            .filter(|mark| mark.presence.target() > 0.0)
+            .count();
+        self.shown
+            .retarget(if staying > 1 { 1.0 } else { 0.0 }, SHAPE_SPRING);
+
+        if !animate {
+            for spring in self.springs() {
+                spring.reset(spring.target());
+            }
+        }
+    }
+
+    fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
+        self.marks
+            .iter_mut()
+            .map(|mark| &mut mark.presence)
+            .chain([&mut self.from, &mut self.to, &mut self.shown])
+    }
+
+    fn moving(&self) -> bool {
+        !self
+            .marks
+            .iter()
+            .map(|mark| &mark.presence)
+            .chain([&self.from, &self.to, &self.shown])
+            .all(Spring::is_settled)
+    }
+
+    /// An urgent workspace's light is pulsing.
+    fn alarming(&self) -> bool {
+        self.shown.target() > 0.0
+            && self
+                .marks
+                .iter()
+                .any(|mark| mark.state == State::Urgent && mark.presence.target() > 0.0)
+    }
+
+    fn rim(&self) -> Option<Rim> {
+        if self.marks.is_empty() {
+            return None;
+        }
+        let through = self.since.elapsed().as_secs_f32() / PULSE.as_secs_f32();
+        Some(Rim {
+            shown: self.shown.value().clamp(0.0, 1.0),
+            lengths: self
+                .marks
+                .iter()
+                .map(|mark| Length {
+                    tone: match mark.state {
+                        State::Empty => Tone::Faint,
+                        State::Urgent => Tone::Alarm,
+                        State::Active | State::Occupied => Tone::Bright,
+                    },
+                    share: mark.presence.value().clamp(0.0, 1.0),
+                })
+                .collect(),
+            light: (self.from.value(), self.to.value()),
+            pulse: pulsed(through.fract()),
+        })
     }
 }
 
-impl Local for Dots {
+impl Local for Track {
     fn advance(&mut self, dt: f32, now: Instant) {
-        for dot in &mut self.dots {
-            dot.width.advance(dt, now);
-            dot.presence.advance(dt, now);
+        for spring in self.springs() {
+            spring.advance(dt, now);
         }
-        self.dots
-            .retain(|dot| !(dot.presence.target() == 0.0 && dot.presence.is_settled()));
+        self.marks
+            .retain(|mark| !(mark.presence.target() == 0.0 && mark.presence.is_settled()));
     }
 
     fn is_settled(&self) -> bool {
-        self.dots
-            .iter()
-            .all(|dot| dot.width.is_settled() && dot.presence.is_settled())
+        !self.moving() && !self.alarming()
+    }
+
+    fn is_drifting(&self) -> bool {
+        !self.moving() && self.alarming()
     }
 }
 
-fn focus(id: i64) {
-    if let Some(backend) = compositor::backend() {
-        supervisor::spawn("island-workspace-focus", move || {
-            backend.focus_workspace(id)
-        });
-    }
+pub struct Workspaces {
+    /// Scrolled over the bar so far, short of a whole notch.
+    scrolled: Cell<f32>,
 }
-
-fn scroll(scrolled: &Cell<f32>, delta: f32) {
-    let steps = notches(scrolled, delta);
-    if steps != 0
-        && let Some(backend) = compositor::backend()
-    {
-        supervisor::spawn("island-workspace-focus", move || {
-            backend.focus_relative(-steps)
-        });
-    }
-}
-
-pub struct Workspaces;
 
 impl Feature for Workspaces {
     const NAME: &'static str = "workspaces";
@@ -147,51 +214,35 @@ impl Feature for Workspaces {
     type Event = ();
 
     fn start(_: Feed<()>) -> Self {
-        Self
+        Self {
+            scrolled: Cell::new(0.0),
+        }
     }
 }
 
 impl Surface for Workspaces {
-    type Local = Dots;
+    type Local = Track;
 
-    fn sync_local(_: &(), dots: &mut Dots, island: &IslandInfo<'_>, _animate: bool) {
-        dots.update(island.monitor);
+    fn sync_local(_: &(), track: &mut Track, island: &IslandInfo<'_>, animate: bool) {
+        track.update(island.monitor, animate);
     }
 
-    fn widget(&self, _: &str, _: &(), w: &mut WidgetCx<'_>) -> Option<BarWidget> {
-        let dots = w.local::<Dots>()?;
-        if dots.dots.is_empty() {
-            return None;
+    fn rim(_: &(), track: &Track) -> Option<Rim> {
+        track.rim()
+    }
+
+    fn rim_scrolled(&self, delta: f32) {
+        let steps = notches(&self.scrolled, delta);
+        if steps != 0
+            && let Some(backend) = compositor::backend()
+        {
+            supervisor::spawn("island-workspace-focus", move || {
+                backend.focus_relative(-steps)
+            });
         }
-        let scrolled = dots.scrolled.clone();
-        Some(
-            w.group()
-                .padding((w.padding() - GAP / 2.0).max(0.0))
-                .start()
-                .on_scroll(Rc::new(move |delta, _| scroll(&scrolled, delta)))
-                .parts(dots.dots.iter().map(|dot| {
-                    let presence = dot.presence.value().clamp(0.0, 1.0);
-                    let width = dot.width.value();
-                    let color = match dot.state {
-                        DotState::Active => ACCENT,
-                        DotState::Urgent => CRITICAL,
-                        DotState::Occupied => SUBTEXT1,
-                        DotState::Empty => OVERLAY1,
-                    };
-                    let id = dot.id;
-                    Part::Widget(
-                        BarWidget::new(Frame::Spot { tint: DOT + GAP })
-                            .width((width + GAP) * presence)
-                            .opacity(presence)
-                            .tip(format!("Workspace {id}"))
-                            .on_click(Rc::new(move |_, _| focus(id)))
-                            .part(Part::Pill {
-                                width: width * presence,
-                                height: DOT,
-                                color,
-                            }),
-                    )
-                })),
-        )
     }
 }
+
+#[cfg(test)]
+#[path = "workspaces_test.rs"]
+mod tests;

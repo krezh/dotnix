@@ -18,8 +18,8 @@ use crate::{
     features::PanelCx,
     launch,
     panel::{
-        Block, Chip, FrameView, HeaderLead, IconButton, InputView, Item, Lead, Mark, RowIcon,
-        RowLead, SearchRow, SearchView, Split, Tint, Trail, Views, on,
+        Block, Chip, EmptyView, FrameView, HeaderLead, IconButton, InputView, Item, Lead, Mark,
+        RowIcon, RowLead, SearchRow, SearchView, Split, Tint, Trail, Views, on,
     },
     theme::{CRITICAL, GREEN, MAUVE, OVERLAY2, PEACH, SUBTEXT1, TEAL, YELLOW},
     ui::{HEADING_SIZE, TITLE_SIZE},
@@ -182,6 +182,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
             rows,
             pictures: false,
             on_scroll: std::rc::Rc::new(|_, _| {}),
+            pointed: false,
             preview: None,
             fill: true,
             compact: true,
@@ -196,7 +197,13 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
     );
 
     let detail = match &shown.detail {
-        None => vec![Block::note(shown.nothing)],
+        None => vec![Block::Empty(EmptyView {
+            glyph: p.glyph("molt-watchlist"),
+            title: "Nothing selected".into(),
+            text: shown.nothing.into(),
+            action: None,
+            height: Some(body - 2.0 * RAISED_PAD),
+        })],
         Some(detail) => {
             let url = detail.url.clone();
             let chips = Item {

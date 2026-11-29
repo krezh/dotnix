@@ -19,6 +19,8 @@ pub trait Frontend {
     fn changed(&mut self, name: &'static str);
     /// The feature's live levels changed.
     fn live(&mut self, name: &'static str);
+    /// What the feature's panel shows moved without new state.
+    fn panel_moved(&mut self, name: &'static str);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

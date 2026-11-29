@@ -16,8 +16,8 @@ use crate::{
         notice::{self, Reply, Trouble},
     },
     panel::{
-        Block, Choice, Dropdown, Header, IconButton, Item, Lead, Mark, PanelView, TabLabel, Trail,
-        Views,
+        Block, Choice, Dropdown, EmptyView, Header, IconButton, Item, Lead, Mark, PanelView,
+        TabLabel, Trail, Views,
     },
     theme::{FLAMINGO, MAUVE, RED},
 };
@@ -86,6 +86,7 @@ impl Notifications {
                 label: label(filter).into(),
                 glyph: glyph(filter, notifications.clone(), p),
                 detail: Some(count.to_string().into()),
+                swatch: None,
             })
             .collect();
         let selected = filters
@@ -261,8 +262,8 @@ impl Notifications {
     pub(super) fn panel_view(&self, state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
         let cards = p.local::<Cards>()?;
         let pick = if cards.earlier {
-            let earlier = Self::earlier(state);
-            self.pick(cards, earlier.iter().map(|kept| &kept.notification), p)
+            let earlier = Self::earlier(&state.history, &state.missed);
+            self.pick(cards, earlier.map(|kept| &kept.notification), p)
         } else {
             self.pick(cards, state.missed.iter(), p)
         };
@@ -274,11 +275,13 @@ impl Notifications {
                     glyph: None,
                     count: (!state.missed.is_empty())
                         .then(|| state.missed.len().to_string().into()),
+                    dot: None,
                 },
                 TabLabel {
                     label: "Earlier".into(),
                     glyph: None,
                     count: None,
+                    dot: None,
                 },
             ],
             selected: usize::from(cards.earlier),
@@ -293,7 +296,6 @@ impl Notifications {
             passing: None,
             back: None,
             status: None,
-            route: None,
         });
         let mut blocks = vec![views];
         let troubles: Vec<Block> = cards
@@ -325,10 +327,23 @@ impl Notifications {
     }
 
     fn now_list(&self, state: &State, cards: &Cards, p: &PanelCx<'_>) -> Block {
-        let empty = if state.dnd {
-            "Nothing missed · do not disturb is on"
+        let (glyph, text) = if state.dnd {
+            (
+                p.glyph("notifications-dnd"),
+                "Do not disturb is on, so new ones wait here.",
+            )
         } else {
-            "Nothing missed"
+            (
+                p.glyph("notifications-empty"),
+                "Notifications you haven't seen show here.",
+            )
+        };
+        let empty = EmptyView {
+            glyph,
+            title: "Nothing missed".into(),
+            text: text.into(),
+            action: None,
+            height: None,
         };
         card::missed(&cards.missed, self.missed_looks(state, cards, p), empty)
     }
@@ -354,6 +369,13 @@ impl Notifications {
                 })
             })
             .collect();
-        card::earlier(&cards.earlier_list, looks)
+        let empty = EmptyView {
+            glyph: p.glyph("notifications-earlier"),
+            title: "Nothing earlier".into(),
+            text: "Notifications you've seen are kept here.".into(),
+            action: None,
+            height: None,
+        };
+        card::earlier(&cards.earlier_list, looks, empty)
     }
 }

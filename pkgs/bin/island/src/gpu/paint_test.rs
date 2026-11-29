@@ -2,17 +2,18 @@ use super::*;
 
 #[test]
 fn shelves_stop_at_the_bottom_of_the_atlas() {
+    let side = atlas_side();
     let mut shelves = Shelves::default();
-    assert!(shelves.place(ATLAS / 2, ATLAS / 2).is_some());
-    assert!(shelves.place(ATLAS / 2 - 1, 10).is_some());
-    assert!(shelves.place(10, ATLAS / 2).is_none());
+    assert!(shelves.place(side / 2, side / 2).is_some());
+    assert!(shelves.place(side / 2 - 1, 10).is_some());
+    assert!(shelves.place(10, side / 2).is_none());
 }
 
 #[test]
 fn nothing_is_emptied_until_something_did_not_fit() {
     let mut painter = Painter::new();
     assert_eq!(painter.reclaim_at(), None);
-    assert!(!painter.reclaim(Instant::now()));
+    assert!(!painter.reclaim(Instant::now(), None));
 }
 
 #[test]
@@ -33,7 +34,7 @@ fn emptying_starts_the_atlas_over() {
         },
     );
     painter.full = true;
-    assert!(painter.reclaim(now));
+    assert!(painter.reclaim(now, None));
     assert_eq!(painter.reclaim_at(), None);
     assert!(painter.drawings.is_empty());
     assert!(painter.glows.is_empty());
@@ -45,18 +46,19 @@ fn what_cannot_fit_empties_the_atlas_only_so_often() {
     let now = Instant::now();
     let mut painter = Painter::new();
     painter.full = true;
-    assert!(painter.reclaim(now));
+    assert!(painter.reclaim(now, None));
     painter.full = true;
-    assert!(!painter.reclaim(now));
+    assert!(!painter.reclaim(now, None));
     assert_eq!(painter.reclaim_at(), Some(now + RECLAIM_EVERY));
-    assert!(painter.reclaim(now + RECLAIM_EVERY));
+    assert!(painter.reclaim(now + RECLAIM_EVERY, None));
 }
 
 #[test]
 fn what_is_bigger_than_the_atlas_never_fits() {
-    assert!(Shelves::fits(ATLAS - 1, ATLAS - 1));
-    assert!(!Shelves::fits(ATLAS, 1));
-    assert!(!Shelves::fits(1, ATLAS));
+    let side = atlas_side();
+    assert!(Shelves::fits(side - 1, side - 1));
+    assert!(!Shelves::fits(side, 1));
+    assert!(!Shelves::fits(1, side));
 }
 
 #[test]

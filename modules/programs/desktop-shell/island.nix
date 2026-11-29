@@ -10,14 +10,11 @@
           border = 1;
         };
         bar = {
-          left = [
+          widgets = [
             "molt"
             "ai"
             "media"
             "tray"
-          ];
-          middle = [ "workspaces" ];
-          right = [
             "caffeine"
             "network"
             "bluetooth"
@@ -42,6 +39,12 @@
           ai = {
             mascot = "lively";
           };
+          calendar.calendars = [
+            {
+              name = "Proton";
+              urlFile = config.sops.secrets."proton/calendar".path;
+            }
+          ];
           gotify = {
             enable = true;
             tokenFile = config.sops.secrets."gotify/token".path;

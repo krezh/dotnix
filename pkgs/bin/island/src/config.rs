@@ -38,19 +38,21 @@ impl<'de> Deserialize<'de> for Widget {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bar {
-    pub left: Vec<Widget>,
-    pub middle: Vec<Widget>,
-    pub right: Vec<Widget>,
+    /// Left to right.
+    pub widgets: Vec<Widget>,
     #[serde(deserialize_with = "number")]
     pub spacing: f32,
     /// Widgets that, wherever they sit side by side, share one surface and open the dashboard.
     pub group: Vec<Widget>,
+    /// The feature that shows along the island's bottom rim, and answers scrolling over the bar
+    /// where no widget does.
+    pub rim: Option<Widget>,
 }
 
 impl Default for Bar {
     fn default() -> Self {
         Self {
-            left: vec![
+            widgets: vec![
                 Widget(Tray::NAME),
                 Widget(Molt::NAME),
                 Widget(Ai::NAME),
@@ -58,15 +60,13 @@ impl Default for Bar {
                 Widget(Zowie::NAME),
                 Widget(Audio::NAME),
                 Widget(Caffeine::NAME),
-            ],
-            middle: vec![Widget(Workspaces::NAME)],
-            right: vec![
                 Widget(Media::NAME),
                 Widget(Clock::NAME),
                 Widget(Notifications::NAME),
             ],
             spacing: 4.0,
             group: Vec::new(),
+            rim: Some(Widget(Workspaces::NAME)),
         }
     }
 }
@@ -74,11 +74,7 @@ impl Default for Bar {
 impl Bar {
     /// Left to right.
     pub fn widgets(&self) -> impl Iterator<Item = Widget> + '_ {
-        self.left
-            .iter()
-            .chain(&self.middle)
-            .chain(&self.right)
-            .copied()
+        self.widgets.iter().copied()
     }
 }
 

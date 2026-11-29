@@ -79,6 +79,14 @@ fn source_matches_need_whole_path_segments() {
     assert!(!mentions("github:xnixos/nixpkgs/rev", "nixos/nixpkgs"));
     assert_eq!(fetch_name("github:catppuccin/nix/abc"), "nix");
     assert_eq!(fetch_name("git+https://example.com/a/repo.git"), "repo");
+    assert_eq!(
+        fetch_source("github:lambda-symbolics/autolith/26c3ea94267f8ee72e74e3125ef8e10f335dfc76"),
+        "lambda-symbolics/autolith"
+    );
+    assert_eq!(
+        fetch_source("git+file:///home/me/dotnix"),
+        "git+file:///home/me/dotnix"
+    );
 }
 
 #[test]

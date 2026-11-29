@@ -3,24 +3,31 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{sampler::Sampler, stats::SysStats};
+use super::{changes, sampler::Sampler, stats::SysStats};
 use crate::{
     components::chart,
     supervisor::{self, Ended},
     sync::{Watchers, Watching},
 };
 
+enum Wake {
+    /// Someone started watching.
+    Watched,
+    /// What the sampler found changed; it looks again at its next reading.
+    Changed,
+}
+
 #[derive(Clone)]
 pub struct Samples {
     watchers: Watchers,
-    wake: Sender<()>,
+    wake: Sender<Wake>,
 }
 
 impl Samples {
     /// The costly readings (processes, drives, sensors) are taken only while one is held.
     pub fn watch(&self) -> Watching {
         self.watchers.watch(|| {
-            let _ = self.wake.send(());
+            let _ = self.wake.send(Wake::Watched);
         })
     }
 }
@@ -37,6 +44,12 @@ pub fn watch(mut publish: impl FnMut(&SysStats, Instant) -> bool + Send + 'stati
     sampler.sample(true);
     let watchers = Watchers::default();
     let (wake, woken) = mpsc::channel();
+    let changed = wake.clone();
+    supervisor::spawn("island-sys-changes", move || {
+        if let Err(error) = changes::follow(|| changed.send(Wake::Changed).is_ok()) {
+            tracing::warn!("cannot hear mounts and devices change: {error}");
+        }
+    });
     let watched = watchers.clone();
     let spawned = supervisor::supervise("sys", move || {
         let mut sampled = Instant::now();
@@ -44,9 +57,14 @@ pub fn watch(mut publish: impl FnMut(&SysStats, Instant) -> bool + Send + 'stati
             return Ended::Unwanted;
         }
         let mut next = sampled + INTERVAL;
+        let mut stale = false;
         loop {
             match woken.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(()) => {
+                Ok(Wake::Changed) => {
+                    stale = true;
+                    continue;
+                }
+                Ok(Wake::Watched) => {
                     sampler.read_instant();
                     if !publish(&sampler.stats, sampled) {
                         return Ended::Unwanted;
@@ -62,6 +80,10 @@ pub fn watch(mut publish: impl FnMut(&SysStats, Instant) -> bool + Send + 'stati
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ended::Unwanted,
+            }
+            if stale {
+                sampler.rediscover();
+                stale = false;
             }
             sampled = Instant::now();
             next = sampled + INTERVAL;

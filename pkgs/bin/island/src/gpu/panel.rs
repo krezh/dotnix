@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{
+    depth::Depth,
     renderer::{IMAGE, NO_CLIP, RING, SHAPE, Sprite, inside, overlap},
     widget::tinted,
 };
@@ -18,15 +19,18 @@ use crate::{
         energy,
         marquee::{FADE as MARQUEE_FADE, GAP as MARQUEE_GAP, SPEED as MARQUEE_SPEED},
         motion::{MORPH, stagger},
-        popover::{SHADOW_SPREAD, cover, opener_shown, rows_shown},
+        popover::{cover, opener_shown, rows_shown},
         search::Scroll as Rows,
         slider::OnChange,
     },
     math::{color, mix, smoothstep},
     panel::{Grow, Handler, Point, SharedString},
     spring::SpringConfig,
-    theme::{POPOVER_OPACITY, SHADOW_ALPHA, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TINT},
-    ui::CONTROL_RADIUS,
+    theme::{
+        CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CRUST, SHEET_OPACITY,
+        SHEET_SHADOW_ALPHA, SHEET_SHADOW_DROP, SHEET_SHADOW_SIGMA, SURFACE, TINT,
+    },
+    ui::{CONTROL_RADIUS, PANEL_RADIUS},
 };
 
 /// How far a surface that drops from what opens it falls below it.
@@ -37,6 +41,17 @@ pub const BODY: &str = "panel-body";
 /// What a view growing out of a part of another is named by while it passes, and the one it replaces.
 pub const GROW_COMING: &str = "grow-coming";
 pub const GROW_LEAVING: &str = "grow-leaving";
+
+/// What a card named `id` is found by. Each kind of part is found apart from the others, so a card
+/// and a dropdown inside it may share a name.
+pub fn frame_anchor(id: &str) -> SharedString {
+    format!("frame:{id}").into()
+}
+
+/// What a part opening a list, such as a dropdown's chip or an actions button, is found by.
+pub fn opener_anchor(id: &str) -> SharedString {
+    format!("opens:{id}").into()
+}
 /// The height of a table row with a second line; a beam round anything taller is drawn as thick
 /// as round it.
 const BEAM_TALLEST: f32 = 46.0;
@@ -101,7 +116,7 @@ pub fn grow_sprites(built: &Built, shown: [f32; 4], own: &mut [Sprite]) {
     let (Some(&coming_rect), Some(&leaving_rect), Some(&part)) = (
         built.anchors.get(GROW_COMING),
         built.anchors.get(GROW_LEAVING),
-        built.anchors.get(&grow.anchor),
+        built.anchors.get(&frame_anchor(&grow.anchor)),
     ) else {
         return;
     };
@@ -165,7 +180,7 @@ pub fn grow_sprites(built: &Built, shown: [f32; 4], own: &mut [Sprite]) {
             .faded(gone);
     }
     let near_card = smoothstep(open / GROW_CARD);
-    if let Some(&card) = built.anchored.get(&grow.anchor) {
+    if let Some(&card) = built.anchored.get(&frame_anchor(&grow.anchor)) {
         let handed = 1.0 - through(GROW_HANDS_OVER);
         for sprite in &mut own[within(card)] {
             *sprite = sprite.faded((handed / gone.max(0.001)).min(1.0));
@@ -185,8 +200,7 @@ pub fn grow_sprites(built: &Built, shown: [f32; 4], own: &mut [Sprite]) {
             1.0 - smoothstep((open - GROW_DISSOLVES) / (1.0 - GROW_DISSOLVES))
         };
     for sprite in &mut own[layers.clone()] {
-        sprite.rect = shape;
-        *sprite = sprite.faded(solid);
+        *sprite = sprite.reshaped(shape).faded(solid);
     }
     let clip = [shape[0], shape[1], shape[0] + shape[2], shape[1] + shape[3]];
     let held = [
@@ -246,6 +260,8 @@ pub struct Hit {
     pub to: usize,
     /// What its words turn to under the pointer, and which sprites they are.
     pub lit: Option<([f32; 4], Vec<(usize, usize)>)>,
+    /// The list its hover slides along, by the node holding it.
+    pub list: Option<u64>,
 }
 
 /// Sprites that show only while the pointer is in `group`'s rect.
@@ -274,9 +290,15 @@ pub enum PulseKind {
     Glow,
     /// The nth of a row of dots waiting.
     Dot(usize),
+    /// A piece this share of its track long, gliding to one end and back, as something under way
+    /// that cannot say how far it has come.
+    Slide(f32),
 }
 
-/// A shape whose strength follows the clock.
+/// One way along the track, for [`PulseKind::Slide`].
+const SLIDE_WAY: f32 = 1.8;
+
+/// A shape whose strength, or place, follows the clock.
 pub struct Pulse {
     pub rect: [f32; 4],
     pub tint: [f32; 4],
@@ -288,7 +310,22 @@ pub struct Pulse {
 
 pub fn pulse_sprite(pulse: &Pulse, seconds: f32) -> Sprite {
     const GLOW_ALPHA: f32 = 0.55;
+    if let PulseKind::Slide(share) = pulse.kind {
+        let [x, y, w, h] = pulse.rect;
+        let there = 1.0 - (2.0 * (seconds / (2.0 * SLIDE_WAY)).fract() - 1.0).abs();
+        let eased = 0.5 - 0.5 * (there * std::f32::consts::PI).cos();
+        let long = w * share.clamp(0.0, 1.0);
+        return Sprite::shape(
+            [x + (w - long) * eased, y, long, h],
+            pulse.tint,
+            pulse.radius,
+            2.0,
+        )
+        .faded(pulse.fade)
+        .within_any(pulse.clip);
+    }
     let strength = match pulse.kind {
+        PulseKind::Slide(_) => 1.0,
         PulseKind::Glow => {
             let t = (seconds / 1.6).fract();
             (0.5 - 0.5 * (t * std::f32::consts::TAU).cos()) * GLOW_ALPHA
@@ -450,17 +487,11 @@ impl Beam {
     }
 }
 
-/// Round the inside of `rect`, a control; past [`BEAM_TALLEST`] it grows no thicker.
-pub fn beam_sprites(rect: [f32; 4], phase: f32, opacity: f32, out: &mut Vec<Sprite>) {
+/// Round the inside of `rect`, with corners of `radius`; past [`BEAM_TALLEST`] it grows no
+/// thicker.
+pub fn beam_sprites(rect: [f32; 4], radius: f32, phase: f32, opacity: f32, out: &mut Vec<Sprite>) {
     let scale = (rect[3].min(BEAM_TALLEST) - 2.0) / energy::UNIT_H;
-    edge_beam(
-        rect,
-        CONTROL_RADIUS,
-        scale,
-        (phase, opacity),
-        energy::ENERGY,
-        out,
-    );
+    edge_beam(rect, radius, scale, (phase, opacity), energy::ENERGY, out);
 }
 
 /// Round the inside of `rect` with corners of `radius`, `scale` thick, in `hue`.
@@ -515,9 +546,11 @@ pub struct Surface {
     pub anchor: [f32; 4],
     /// The list, as laid out.
     pub rect: [f32; 4],
-    pub rest_fill: [f32; 4],
-    pub rest_border: [f32; 4],
+    /// What opens it rests on a fill and border, or with none, on raised glass.
+    pub rest: Option<([f32; 4], [f32; 4])>,
     pub rest_radius: f32,
+    /// What opens it stands off the panel like this at rest, fading as the list grows.
+    pub rest_depth: Option<Depth>,
     pub rows: (usize, usize),
     pub label: (usize, usize),
     /// What opens it, which gives way to it while it is out.
@@ -552,17 +585,13 @@ pub fn surface_sprites(
     let w = mix(aw, open_w, grown).max(0.0);
     let h = mix(ah, open_h, grown).max(0.0).round();
     let shown_cover = cover(look);
-    let glass = color(SURFACE).map(|channel| channel * POPOVER_OPACITY);
-    let edge = tinted(SURFACE1, SURFACE_BORDER_ALPHA);
-    let (left, right, top, radius, fill, border) = if surface.drops {
+    let (left, right, top, radius) = if surface.drops {
         let right = ax + aw;
         (
             (right - w).round(),
             right,
             (ay + mix(0.0, ah + DROP, look)).round(),
             CONTROL_RADIUS,
-            glass.map(|channel| channel * shown_cover),
-            edge.map(|channel| channel * shown_cover),
         )
     } else {
         let middle = ax + aw / 2.0;
@@ -572,26 +601,69 @@ pub fn surface_sprites(
             (middle + w / 2.0 + pushed * look).round(),
             ay.round(),
             mix(surface.rest_radius, CONTROL_RADIUS, look),
-            mixed(surface.rest_fill, glass, shown_cover),
-            mixed(surface.rest_border, edge, shown_cover),
         )
     };
     let rect = [left, top, right - left, h];
     let bounds = [left, top, right, top + h];
-    out.push(Sprite::shadow(
-        [
-            left - SHADOW_SPREAD,
-            top - SHADOW_SPREAD,
-            rect[2] + 2.0 * SHADOW_SPREAD,
-            h + 2.0 * SHADOW_SPREAD,
-        ],
-        [0.0, 0.0, 0.0, SHADOW_ALPHA * shown_cover],
+    let faded = |fill: [f32; 4], by: f32| fill.map(|channel| channel * by);
+    out.push(Sprite::drop_shadow(
+        rect,
+        faded(tinted(CRUST, CARD_SHADOW_ALPHA), shown_cover),
         radius,
-        SHADOW_SPREAD,
-        0.0,
+        CARD_SHADOW_SIGMA,
+        CARD_SHADOW_DROP,
     ));
-    out.push(Sprite::shape(rect, fill, radius, 2.0));
-    out.push(Sprite::ring(rect, border, radius, 2.0));
+    out.push(Sprite::drop_shadow(
+        rect,
+        faded(tinted(CRUST, SHEET_SHADOW_ALPHA), shown_cover),
+        radius,
+        SHEET_SHADOW_SIGMA,
+        SHEET_SHADOW_DROP,
+    ));
+    let under = color(SURFACE).map(|channel| channel * SHEET_OPACITY * shown_cover);
+    out.push(Sprite::shape(rect, under, radius, 2.0));
+    let rest = surface.rest.filter(|_| !surface.drops);
+    let resting = 1.0 - shown_cover;
+    let rest_depth = surface
+        .rest_depth
+        .filter(|_| rest.is_some() && resting > 0.0);
+    if let Some(depth) = rest_depth {
+        out.extend(
+            depth
+                .under(rect, radius)
+                .into_iter()
+                .map(|sprite| sprite.faded(resting)),
+        );
+    }
+    if let Some((fill, border)) = rest {
+        out.push(Sprite::shape(
+            rect,
+            faded(fill, 1.0 - shown_cover),
+            radius,
+            2.0,
+        ));
+        if let Some(depth) = rest_depth {
+            out.extend(
+                depth
+                    .over(rect, radius)
+                    .into_iter()
+                    .map(|sprite| sprite.faded(resting)),
+            );
+        }
+        out.push(Sprite::ring(
+            rect,
+            faded(border, 1.0 - shown_cover),
+            radius,
+            2.0,
+        ));
+    }
+    let raised_from = !surface.drops && rest.is_none();
+    let glass = if raised_from { 1.0 } else { shown_cover };
+    out.push(
+        Sprite::shape(rect, [0.0; 4], radius, 2.0)
+            .carded(faded(color(TINT), glass), true)
+            .grown(look),
+    );
     let opener = opener_shown(look);
     if opener > 0.0 {
         out.extend(
@@ -616,8 +688,6 @@ pub fn surface_sprites(
 pub enum Easing {
     /// The first sprite is this share of what holds it; the rest are cut off at its end.
     Wide { whole: f32 },
-    /// The first sprite is this wide.
-    Size,
     /// Moved by this much for each unit it is off.
     Shift { x: f32, y: f32 },
     /// Moved across as a share of what holds it; becomes a [`Easing::Shift`] when painted.
@@ -632,6 +702,9 @@ pub enum Easing {
     Stretch { left: f32 },
     /// The first sprite is an arc ending here.
     Arc,
+    /// Its left or right edge is here, gliding: the edge that leads runs ahead of the one that
+    /// trails, so what moves stretches toward where it is going and settles there.
+    Edge { right: bool },
 }
 
 /// A value that eases to its target, and the sprites showing it.
@@ -679,7 +752,6 @@ pub fn ease_sprites(ease: &Ease, value: f32, sprites: &mut [Sprite]) {
                 }
             }
         }
-        Easing::Size => sprites[0].rect[2] = value,
         Easing::Shift { x, y } => {
             for sprite in sprites {
                 *sprite = sprite.moved(off * x, off * y);
@@ -721,6 +793,14 @@ pub fn ease_sprites(ease: &Ease, value: f32, sprites: &mut [Sprite]) {
                 for sprite in sprites {
                     stretched(sprite, left, f32::MAX, 0.0, scale);
                 }
+            }
+        }
+        Easing::Edge { right } => {
+            for sprite in sprites {
+                if !right {
+                    sprite.rect[0] += off;
+                }
+                sprite.rect[2] = (sprite.rect[2] + if right { off } else { -off }).max(0.0);
             }
         }
         Easing::Arc => {
@@ -826,6 +906,8 @@ pub struct Built {
     pub charts: Vec<Chart>,
     pub scrolling: Vec<Scrolling>,
     pub hits: Vec<Hit>,
+    /// Glass that always shows, by the node it is under, its sprite and its tone.
+    pub glazed: Vec<(u64, usize, super::glass::Tone)>,
     pub sliding: Vec<Sliding>,
     pub countdowns: Vec<Countdown>,
     pub marquees: Vec<Marquee>,
@@ -836,8 +918,9 @@ pub struct Built {
     /// What each place shows now, for the next time it is built.
     pub texts: HashMap<u64, Shown>,
     pub surfaces: Vec<Surface>,
-    /// What runs a beam round it, by name: whether it is busy, where, and what it is seen through.
-    pub beams: Vec<(u64, bool, [f32; 4], Option<[f32; 4]>)>,
+    /// What runs a beam round it, by name: whether it is busy, where, how round its corners are,
+    /// and what it is seen through.
+    pub beams: Vec<(u64, bool, [f32; 4], f32, Option<[f32; 4]>)>,
     /// The sprites of each anchored part.
     pub anchored: HashMap<SharedString, (usize, usize)>,
     /// Sprites from here on are drawn by the surfaces, over everything, past the island's edge.
@@ -1002,7 +1085,7 @@ pub fn countdown_sprites(countdown: &Countdown, gone: f32, out: &mut Vec<Sprite>
         Sprite::blurred(
             [x + START, y + h - SHOWN, length, THICK],
             tinted(countdown.color, ALPHA),
-            THICK / 2.0,
+            PANEL_RADIUS,
             SIGMA,
         )
         .within([x, y, x + w, y + h])
@@ -1032,11 +1115,14 @@ impl Built {
                 continue;
             };
             let [x, y, w, h] = hit.raw;
-            let [left, top, right, bottom] = overlap([x, y + area.moved, x + w, y + area.moved + h], area.seen);
+            let [left, top, right, bottom] =
+                overlap([x, y + area.moved, x + w, y + area.moved + h], area.seen);
             hit.rect = [left, top, (right - left).max(0.0), (bottom - top).max(0.0)];
         }
         for (key, (area, [x, y, w, h])) in &self.scrolled_anchors {
-            if let (Some(area), Some(anchor)) = (self.scrolling.get(*area), self.anchors.get_mut(key)) {
+            if let (Some(area), Some(anchor)) =
+                (self.scrolling.get(*area), self.anchors.get_mut(key))
+            {
                 *anchor = [*x, y + area.moved, *w, *h];
             }
         }
@@ -1050,14 +1136,19 @@ impl Built {
         if self.grow.is_some() || self.scrolling.is_empty() {
             return;
         }
-        let above = self.above.unwrap_or(self.sprites.len()).min(self.sprites.len());
+        let above = self
+            .above
+            .unwrap_or(self.sprites.len())
+            .min(self.sprites.len());
         let mut owner = vec![u32::MAX; above];
         for (index, area) in self.scrolling.iter().enumerate() {
             owner[area.from.min(above)..area.to.min(above)].fill(index as u32);
         }
         let kept: Vec<u32> = (0..self.sprites.len())
             .filter(|&at| {
-                let Some(area) = owner.get(at).and_then(|&owner| self.scrolling.get(owner as usize))
+                let Some(area) = owner
+                    .get(at)
+                    .and_then(|&owner| self.scrolling.get(owner as usize))
                 else {
                     return true;
                 };

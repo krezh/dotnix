@@ -11,7 +11,6 @@
       toml = pkgs.formats.toml { };
       widget = lib.types.enum [
         "tray"
-        "workspaces"
         "clock"
         "notifications"
         "audio"
@@ -68,21 +67,56 @@
         }
         // lib.optionalAttrs (entry.cmd != null) { inherit (entry) cmd; }
         // lib.optionalAttrs (entry.submenu != [ ]) { submenu = map whichKeyToml entry.submenu; };
-      section =
-        default:
+      unset =
+        type: description:
         lib.mkOption {
-          type = lib.types.listOf widget;
-          inherit default;
-          description = "Widgets in this bar section, in order.";
+          type = lib.types.nullOr type;
+          default = null;
+          description = "${description} Unset, island's default applies, and the panel can change it where it offers a control for it.";
         };
+      calendarColor = lib.types.enum [
+        "mauve"
+        "sapphire"
+        "peach"
+        "green"
+        "pink"
+        "teal"
+        "yellow"
+        "lavender"
+        "flamingo"
+        "blue"
+        "sky"
+        "maroon"
+      ];
+      calendarEntry = lib.types.submodule {
+        options = {
+          name = lib.mkOption {
+            type = lib.types.str;
+            description = "What the calendar is called in the panel.";
+          };
+          urlFile = lib.mkOption {
+            type = lib.types.path;
+            example = "/run/secrets/calendar/work";
+            description = "Path to a file holding the calendar's ICS link, such as a sops-nix secret.";
+          };
+          color = unset calendarColor "The calendar's color.";
+          show = unset lib.types.bool "Whether the calendar's events show.";
+          syncSeconds = lib.mkOption {
+            type = lib.types.nullOr (lib.types.ints.between 60 86400);
+            default = null;
+            description = "How often, in seconds, this calendar is fetched; unset, syncSeconds applies.";
+          };
+        };
+      };
+      withoutNulls = lib.filterAttrsRecursive (_: value: value != null);
+      calendar = cfg.features.calendar;
       configFile = toml.generate "island.toml" {
         bar = {
           inherit (cfg.bar)
-            left
-            middle
-            right
+            widgets
             spacing
             group
+            rim
             ;
         };
         appearance = {
@@ -129,7 +163,9 @@
             };
             chat = {
               inherit (cfg.features.ai.chat) command model;
+              word_suggestions = cfg.features.ai.chat.wordSuggestions;
             };
+            renew_command = cfg.features.ai.renewCommand;
           };
           session = {
             inherit (cfg.features.session) actions confirm commands;
@@ -161,6 +197,30 @@
             latency_target = cfg.features.network.latencyTarget;
             dns_probe = cfg.features.network.dnsProbe;
           };
+          clock = withoutNulls {
+            inherit (calendar) enable;
+            sync_seconds = calendar.syncSeconds;
+            allow_adding = calendar.allowAdding;
+            week_start = calendar.weekStart;
+            calendars = map (
+              entry:
+              withoutNulls {
+                inherit (entry) name color show;
+                url_file = toString entry.urlFile;
+                sync_seconds = entry.syncSeconds;
+              }
+            ) calendar.calendars;
+            reminders = {
+              inherit (calendar.reminders) enable;
+              minutes_before = calendar.reminders.minutesBefore;
+              use_event_alarms = calendar.reminders.useEventAlarms;
+            };
+            tooltip.next_event = calendar.tooltip.nextEvent;
+            dashboard = {
+              inherit (calendar.dashboard) enable days;
+              max_events = calendar.dashboard.maxEvents;
+            };
+          };
         }
         // lib.optionalAttrs cfg.features.gotify.enable {
           gotify = {
@@ -187,22 +247,23 @@
         };
 
         bar = {
-          left = section [
-            "tray"
-            "molt"
-            "ai"
-            "headset"
-            "zowie"
-            "audio"
-            "caffeine"
-          ];
-          middle = section [ "workspaces" ];
-          right = section [
-            "media"
-            "clock"
-            "notifications"
-            "session"
-          ];
+          widgets = lib.mkOption {
+            type = lib.types.listOf widget;
+            default = [
+              "tray"
+              "molt"
+              "ai"
+              "headset"
+              "zowie"
+              "audio"
+              "caffeine"
+              "media"
+              "clock"
+              "notifications"
+              "session"
+            ];
+            description = "Widgets in the bar, left to right.";
+          };
           spacing = lib.mkOption {
             type = lib.types.numbers.nonnegative;
             default = 4;
@@ -212,6 +273,11 @@
             type = lib.types.listOf widget;
             default = [ ];
             description = "Widgets that share one surface wherever they sit side by side, and open the dashboard.";
+          };
+          rim = lib.mkOption {
+            type = lib.types.enum [ "workspaces" ];
+            default = "workspaces";
+            description = "Feature shown along the island's bottom rim, which also answers scrolling over the bar where no widget does.";
           };
         };
 
@@ -457,6 +523,17 @@
               defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
               description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
             };
+            renewCommand = lib.mkOption {
+              type = lib.types.str;
+              default = cfg.features.ai.chat.command;
+              defaultText = lib.literalExpression "features.ai.chat.command";
+              example = lib.literalExpression "lib.getExe pkgs.claude-code";
+              description = ''
+                Claude Code command island runs (`auth status`) to renew an expired Claude login,
+                by name on the PATH or as a full path. It runs unattended from the service, so point
+                it at a binary that never waits for input, such as Claude Code without wrappers.
+              '';
+            };
             claudeCode.enable = lib.mkOption {
               type = lib.types.bool;
               default = cfg.features.ai.sessions.enable && config.programs.claude-code.enable;
@@ -481,6 +558,15 @@
               ];
               default = "haiku";
               description = "Model a new chat starts with.";
+            };
+            chat.wordSuggestions = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Let Haiku word the chat's suggestions. Opening an empty chat then sends Claude the
+                focused window's title, the page or file it names, and the newest notification's app
+                and summary. Off, the suggestions are worded locally.
+              '';
             };
           };
 
@@ -545,8 +631,13 @@
             };
             persist = lib.mkOption {
               type = lib.types.bool;
-              default = true;
-              description = "Put the newest entry back on the clipboard when it empties, such as when the app that copied something quits.";
+              default = false;
+              description = ''
+                Put the newest entry back on the clipboard when it empties, such as when the app that
+                copied something quits. A password manager clearing a secret looks the same, so a
+                secret copied without the x-kde-passwordManagerHint type, as pass, gopass and
+                Bitwarden do, comes straight back.
+              '';
             };
             paste = {
               keys = lib.mkOption {
@@ -604,6 +695,41 @@
             };
           };
 
+          calendar = {
+            enable = unset lib.types.bool "Calendar events in the clock panel.";
+            syncSeconds = lib.mkOption {
+              type = lib.types.nullOr (lib.types.ints.between 60 86400);
+              default = null;
+              description = "How often, in seconds, calendars are fetched. Unset, every 15 minutes.";
+            };
+            allowAdding = unset lib.types.bool "Whether calendars can be added in the panel; false takes them from calendars only.";
+            weekStart = unset (lib.types.enum [
+              "monday"
+              "tuesday"
+              "wednesday"
+              "thursday"
+              "friday"
+              "saturday"
+              "sunday"
+            ]) "The day weeks start on in the month.";
+            calendars = lib.mkOption {
+              type = lib.types.listOf calendarEntry;
+              default = [ ];
+              description = "Calendars read from ICS links, each link kept in a file.";
+            };
+            reminders = {
+              enable = unset lib.types.bool "Whether events are reminded of.";
+              minutesBefore = unset lib.types.ints.positive "How many minutes before an event its reminder comes.";
+              useEventAlarms = unset lib.types.bool "Whether an event's own alarm wins over minutesBefore.";
+            };
+            tooltip.nextEvent = unset lib.types.bool "Whether the clock's tooltip names the event under way or the next one.";
+            dashboard = {
+              enable = unset lib.types.bool "Whether the dashboard shows an Upcoming card.";
+              days = unset lib.types.ints.positive "How many days ahead the Upcoming card looks.";
+              maxEvents = unset lib.types.ints.positive "How many events the Upcoming card shows at most.";
+            };
+          };
+
           gotify = {
             enable = lib.mkEnableOption "receiving Gotify messages in island";
             url = lib.mkOption {
@@ -628,7 +754,7 @@
             };
             syncSeconds = lib.mkOption {
               type = lib.types.ints.unsigned;
-              default = 30;
+              default = 120;
               description = "How often, in seconds, island asks the server which messages it still has, so ones deleted elsewhere disappear; 0 never.";
             };
           };

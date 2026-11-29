@@ -22,12 +22,14 @@ pub struct CleanupPolicy {
     pub journal_max_age: String,
 }
 
+/// Enough to roll back past a bad switch or two.
 const fn default_keep_generations() -> usize {
-    0
+    3
 }
 
+/// Two weeks of logs, to look back on what went wrong lately.
 fn default_journal_max_age() -> String {
-    "0".to_owned()
+    "14d".to_owned()
 }
 
 impl Default for CleanupPolicy {
@@ -125,8 +127,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(config.nixos_flake, "host \"quoted\"");
-        assert_eq!(config.cleanup.keep_generations, 0);
-        assert_eq!(config.cleanup.journal_max_age, "0");
+        assert_eq!(config.cleanup.keep_generations, 3);
+        assert_eq!(config.cleanup.journal_max_age, "14d");
         assert!(
             parse_config(
                 r#"flake_dir = "/tmp/flake"

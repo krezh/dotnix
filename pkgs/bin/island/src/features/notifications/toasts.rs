@@ -271,7 +271,9 @@ impl Toasts {
         self.cards.iter().filter_map(|card| card.due).min()
     }
 
-    /// Visible cards start timing out once the island shows them.
+    /// Cards start timing out once the island shows them, those waiting below the stack too, so
+    /// none waits forever behind ones that never time out; one that times out waits with what was
+    /// missed.
     pub fn set_shown(&mut self, shown: bool) {
         self.shown = shown;
         self.arm();
@@ -299,7 +301,7 @@ impl Toasts {
         }
         let now = Instant::now();
         for card in &mut self.cards {
-            if card.visible && !card.leaving && card.lifetime.is_none() {
+            if !card.leaving && card.lifetime.is_none() {
                 let Some(timeout) = card.notification.timeout(DURATION) else {
                     continue;
                 };
@@ -345,7 +347,6 @@ impl Toasts {
             y += height + stack::GAP;
             if heights.len() == MAX_VISIBLE {
                 card.visible = false;
-                card.stop();
                 card.alpha.retarget(0.0, CONTENT_OUT);
                 continue;
             }

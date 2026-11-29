@@ -184,7 +184,7 @@ fn confirmation(screen: &Cleanup) -> String {
         });
     }
     if screen.is_selected(CleanupKind::Docker) {
-        policies.push("prune all unused Docker data".to_owned());
+        policies.push("prune unused Docker data, keeping every volume a container uses".to_owned());
     }
     if screen.is_selected(CleanupKind::GamePrefixes) {
         policies.push(

@@ -49,8 +49,8 @@ impl Layout {
 }
 
 impl Picker {
-    pub(super) fn select(&mut self, position: usize, layout: Layout) {
-        self.selection.select(position, layout.count);
+    pub(super) fn point(&mut self, position: usize, layout: Layout) {
+        self.selection.point(position, layout.count);
         layout.fit(&mut self.selection);
     }
 

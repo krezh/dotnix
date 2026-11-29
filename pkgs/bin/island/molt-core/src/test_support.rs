@@ -35,6 +35,10 @@ impl Units for PlainUnits {
         unix.to_string()
     }
 
+    fn clock(&self, unix: i64) -> String {
+        unix.to_string()
+    }
+
     fn parse_moment(&self, _: &str) -> Option<i64> {
         None
     }

@@ -269,7 +269,9 @@ impl Conversation {
             self.running_with = with;
             self.running = Some(running);
         }
-        self.running.as_ref().ok_or_else(|| "claude is not running".to_owned())
+        self.running
+            .as_ref()
+            .ok_or_else(|| "claude is not running".to_owned())
     }
 
     /// Stops the process, so nothing it still sends counts.

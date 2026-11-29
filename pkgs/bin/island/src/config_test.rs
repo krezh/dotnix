@@ -2,9 +2,9 @@ use super::*;
 
 #[test]
 fn layouts_name_feature_widgets() {
-    let bar: Bar = toml::from_str("left = [\"notifications\", \"clock\", \"zowie\"]").unwrap();
+    let bar: Bar = toml::from_str("widgets = [\"notifications\", \"clock\", \"zowie\"]").unwrap();
     assert_eq!(
-        bar.left,
+        bar.widgets,
         vec![Widget("notifications"), Widget("clock"), Widget("zowie")]
     );
 }
@@ -55,7 +55,7 @@ fn partitions_are_hidden_or_picked() {
 
 #[test]
 fn unknown_widgets_list_the_known_ones() {
-    let error = toml::from_str::<Bar>("left = [\"headsett\"]")
+    let error = toml::from_str::<Bar>("widgets = [\"headsett\"]")
         .unwrap_err()
         .to_string();
     assert!(error.contains("unknown widget 'headsett'"), "{error}");

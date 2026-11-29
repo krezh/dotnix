@@ -1,3 +1,12 @@
+use molt_core::{
+    build::{
+        Target,
+        flow::{Build, Stage},
+    },
+    report::flow::Review,
+};
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::units::plural;
@@ -69,6 +78,22 @@ pub struct Commit {
     pub summary: String,
 }
 
+/// A screen, shared with what was published until it changes, so publishing copies none of them.
+pub type Screen<T> = Option<Arc<T>>;
+
+/// The screen to change, copied first if what was published still shares it.
+pub(super) fn changing<T: Clone>(screen: &mut Screen<T>) -> Option<&mut T> {
+    screen.as_mut().map(Arc::make_mut)
+}
+
+fn same<T>(a: &Screen<T>, b: &Screen<T>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Updates {
     pub report: Option<Report>,
@@ -80,17 +105,17 @@ pub struct Updates {
     /// Unix seconds of the last check attempt.
     pub checked_at: Option<u64>,
     /// Molt's Home, read when the panel opens.
-    pub home: Option<molt_core::home::flow::Home>,
+    pub home: Screen<molt_core::home::flow::Home>,
     /// Molt's Inputs, read when it opens, kept after so its undo outlives the screen.
-    pub inputs: Option<molt_core::inputs::flow::Inputs>,
-    pub watchlist: Option<molt_core::watchlist::flow::Watchlist>,
-    pub search: Option<molt_core::search::flow::Search>,
-    pub cleanup: Option<molt_core::cleanup::flow::Cleanup>,
+    pub inputs: Screen<molt_core::inputs::flow::Inputs>,
+    pub watchlist: Screen<molt_core::watchlist::flow::Watchlist>,
+    pub search: Screen<molt_core::search::flow::Search>,
+    pub cleanup: Screen<molt_core::cleanup::flow::Cleanup>,
     /// The latest build, kept once it ends so its failure or report stays to see.
-    pub build: Option<molt_core::build::flow::Build>,
+    pub build: Screen<molt_core::build::flow::Build>,
     /// What the latest successful build changes, and switching to it.
-    pub review: Option<molt_core::report::flow::Review>,
-    pub notes: Option<molt_core::report::notes::Notes>,
+    pub review: Screen<molt_core::report::flow::Review>,
+    pub notes: Screen<molt_core::report::notes::Notes>,
     /// The build whose end has been seen, so its droplet melts back into the bar.
     pub seen_build: u64,
     /// The latest switch's end has been seen.
@@ -117,6 +142,47 @@ impl Updates {
             (None, None) => "Up to date".to_owned(),
             (Some(one), None) | (None, Some(one)) => one,
             (Some(incoming), Some(ready)) => format!("{incoming} · {ready}"),
+        }
+    }
+
+    /// The switch, while it runs and until its end is seen.
+    pub(super) fn switch_shown(&self) -> Option<&Review> {
+        self.review.as_deref().filter(|review| {
+            review.activation.is_some() && (review.activating() || !self.seen_activation)
+        })
+    }
+
+    /// The build, while it runs and until its end is seen.
+    /// Whether nothing changed since `published`: no screen touched and nothing else different.
+    pub(super) fn unchanged(&self, published: &Self) -> bool {
+        same(&self.home, &published.home)
+            && same(&self.inputs, &published.inputs)
+            && same(&self.watchlist, &published.watchlist)
+            && same(&self.search, &published.search)
+            && same(&self.cleanup, &published.cleanup)
+            && same(&self.build, &published.build)
+            && same(&self.review, &published.review)
+            && same(&self.notes, &published.notes)
+            && self.report == published.report
+            && self.checking == published.checking
+            && self.refreshing == published.refreshing
+            && self.error == published.error
+            && self.checked_at == published.checked_at
+            && self.seen_build == published.seen_build
+            && self.seen_activation == published.seen_activation
+    }
+
+    pub(super) fn build_shown(&self) -> Option<&Build> {
+        self.build.as_deref().filter(|build| {
+            matches!(build.stage, Stage::Running) || self.seen_build != build.generation
+        })
+    }
+
+    /// What the droplet shows and the panel opens on: a switch first, then the build.
+    pub(super) fn underway(&self) -> Option<Target> {
+        match self.switch_shown() {
+            Some(review) => Some(review.report.target),
+            None => self.build_shown().map(|build| build.target),
         }
     }
 }

@@ -886,6 +886,11 @@ impl Body {
                 .all(|spring| spring.motion() < DRIFTING)
     }
 
+    /// Bobbing for a working session, which can last hours, so it is drawn at the drifting pace.
+    pub fn is_working(&self) -> bool {
+        self.mood.activity == Activity::Busy && !self.mood.near
+    }
+
     /// When it next has something to do while calm and still.
     pub fn due(&self) -> Option<Instant> {
         let glance = self.idle().then(|| {

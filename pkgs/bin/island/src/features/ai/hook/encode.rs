@@ -1,6 +1,9 @@
 use serde_json::{Map, Value, json};
 
-use crate::features::ai::session::{Answer, Ask, Request};
+use crate::features::ai::{
+    asking::always,
+    session::{Answer, Ask, Request},
+};
 
 /// What the waiting hook prints for Claude Code: a decision, or nothing, which leaves the question
 /// to the terminal.
@@ -17,7 +20,7 @@ pub fn answer(request: &Request, answer: &Answer) -> String {
             decision.insert("behavior".to_owned(), behavior.into());
             match answer {
                 Answer::Always => {
-                    if let Some(rule) = suggestion {
+                    if let Some(rule) = suggestion.as_ref().filter(|rule| always(rule).is_some()) {
                         decision.insert("updatedPermissions".to_owned(), json!([rule]));
                     }
                 }

@@ -73,6 +73,7 @@ fn volume(
     let mut under = vec![
         Block::Slider(Slider {
             thin: false,
+            bars: None,
             value: if channel.muted { 0.0 } else { channel.volume },
             color,
             signal: None,
@@ -191,6 +192,7 @@ fn app_item(
                 label: sink.description.clone().into(),
                 glyph: p.glyph(glyphs::device(sink, headset)),
                 detail: None,
+                swatch: None,
             })
             .collect(),
         selected: state.sinks.iter().position(|sink| sink.index == app.device),
@@ -224,6 +226,7 @@ fn app_item(
     };
     let slider = Block::Slider(Slider {
         thin: false,
+        bars: None,
         value: if app.muted { 0.0 } else { app.volume },
         color: ACCENT,
         signal: Some(peaks.get(&Probe::App(index)).map_or(0.0, |peak| peak.level)),
@@ -289,10 +292,16 @@ pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelVie
         })
         .collect();
     if sides.is_empty() {
-        let note = if state.connected {
-            "No audio devices"
+        let (title, text) = if state.connected {
+            (
+                "No audio devices",
+                "Speakers and microphones show here once one is plugged in.",
+            )
         } else {
-            "No sound server"
+            (
+                "No sound server",
+                "Devices show here once the sound server is running.",
+            )
         };
         return PanelView {
             scroll: false,
@@ -300,7 +309,7 @@ pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelVie
             blocks: vec![Block::Card(
                 None,
                 card::Size::Medium,
-                vec![Block::note(note)],
+                vec![Block::empty(p.glyph("volume-muted"), title, text)],
             )],
         };
     }

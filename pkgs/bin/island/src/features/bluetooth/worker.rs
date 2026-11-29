@@ -128,7 +128,12 @@ impl World {
         }
     }
 
-    fn build(&mut self, asked: &Mutex<Asked>, visible: &Mutex<bool>) {
+    fn build(
+        &mut self,
+        asked: &Mutex<Asked>,
+        visible: &Mutex<bool>,
+        trusted: &Mutex<HashSet<String>>,
+    ) {
         let parsed = bluez::parse(&self.objects);
         let available = parsed.is_some();
         let (adapter, mut devices) = parsed.unwrap_or_default();
@@ -154,14 +159,18 @@ impl World {
             self.visible_until = None;
         }
         *lock(&visible) = adapter.discoverable;
+        *lock(&trusted) = devices
+            .iter()
+            .filter(|device| device.trusted)
+            .map(|device| device.path.clone())
+            .collect();
         let asking = lock(&asked).current.clone().map(|ask| Asking {
             id: ask.id,
             device: devices
                 .iter()
                 .find(|device| device.path == ask.device)
                 .map_or_else(|| "a device".to_owned(), |device| device.name.clone()),
-            code: ask.code,
-            confirm: ask.confirm,
+            question: ask.question,
         });
         self.state = State {
             available,
@@ -339,10 +348,12 @@ pub(super) fn run(
         };
         let asked = Arc::new(Mutex::new(Asked::default()));
         let visible = Arc::new(Mutex::new(false));
+        let trusted = Arc::new(Mutex::new(HashSet::new()));
         let agent = Agent {
             asked: asked.clone(),
             poke: Mutex::new(sender.clone()),
             visible: visible.clone(),
+            trusted: trusted.clone(),
         };
         if let Err(error) = connection.object_server().at(agent::PATH, agent).await {
             return Ended::Failed(format!("cannot serve the pairing agent: {error}"));
@@ -368,7 +379,7 @@ pub(super) fn run(
                 Err(error) => warn!("cannot become BlueZ's pairing agent: {error}"),
             }
         }
-        world.build(&asked, &visible);
+        world.build(&asked, &visible, &trusted);
         if !feed.publish(world.state.clone()) {
             return Ended::Unwanted;
         }
@@ -405,7 +416,7 @@ pub(super) fn run(
                 continue;
             }
             let before = world.state.clone();
-            world.build(&asked, &visible);
+            world.build(&asked, &visible, &trusted);
             if world.state != before && !feed.publish(world.state.clone()) {
                 return Ended::Unwanted;
             }

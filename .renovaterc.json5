@@ -67,6 +67,19 @@
       ignoreTests: false,
     },
     {
+      description: "Regenerate Tracy's vendored dependencies with each Tracy release",
+      matchManagers: ["custom.regex"],
+      matchPackageNames: ["wolfpld/tracy"],
+      postUpgradeTasks: {
+        commands: [
+          "bash .github/scripts/update-hash.sh {{{packageFile}}}",
+          "nix run .#tracy.updateDeps -- {{{packageFileDir}}}/deps.json",
+        ],
+        fileFilters: ["**/*.nix", "**/deps.json"],
+        executionMode: "update",
+      },
+    },
+    {
       description: "Update govendor.toml when go.mod changes",
       matchManagers: ["gomod"],
       postUpgradeTasks: {

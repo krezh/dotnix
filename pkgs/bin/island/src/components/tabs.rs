@@ -17,6 +17,8 @@ pub struct TabLabel {
     pub glyph: Option<PathBuf>,
     /// Smaller, after the label in a strip, such as how many the view holds.
     pub count: Option<SharedString>,
+    /// A dot of this color before the label in a strip, such as green for one playing.
+    pub dot: Option<u32>,
 }
 
 const STRIP_TAB_H: f32 = 28.0;

@@ -47,6 +47,14 @@ impl Units for IslandUnits {
             .unwrap_or_default()
     }
 
+    fn clock(&self, unix: i64) -> String {
+        Local
+            .timestamp_opt(unix, 0)
+            .single()
+            .map(|at| at.format("%H:%M:%S").to_string())
+            .unwrap_or_default()
+    }
+
     fn parse_moment(&self, iso: &str) -> Option<i64> {
         DateTime::parse_from_rfc3339(iso)
             .ok()

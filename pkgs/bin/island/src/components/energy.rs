@@ -5,23 +5,27 @@ use std::{
     time::Duration,
 };
 
-use crate::theme::{SAPPHIRE, SKY, TEXT};
+use crate::theme::SKY;
 
 /// A lap round something small; round something long it goes no faster than [`MOST_SPEED`].
-pub const LAP: Duration = Duration::from_millis(1400);
-/// In pixels a second, so the head glides rather than jumps round something wide.
-const MOST_SPEED: f32 = 520.0;
+pub const LAP: Duration = Duration::from_millis(2400);
+/// In pixels a second, so the beam glides rather than races round something wide.
+const MOST_SPEED: f32 = 360.0;
 /// The longest the beam gets, in pixels.
-const MOST_BEAM: f32 = 220.0;
+const MOST_BEAM: f32 = 260.0;
 pub const FADE: Duration = Duration::from_millis(260);
 /// A fraction of the way round from the top-left.
 pub const START: f32 = 0.12;
 /// The fraction of the edge the beam covers.
-const BEAM: f32 = 0.35;
-/// The height the beam's widths are drawn for; it scales with what it runs round.
+const BEAM: f32 = 0.3;
+/// The height the beam's width is drawn for; it scales with what it runs round.
 pub const UNIT_H: f32 = 30.0;
+/// How thick the beam is round something [`UNIT_H`] tall.
+const WIDTH: f32 = 1.6;
 /// Between the dots that make up the beam.
-const STEP: f32 = 0.75;
+const STEP: f32 = 0.6;
+/// How bright the beam is at its middle.
+const PEAK: f32 = 0.95;
 
 pub struct Edge {
     pub x: f32,
@@ -33,29 +37,17 @@ pub struct Edge {
     pub scale: f32,
 }
 
-/// What a beam is drawn in: its tail, the glow round its head, and the head's core.
+/// What a beam is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hue {
-    pub tail: u32,
-    pub head: u32,
-    pub core: u32,
-}
+pub struct Hue(pub u32);
 
 /// The beam of something busy that has no color of its own.
-pub const ENERGY: Hue = Hue {
-    tail: SAPPHIRE,
-    head: SKY,
-    core: TEXT,
-};
+pub const ENERGY: Hue = Hue(SKY);
 
 impl Hue {
     /// A beam in one color, such as that of what is under way.
     pub fn of(color: u32) -> Self {
-        Self {
-            tail: color,
-            head: color,
-            core: TEXT,
-        }
+        Self(color)
     }
 }
 
@@ -131,50 +123,29 @@ pub fn travelled(edge: &Edge, laps: f32) -> f32 {
     laps * LAP.as_secs_f32() / lap
 }
 
-/// The head is `laps` laps of [`LAP`] on, as [`travelled`] has it; the tail thins and fades
-/// behind it.
+/// The front is `laps` laps of [`LAP`] on, as [`travelled`] has it: an even line that brightens
+/// from nothing to its middle and fades out again to its front.
 pub fn dots(edge: &Edge, laps: f32, opacity: f32, hue: Hue) -> Vec<Dot> {
-    let scale = edge.scale;
+    let diameter = WIDTH * edge.scale;
     let phase = travelled(edge, laps);
     let length = edge.length();
     let beam = BEAM.min(MOST_BEAM / length.max(1.0));
-    let mut shown = Vec::new();
     let dots = ((beam * length / STEP).ceil() as usize).max(24);
-    for index in (0..=dots).rev() {
-        let behind = index as f32 / dots as f32;
-        let lit = 1.0 - behind;
-        let diameter = (1.4 + 1.8 * lit) * scale;
-        // Each spot is covered by about `diameter / STEP` overlapping dots, so each dot is fainter
-        // than the beam is meant to look there.
-        let target = lit * lit * 0.95 * opacity;
-        let alpha = 1.0 - (1.0 - target).powf(STEP / diameter);
-        shown.push(Dot {
-            at: edge.point(phase - beam * behind),
-            diameter,
-            color: hue.tail,
-            alpha,
-        });
-    }
-    shown.push(Dot {
-        at: edge.point(phase - beam),
-        diameter: 1.4 * scale,
-        color: hue.tail,
-        alpha: 0.12 * opacity,
-    });
-    let head = edge.point(phase);
-    shown.push(Dot {
-        at: head,
-        diameter: 4.0 * scale,
-        color: hue.head,
-        alpha: 0.70 * opacity,
-    });
-    shown.push(Dot {
-        at: head,
-        diameter: 1.8 * scale,
-        color: hue.core,
-        alpha: 0.80 * opacity,
-    });
-    shown
+    (0..=dots)
+        .map(|index| {
+            let along = index as f32 / dots as f32;
+            let lit = 1.0 - (2.0 * along - 1.0).abs();
+            // Each spot is covered by about `diameter / STEP` overlapping dots, so each dot is
+            // fainter than the beam is meant to look there.
+            let target = lit * PEAK * opacity;
+            Dot {
+                at: edge.point(phase - beam * (1.0 - along)),
+                diameter,
+                color: hue.0,
+                alpha: 1.0 - (1.0 - target).powf(STEP / diameter),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

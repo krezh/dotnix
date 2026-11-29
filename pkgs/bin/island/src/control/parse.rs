@@ -61,8 +61,10 @@ pub fn change(args: &[&str], mute: bool) -> Result<Change, String> {
 fn percent(text: &str) -> Result<f32, String> {
     text.trim_end_matches('%')
         .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
         .map(|value| (value / 100.0).clamp(0.0, 1.0))
-        .map_err(|_| format!("'{text}' is not a percentage"))
+        .ok_or_else(|| format!("'{text}' is not a percentage"))
 }
 
 pub fn switch(args: &[&str]) -> Result<Switch, String> {

@@ -1,5 +1,6 @@
 mod commands;
 mod feature;
+mod motion;
 mod mpris;
 mod panel;
 mod runtime;

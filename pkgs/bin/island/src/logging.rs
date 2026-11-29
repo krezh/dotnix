@@ -54,6 +54,9 @@ pub const DEFAULT: &str = "info";
 const BACKLOG: usize = 1000;
 /// Entries a client may fall behind by before it is dropped.
 const CLIENT_QUEUE: usize = 1024;
+/// A client's request is one short line, sent as it connects.
+const MOST_REQUEST: u64 = 4096;
+const REQUEST_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 static FILTER: OnceLock<reload::Handle<EnvFilter, Registry>> = OnceLock::new();
 
@@ -363,11 +366,22 @@ pub fn init(spec: &str) {
             .with_ansi(cli::colour(true))
             .event_format(Compact)
     });
+    #[cfg(not(feature = "tracy"))]
     let installed = Registry::default()
         .with(initial)
         .with(Rolling)
         .with(journal)
         .with(terminal)
+        .try_init();
+    #[cfg(feature = "tracy")]
+    let installed = Registry::default()
+        .with(
+            Rolling
+                .and_then(journal)
+                .and_then(terminal)
+                .with_filter(initial),
+        )
+        .with(crate::tracy::layer())
         .try_init();
     if installed.is_ok() {
         let _ = FILTER.set(handle);
@@ -417,8 +431,17 @@ fn serve_client(stream: UnixStream, client: u64) {
     let Ok(reader) = stream.try_clone() else {
         return;
     };
+    if reader.set_read_timeout(Some(REQUEST_WITHIN)).is_err() {
+        return;
+    }
     let mut reader = BufReader::new(reader);
-    if reader.read_line(&mut line).is_err() {
+    if reader
+        .by_ref()
+        .take(MOST_REQUEST)
+        .read_line(&mut line)
+        .is_err()
+        || reader.get_ref().set_read_timeout(None).is_err()
+    {
         return;
     }
     let request: Request = serde_json::from_str(&line).unwrap_or_default();

@@ -39,6 +39,10 @@ pkgs.rustPlatform.buildRustPackage (finalAttrs: {
 
   cargoHash = "sha256-D9PpjNJrEm8Tn33zQiXvLpBZto+IsLAvddtCKynj4Ns=";
 
+  preConfigure = ''
+    ${pkgs.python3.interpreter} .github/release/version.py ${finalAttrs.version}
+  '';
+
   env.RUSTFLAGS = "-C link-arg=-Wl,--exclude-libs,ALL";
 
   dontCargoUseSystemLibs = true;

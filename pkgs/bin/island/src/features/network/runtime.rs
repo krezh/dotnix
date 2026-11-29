@@ -53,7 +53,6 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug)]
 pub(super) enum Request {
     /// On, off, or the other way when `None`.
     Wifi(Option<bool>),
@@ -72,6 +71,28 @@ pub(super) enum Request {
     Midnight,
     /// Something may have moved on without a signal saying so, such as a join that timed out.
     Refresh,
+}
+
+/// Written by hand so a joined network's password never reaches the logs.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Wifi(on) => formatter.debug_tuple("Wifi").field(on).finish(),
+            Self::Scan => formatter.write_str("Scan"),
+            Self::Connect(name) => formatter.debug_tuple("Connect").field(name).finish(),
+            Self::Join(ssid, _) => formatter
+                .debug_tuple("Join")
+                .field(ssid)
+                .finish_non_exhaustive(),
+            Self::Disconnect => formatter.write_str("Disconnect"),
+            Self::Forget(name) => formatter.debug_tuple("Forget").field(name).finish(),
+            Self::Vpn(name, on) => formatter.debug_tuple("Vpn").field(name).field(on).finish(),
+            Self::Watch => formatter.write_str("Watch"),
+            Self::Sample => formatter.write_str("Sample"),
+            Self::Midnight => formatter.write_str("Midnight"),
+            Self::Refresh => formatter.write_str("Refresh"),
+        }
+    }
 }
 
 /// What the probes last measured; `round` moves on with each.

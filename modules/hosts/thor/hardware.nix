@@ -37,6 +37,8 @@
           "systemd.show_status=false"
           "udev.log_level=3"
           "rd.udev.log_level=3" # same, but in the initrd
+          "rd.systemd.show_status=false"
+          "amdgpu.seamless=1"
           "vt.global_cursor_default=0" # no blinking cursor on the console
           "module_blacklist=radeon" # keep the legacy driver off the GPU; amdgpu drives it
           "nvme_core.default_ps_max_latency_us=0" # disable NVMe APST; its power states add wakeup latency

@@ -216,7 +216,9 @@ pub fn start(
             }
             let _ = sync::lock(&child).wait();
             if asking.swap(false, Ordering::SeqCst) {
-                each(Streamed::Done(Err("Claude stopped before answering".to_owned())));
+                each(Streamed::Done(Err(
+                    "Claude stopped before answering".to_owned()
+                )));
             }
         })
         .map_err(|error| format!("cannot follow claude: {error}"))?;

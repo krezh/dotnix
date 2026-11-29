@@ -1,10 +1,10 @@
 //! Cards stacked down a list, each at its own place as the list moves: sliding and fading in and
-//! out, the edges of cards folded behind one peeking out below it, a note while there are none and
+//! out, the edges of cards folded behind one peeking out below it, an empty state while there are none and
 //! a count of those left out kept to the island's bottom edge; two lists passing side by side, and
 //! lines opening over a list.
 
 use crate::{
-    panel::{Block, FrameView, Place, Placed, SharedString},
+    panel::{Block, EmptyView, FrameView, Place, Placed, SharedString},
     ui::TIGHT_INSET,
 };
 
@@ -22,7 +22,7 @@ const PEEK_INSETS: [f32; 2] = [12.0, 26.0];
 const PEEK_OPACITY: [f32; 2] = [1.0, 0.6];
 /// The frame each edge is the bottom of, tall enough for its rounded corners.
 const PEEK_DRAWN: f32 = 40.0;
-const EMPTY_H: f32 = 52.0;
+const EMPTY_H: f32 = 120.0;
 /// Between two lists as they pass: wide enough that the leaving one is past the island's edge
 /// before the spring slows at the end, or its edge lingers in the panel's padding.
 const ACROSS_GAP: f32 = 96.0;
@@ -50,6 +50,11 @@ pub struct Note {
     pub opacity: f32,
 }
 
+pub struct Empty {
+    pub view: EmptyView,
+    pub opacity: f32,
+}
+
 pub struct Scroll {
     pub visible: f32,
     pub still: f32,
@@ -61,7 +66,7 @@ pub struct Stack {
     pub cards: Vec<Card>,
     pub height: f32,
     pub scroll: Option<Scroll>,
-    pub empty: Option<Note>,
+    pub empty: Option<Empty>,
     pub footer: Option<Note>,
 }
 
@@ -129,8 +134,12 @@ pub fn stack(stack: Stack) -> Block {
         blocks.push((place(card.y, card.height, card.opacity), card.block));
     }
     let empty = stack.empty.is_some();
-    if let Some(note) = stack.empty {
-        blocks.push((place(0.0, EMPTY_H, note.opacity), Block::note(note.text)));
+    if let Some(Empty { view, opacity }) = stack.empty {
+        let view = EmptyView {
+            height: Some(EMPTY_H),
+            ..view
+        };
+        blocks.push((place(0.0, EMPTY_H, opacity), Block::Empty(view)));
     }
     if let Some(footer) = stack.footer.filter(|footer| footer.opacity > 0.001) {
         let at = Place {

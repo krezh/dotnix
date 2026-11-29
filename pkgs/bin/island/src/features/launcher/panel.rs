@@ -34,7 +34,7 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
                     launcher.launch(&picked);
                     ui.collapse();
                 }),
-                on_hover: p.on_local::<Launcher>(move |_, local| local.select(position)),
+                on_hover: p.on_local::<Launcher>(move |_, local| local.point(position)),
             }
         })
         .collect();
@@ -50,6 +50,7 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
             rows,
             pictures: false,
             on_scroll: p.on_local_with::<Launcher, i32>(move |_, local, rows| local.scroll(rows)),
+            pointed: search.pointed,
             preview: None,
             fill: false,
             compact: false,

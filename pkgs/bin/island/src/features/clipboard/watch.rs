@@ -1,11 +1,11 @@
 use std::{
     collections::HashMap,
     fs::File,
-    io::{self, ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read},
     os::fd::{AsFd, AsRawFd, OwnedFd},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, TryRecvError},
     },
     time::{Duration, Instant},
@@ -36,14 +36,14 @@ use super::{
     runtime::Request,
     settings::Settings,
     state::State,
-    store::{Clip, Store},
+    store::{Clip, Previewed, Store},
 };
 use crate::{
     compositor,
     features::Feed,
-    profile,
+    pipe, profile,
     supervisor::{self, Ended},
-    wake::{self, Woken},
+    wake::{self, Waker, Woken},
 };
 
 /// Offered by island's own selections, so it does not copy them back in.
@@ -186,10 +186,10 @@ impl Dispatch<ExtDataControlSourceV1, ()> for Watch {
     }
 }
 
-/// Off the worker, so a slow reader cannot hold it up.
+/// Off the worker, so a slow reader cannot hold it up, and given up on if it stops reading.
 fn send(fd: OwnedFd, data: Arc<Vec<u8>>) {
     supervisor::spawn("island-clipboard-send", move || {
-        if let Err(error) = File::from(fd).write_all(&data) {
+        if let Err(error) = pipe::write_within(File::from(fd), &data, pipe::SEND_WITHIN) {
             debug!("pasting stopped early: {error}");
         }
     });
@@ -476,6 +476,7 @@ impl Worker<'_> {
 fn connect<'a>(
     feed: &'a Feed<State>,
     settings: &'a Settings,
+    previewed: Previewed,
 ) -> Result<(Worker<'a>, wayland_client::EventQueue<Watch>), String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot connect to Wayland: {error}"))?;
@@ -490,7 +491,7 @@ fn connect<'a>(
         .map_err(|_| "the compositor has no seat".to_owned())?;
     let device = manager.get_data_device(&seat, &queue_handle, ());
     let keyboards = globals.bind(&queue_handle, 1..=1, ()).ok();
-    let store = Store::open()?;
+    let store = Store::open(Some(previewed))?;
     let worker = Worker {
         connection,
         queue_handle,
@@ -508,10 +509,14 @@ fn connect<'a>(
 pub(super) fn run(
     feed: &Feed<State>,
     requests: &Receiver<Request>,
-    wake: &Woken,
+    (wake, waker): (&Woken, &Waker),
     settings: &Settings,
 ) -> Ended {
-    let (worker, mut queue) = match connect(feed, settings) {
+    let previewed = Previewed {
+        done: Arc::new(AtomicBool::new(false)),
+        wake: waker.clone(),
+    };
+    let (worker, mut queue) = match connect(feed, settings, previewed.clone()) {
         Ok(connected) => connected,
         Err(error) => {
             feed.publish(State {
@@ -534,7 +539,7 @@ pub(super) fn run(
         if watch.finished {
             return Ended::Failed("the compositor ended clipboard access".to_owned());
         }
-        let mut changed = false;
+        let mut changed = previewed.done.swap(false, Ordering::Relaxed);
         if let Some(offer) = watch.selection.take() {
             changed |= worker.selection(&mut watch, offer);
         }

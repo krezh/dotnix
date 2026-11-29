@@ -192,6 +192,7 @@ pub(super) fn notes(notes: &Notes, target: Target, p: &PanelCx<'_>) -> (Views, V
     if let Some((_, elapsed)) = &shown.loading {
         head.status = Some(HeaderStatus {
             text: elapsed.clone().into(),
+            figure: None,
             color: SUBTEXT1,
             busy: true,
         });
@@ -250,7 +251,7 @@ pub(super) fn notes(notes: &Notes, target: Target, p: &PanelCx<'_>) -> (Views, V
         held.push(Block::caption(description.clone(), SUBTEXT1));
     }
     if let Some(empty) = shown.empty {
-        held.push(Block::note(empty));
+        held.push(Block::empty(None, empty, ""));
     }
     for (index, release) in shown.releases.iter().enumerate() {
         if index > 0 {

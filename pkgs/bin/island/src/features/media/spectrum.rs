@@ -1,7 +1,13 @@
 //! A spectrum of whatever is playing, captured from the default output's monitor through the
 //! PulseAudio protocol (served by pipewire-pulse) and analysed in-process: no external tools.
 
-use std::{cell::Cell, f32::consts::PI, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::Cell,
+    f32::consts::PI,
+    ops::ControlFlow,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use libpulse_binding::{
     context::{State, subscribe::InterestMaskSet},
@@ -13,9 +19,16 @@ use libpulse_binding::{
 
 use tracing::{debug, error};
 
-use crate::{features::Feed, pulse, supervisor};
+use crate::{
+    features::Feed,
+    pulse, supervisor,
+    sync::{Watchers, Watching, lock},
+};
 
+/// The bar widget's bands.
 pub const BARS: usize = 10;
+/// The panel's bands, across its seek bar.
+pub const PANEL_BARS: usize = 48;
 const RATE: u32 = 48_000;
 /// Samples per analysis window; 2048 at 48 kHz resolves ~23 Hz, enough to separate the low bands.
 const WINDOW: usize = 2048;
@@ -27,17 +40,61 @@ const HIGH_HZ: f32 = 12_000.0;
 const FRAMERATE: f64 = RATE as f64 / HOP as f64;
 /// cava's default smoothing strength (0.77): higher is smoother and slower.
 const NOISE_REDUCTION: f64 = 0.77;
+/// Over full by this much, the sensitivity drops at once instead of backing off gently.
+const SUDDEN: f64 = 1.5;
 
-/// Silence is sent once rather than every frame.
-pub fn start<S: Send + 'static>(feed: Feed<S>) {
+/// The panel's spectrum: measured only while a panel shows it, and read by the panel as it is
+/// drawn.
+#[derive(Clone, Default)]
+pub struct Shown {
+    watchers: Watchers,
+    levels: Arc<Mutex<Vec<f32>>>,
+}
+
+impl Shown {
+    /// Measures the panel's bands until dropped.
+    pub fn watch(&self) -> Watching {
+        self.watchers.watch(|| {})
+    }
+
+    pub fn levels(&self) -> Vec<f32> {
+        let levels = lock(&self.levels).clone();
+        if levels.is_empty() {
+            vec![0.0; PANEL_BARS]
+        } else {
+            levels
+        }
+    }
+
+    /// Whether `levels` differ from those shown before.
+    fn show(&self, levels: Vec<f32>) -> bool {
+        let mut shown = lock(&self.levels);
+        let changed = *shown != levels;
+        *shown = levels;
+        changed
+    }
+}
+
+/// Measures for the bar widget while `feed` wants live levels, and for the panel while it shows
+/// them. Silence is sent once rather than every frame.
+pub fn start<S: Send + 'static>(feed: Feed<S>, shown: Shown) {
+    let mut panel: Option<Analyser> = None;
     let spawned = supervisor::supervise("visualizer", move || {
         loop {
-            match capture(&feed) {
+            if !feed.wants_live() {
+                shown.watchers.wait();
+            }
+            match capture(&feed, &shown, &mut panel) {
                 Ended::Unwanted => return supervisor::Ended::Unwanted,
                 Ended::Moved => debug!("default output changed, capturing it instead"),
+                Ended::Unwatched => {
+                    debug!("the panel's spectrum is no longer shown");
+                    shown.show(Vec::new());
+                }
                 Ended::Stopped => {
                     debug!("capture stopped, reconnecting");
-                    return if feed.publish_live(vec![0.0; BARS]) {
+                    shown.show(Vec::new());
+                    return if !feed.wants_live() || feed.publish_live(vec![0.0; BARS]) {
                         supervisor::Ended::Lost
                     } else {
                         supervisor::Ended::Unwanted
@@ -55,6 +112,8 @@ enum Ended {
     Unwanted,
     /// The default output changed; capture again right away.
     Moved,
+    /// Only the panel wanted it, and it closed.
+    Unwatched,
     /// The connection failed or dropped; retry after a delay.
     Stopped,
 }
@@ -63,7 +122,13 @@ fn iterate(mainloop: &mut Mainloop) -> bool {
     matches!(mainloop.iterate(true), IterateResult::Success(_))
 }
 
-fn capture<S: Send + 'static>(feed: &Feed<S>) -> Ended {
+/// `panel` is kept from one capture to the next, so the sensitivity it found holds each time the
+/// panel opens again.
+fn capture<S: Send + 'static>(
+    feed: &Feed<S>,
+    shown: &Shown,
+    panel: &mut Option<Analyser>,
+) -> Ended {
     let Some(mut mainloop) = Mainloop::new() else {
         return Ended::Stopped;
     };
@@ -113,7 +178,8 @@ fn capture<S: Send + 'static>(feed: &Feed<S>) -> Ended {
     }
     debug!("capturing the default output");
 
-    let mut analyser = Analyser::new();
+    let mut widget = feed.wants_live().then(|| Analyser::new(BARS));
+    let mut measuring = false;
     loop {
         if !iterate(&mut mainloop) || !matches!(context.get_state(), State::Ready) {
             return Ended::Stopped;
@@ -122,8 +188,26 @@ fn capture<S: Send + 'static>(feed: &Feed<S>) -> Ended {
             let _ = stream.disconnect();
             return Ended::Moved;
         }
+        let watched = shown.watchers.watching();
+        if widget.is_none() && !watched {
+            let _ = stream.disconnect();
+            return Ended::Unwatched;
+        }
+        if watched != measuring {
+            measuring = watched;
+            panel.get_or_insert_with(|| Analyser::new(PANEL_BARS)).restart();
+            shown.show(Vec::new());
+        }
         let drained = pulse::drain(&mut stream, |sample| {
-            if let Some(levels) = analyser.push(sample)
+            if measuring
+                && let Some(analyser) = panel.as_mut()
+                && let Some(levels) = analyser.push(sample)
+                && shown.show(levels)
+            {
+                feed.panel_moved();
+            }
+            if let Some(analyser) = &mut widget
+                && let Some(levels) = analyser.push(sample)
                 && !feed.publish_live(levels)
             {
                 return ControlFlow::Break(());
@@ -151,25 +235,25 @@ struct Analyser {
     eq: Vec<f64>,
     sens: f64,
     sens_init: bool,
-    previous: [f64; BARS],
-    peak: [f64; BARS],
-    fall: [f64; BARS],
-    memory: [f64; BARS],
+    previous: Vec<f64>,
+    peak: Vec<f64>,
+    fall: Vec<f64>,
+    memory: Vec<f64>,
     silent: bool,
     fft: Fft,
 }
 
 impl Analyser {
-    fn new() -> Self {
+    fn new(count: usize) -> Self {
         let hann = (0..WINDOW)
             .map(|index| 0.5 - 0.5 * (2.0 * PI * index as f32 / (WINDOW - 1) as f32).cos())
             .collect();
         // Log-spaced band edges, each at least one FFT bin wide.
         let bin_hz = RATE as f32 / WINDOW as f32;
-        let edge = |index: usize| LOW_HZ * (HIGH_HZ / LOW_HZ).powf(index as f32 / BARS as f32);
-        let mut bands = Vec::with_capacity(BARS);
+        let edge = |index: usize| LOW_HZ * (HIGH_HZ / LOW_HZ).powf(index as f32 / count as f32);
+        let mut bands = Vec::with_capacity(count);
         let mut floor = (LOW_HZ / bin_hz).floor() as usize;
-        for index in 0..BARS {
+        for index in 0..count {
             let low = floor.max((edge(index) / bin_hz).round() as usize);
             let high = ((edge(index + 1) / bin_hz).round() as usize).max(low + 1);
             bands.push((low, high));
@@ -199,13 +283,30 @@ impl Analyser {
             eq,
             sens: 1.0,
             sens_init: true,
-            previous: [0.0; BARS],
-            peak: [0.0; BARS],
-            fall: [0.0; BARS],
-            memory: [0.0; BARS],
+            previous: vec![0.0; count],
+            peak: vec![0.0; count],
+            fall: vec![0.0; count],
+            memory: vec![0.0; count],
             silent: false,
             fft: Fft::new(WINDOW),
         }
+    }
+
+    /// Starts measuring afresh, keeping the sensitivity found so far.
+    fn restart(&mut self) {
+        self.ring.fill(0.0);
+        self.at = 0;
+        self.since = 0;
+        self.heard = false;
+        for levels in [
+            &mut self.previous,
+            &mut self.peak,
+            &mut self.fall,
+            &mut self.memory,
+        ] {
+            levels.fill(0.0);
+        }
+        self.silent = false;
     }
 
     /// Adds one sample; every `HOP` samples returns new levels, unless still silent.
@@ -256,6 +357,7 @@ impl Analyser {
         let gravity_mod = framerate_mod.powf(2.5) * 2.0 / NOISE_REDUCTION;
         let integral_mod = framerate_mod.powf(0.1);
         let mut overshoot = false;
+        let mut highest: f64 = 0.0;
         for (index, value) in out.iter_mut().enumerate() {
             // Gravity: a falling bar keeps its last peak and drops with growing speed.
             if *value < self.previous[index] {
@@ -271,13 +373,29 @@ impl Analyser {
             // Integral: blend with the previous output so bars glide instead of jitter.
             *value += self.memory[index] * NOISE_REDUCTION / integral_mod;
             self.memory[index] = *value;
+            highest = highest.max(*value);
             if *value > 1.0 {
                 overshoot = true;
                 *value = 1.0;
             }
         }
-        // Auto sensitivity: back off on overshoot, creep up otherwise, quickly at first.
-        if overshoot {
+        // Auto sensitivity: back off on overshoot, creep up otherwise, quickly at first. The first
+        // overshoot, and one far over full when it gets suddenly louder, brings the loudest band
+        // straight back to full, rather than leaving every band pinned at the top for the
+        // seconds cava's gentle backing off would take.
+        if overshoot && (self.sens_init || highest > SUDDEN) {
+            let scale = 1.0 / highest;
+            self.sens *= scale;
+            for level in self
+                .memory
+                .iter_mut()
+                .chain(self.peak.iter_mut())
+                .chain(self.previous.iter_mut())
+            {
+                *level *= scale;
+            }
+            self.sens_init = false;
+        } else if overshoot {
             self.sens *= 1.0 - 0.02 * framerate_mod;
             self.sens_init = false;
         } else if !silent_input {

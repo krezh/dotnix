@@ -1,12 +1,16 @@
 //! Every panel block as a tree of [`Node`]s.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use chrono::{Datelike, Duration, Local, Months, NaiveDate};
 
 use super::{
-    node::{self, BOLD, MEDIUM, Node, Painting, SEMIBOLD, div, glyph, moving, text},
-    panel::{BODY, Countdown, Easing, GROW_COMING, GROW_LEAVING, GROW_SHEET, PulseKind},
+    depth::{self, Depth},
+    node::{self, BOLD, MEDIUM, Node, Painting, Rest, SEMIBOLD, div, glyph, moving, text},
+    panel::{
+        BODY, Countdown, Easing, GROW_COMING, GROW_LEAVING, GROW_SHEET, PulseKind, frame_anchor,
+        mixed, opener_anchor,
+    },
     records,
     renderer::Sprite,
     widget::{color_alpha, tinted},
@@ -17,23 +21,24 @@ use crate::{
         actions::Actions,
         badge::Mark,
         button::{ACTION_H, ACTION_W, FILL_SPRING, ICON_BUTTON, KNOB_SPRING, POP_DIP, STRIP_GLYPH},
-        calendar::CalendarView,
+        calendar::{CalendarView, MOST_DOTS},
         card::{self, FrameView, Look, RAISED_GAP, RAISED_PAD, Size, Title},
         dropdown::Dropdown,
+        empty::EmptyView,
         gallery::{self, GalleryView},
         input::{CARET, InputView},
         item::{self, HEADLINE_H, Item, LEAD_GAP, Lead, MESSAGE_GAP, OVERLINE_H, Tint, Trail},
-        lines::Line,
         list::ROWS,
         meter::{Meter, Shape},
-        player::PlayerView,
+        player::{Cover, PlayerView, Stopped, Toggle},
         prompt::PromptView,
-        route::{Route, Stop, StopState},
+        route::{Progress as RouteProgress, ROUTE_H, Stop, StopState},
         search::{
-            Preview, RowIcon, SECTION_SHARE, SELECTION_SPRING, SearchPreview, SearchRow, SearchView,
+            POINTED_SPRING, Preview, RowIcon, SECTION_SHARE, SELECTION_SPRING, SearchPreview,
+            SearchRow, SearchView,
         },
         segments,
-        slider::{self as slider_fill, HIT_H, Slider, SliderLabel, TRACK_H},
+        slider::{self as slider_fill, Bars, HIT_H, OnChange, Slider, SliderLabel, TRACK_H},
         tabs::{PILL_SPRING, TabLabel},
         text::{BODY_LINE, BODY_SIZE, Style as TextStyle, Text, Tone},
         tile::{self, Drive, Entry, EntryLead, Part, Tile, Volume},
@@ -47,13 +52,14 @@ use crate::{
     stage::CONTENT_IN,
     theme::{
         ACCENT, ACCENT_TINT_ALPHA, CARD_ALPHA, CARD_BORDER_ALPHA, CONTROL_ALPHA, CRITICAL, CRUST,
-        GREEN, HOVER_ALPHA, NOTIFICATION_ALPHA, ON_ACCENT, OVERLAY1, OVERLAY2, PEACH,
+        GREEN, HOVER_ALPHA, NOTIFICATION_ALPHA, ON_ACCENT, OVERLAY0, OVERLAY1, OVERLAY2, PEACH,
         POPOVER_OPACITY, RED, SELECTED_ALPHA, SUBTEXT1, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1,
         TEXT, TINT, TRACK_ALPHA, YELLOW, with_alpha,
     },
     ui::{
-        BLOCK_GAP, CARD_PAD, CONTROL_H, CONTROL_RADIUS, HEADER_GAP, HEADER_H, HEADING_SIZE, INSET,
-        PANEL_RADIUS, SMALL_SIZE, STRIP_PAD, TEXT_SIZE, TIGHT_INSET, TITLE_SIZE,
+        BLOCK_GAP, CARD_PAD, CONTROL_H, CONTROL_RADIUS, FIGURE_SIZE, HEADER_GAP, HEADER_H,
+        HEADING_SIZE, INSET, PANEL_RADIUS, SMALL_SIZE, STRIP_PAD, TEXT_SIZE, TIGHT_INSET,
+        TITLE_SIZE,
     },
 };
 
@@ -91,15 +97,26 @@ const LARGE_GLYPH: f32 = 20.0;
 const LARGE_PAD: f32 = 12.0;
 const DIM_ALPHA: u8 = 0x8c;
 const URGENT_ALPHA: u8 = 0xb3;
-const PILL_ALPHA: u8 = 0xe6;
 const STRIP_TAB_H: f32 = 28.0;
 const STRIP_TAB_GAP: f32 = 2.0;
 const STRIP_TAB_PAD: f32 = 14.0;
 const COUNT_GAP: f32 = 7.0;
 const COUNT_SIZE: f32 = 12.0;
-const STRIP_ALPHA: u8 = 0x0d;
-const STRIP_BORDER_ALPHA: u8 = 0x10;
-const STRIP_DIVIDER_ALPHA: u8 = 0x1a;
+/// Before a strip tab's label, such as whether a player plays.
+const STRIP_DOT: f32 = 6.0;
+const STRIP_DOT_GAP: f32 = 6.0;
+const STRIP_CHEVRON: f32 = 14.0;
+const BADGE_CHEVRON: f32 = 12.0;
+const STRIP_CHEVRON_GAP: f32 = 6.0;
+const CHECK: f32 = 14.0;
+/// Under a strip pill's glass, so the sunken track does not show through it.
+pub(super) const PILL_BASE_ALPHA: u8 = 0xb8;
+/// Under a pill's glass where no track lies beneath it.
+const TABS_BASE_ALPHA: u8 = 0x0d;
+/// A button beside a strip.
+const PROUD_ALPHA: u8 = 0x12;
+const STRIP_DIVIDER_ALPHA: u8 = 0x8c;
+const STRIP_DIVIDER_LIGHT_ALPHA: u8 = 0x12;
 const TAB_W: f32 = 96.0;
 const GLYPH_TAB_W: f32 = 48.0;
 const TAB_GAP: f32 = 4.0;
@@ -114,6 +131,13 @@ const CORE_GAP: f32 = 3.0;
 const ENTRY_BLEED: f32 = 8.0;
 const ENTRY_GLYPH: f32 = 16.0;
 const CHOSEN_ALPHA: u8 = 0x26;
+/// The light a step's card takes from its corner, in its state's color.
+const STEP_WASH_ALPHA: u8 = 0x5c;
+/// A reached step's bar, full but calmer than one filling.
+const DONE_BAR_ALPHA: u8 = 0x8c;
+/// What is under way on a step's bar, behind what is done.
+const RUNNING_BAR_ALPHA: u8 = 0x66;
+/// The light under the step under way.
 const OPEN_SIZE: f32 = 24.0;
 const TITLE_GLYPH: f32 = 16.0;
 const NOTE_PAD: f32 = 14.0;
@@ -140,11 +164,20 @@ fn hairline() -> [f32; 4] {
 }
 
 /// A clickable surface, centring what it holds.
-pub(super) fn control(rest: Option<[f32; 4]>, radius: f32) -> Node {
+pub(super) fn control(rest: Option<Rest>, radius: f32) -> Node {
     let node = div().flex().items_center().justify_center().hover(radius);
     match rest {
-        Some(fill) => node.bg(fill, radius),
+        Some(rest) => node.rest(rest, radius),
         None => node,
+    }
+}
+
+/// What a control rests on: raised glass, or the accent's tint while `active`.
+pub(super) fn resting(active: bool) -> Rest {
+    if active {
+        Rest::Fill(surface_fill(true))
+    } else {
+        Rest::Raised
     }
 }
 
@@ -159,9 +192,7 @@ pub(super) fn card_fill(radius: f32) -> Node {
 }
 
 pub(super) fn card_surface() -> Node {
-    div()
-        .bg(tinted(SURFACE1, CARD_ALPHA), PANEL_RADIUS)
-        .outline(tinted(SURFACE1, CARD_BORDER_ALPHA), PANEL_RADIUS)
+    div().card(PANEL_RADIUS)
 }
 
 pub fn mark(mark: &Mark, size: f32, fill: f32, key: &str) -> Node {
@@ -303,30 +334,44 @@ pub struct Popover {
     pub label: Option<(SharedString, bool)>,
 }
 
-/// A chip's words, as they lie on the surface growing from it.
-pub fn chip_label(words: SharedString, strip: bool, size: (f32, f32)) -> Node {
+/// What shows a chip opens a list: a chevron after its words.
+fn chevron(path: Option<PathBuf>, strip: bool) -> Option<Node> {
+    let side = if strip { STRIP_CHEVRON } else { BADGE_CHEVRON };
+    path.map(|path| glyph(path, side, SUBTEXT1))
+}
+
+/// A chip's words and chevron, as they lie on the surface growing from it.
+pub fn chip_label(
+    words: SharedString,
+    strip: bool,
+    size: (f32, f32),
+    opens: Option<PathBuf>,
+) -> Node {
     div()
         .w(size.0)
         .h(size.1)
         .flex()
         .items_center()
         .justify_center()
+        .gap(if strip { STRIP_CHEVRON_GAP } else { 4.0 })
         .text_size(if strip { SMALL_SIZE } else { 12.0 })
         .weight(SEMIBOLD)
         .color(SUBTEXT1)
         .child(text(words).nowrap())
+        .children(chevron(opens, strip))
 }
 
-/// How a chip looks at rest: its fill, border and corners.
-pub fn chip_look(strip: bool) -> ([f32; 4], [f32; 4], f32) {
+/// How a chip looks at rest: its fill and border, or none for raised glass, its corners and its
+/// depth.
+pub fn chip_look(strip: bool) -> (Option<([f32; 4], [f32; 4])>, f32, Option<Depth>) {
     if strip {
         (
-            tinted(TINT, STRIP_ALPHA),
-            tinted(TINT, STRIP_BORDER_ALPHA),
+            Some((tinted(TINT, PROUD_ALPHA), [0.0; 4])),
             ROW_RADIUS + STRIP_PAD,
+            Some(Depth::Proud),
         )
     } else {
-        (surface_fill(false), [0.0; 4], BADGE_RADIUS)
+        (None, BADGE_RADIUS, None)
     }
 }
 
@@ -343,6 +388,9 @@ pub struct Blocks<'a, 'b> {
     pub chosen: HashMap<SharedString, Option<usize>>,
     /// A view growing out of a part of the one it replaces, and how far.
     pub grow: Option<(Grow, f32)>,
+    /// The glyphs a dropdown's chip opens with and its chosen row is marked by.
+    pub chevron: Option<PathBuf>,
+    pub check: Option<PathBuf>,
 }
 
 impl Blocks<'_, '_> {
@@ -358,7 +406,6 @@ impl Blocks<'_, '_> {
         };
         let mut header = match std::mem::replace(&mut view.header, Header::None) {
             Header::Tabs => Some(div().h(HEADER_H).min_w(tabs_width().ceil())),
-            Header::Title(title, buttons) => Some(self.title_header(title, buttons)),
             Header::Path(path) => Some(path_header(path)),
             Header::Views(views) => Some(self.views_header(views)),
             Header::None => None,
@@ -417,18 +464,15 @@ impl Blocks<'_, '_> {
                 let wash = grow
                     .tint
                     .map_or([0.0; 4], |tint| tinted(tint, GROW_WASH_ALPHA));
-                let fill = tinted(SURFACE1, CARD_ALPHA);
                 // The card it grows as, under what it holds; the grow finds it by its name.
                 let held = |page: Node, grows: bool| {
                     let held = div().col();
                     if grows {
                         held.child(
-                            div()
+                            card_surface()
                                 .absolute()
                                 .inset(0.0)
-                                .bg(fill, PANEL_RADIUS)
                                 .wash(wash, PANEL_RADIUS)
-                                .outline(tinted(SURFACE1, CARD_BORDER_ALPHA), PANEL_RADIUS)
                                 .anchor(GROW_SHEET),
                         )
                         .child(page)
@@ -580,7 +624,11 @@ impl Blocks<'_, '_> {
                     .soft_edges()
                     .child(div().col().gap(RAISED_GAP).children(held))
             }
-            Block::Rows(blocks) => div().col().gap(ROWS_GAP).children(self.all(blocks, at)),
+            Block::Rows(blocks) => div()
+                .col()
+                .gap(ROWS_GAP)
+                .glides()
+                .children(self.all(blocks, at)),
             Block::Staggered(blocks) => div().col().gap(BLOCK_GAP).children(
                 self.all(blocks, at)
                     .into_iter()
@@ -626,9 +674,7 @@ impl Blocks<'_, '_> {
             Block::Calendar(view) => calendar(view),
             Block::Meter(view) => meter(view),
             Block::Meters(columns, meters) => meters_row(columns, meters),
-            Block::Player(view) => player(view),
-            Block::Lines(entries) => self.lines(entries),
-            Block::Routes(entries) => routes(entries),
+            Block::Player(view) => self.player(view),
             Block::Board(columns) => board(columns),
             Block::Buttons(row) => self.buttons(row, at),
             Block::Hero(view) => hero(view, at),
@@ -663,12 +709,14 @@ impl Blocks<'_, '_> {
                 .h(view.height)
                 .child(node::chart(view.series, view.phase).size_full()),
             Block::Tiles(tiles) => div().flex().gap(8.0).children(tiles.into_iter().map(pick)),
+            Block::Empty(view) => empty(view),
             Block::Search(view) => self.search(view),
             Block::Gallery(view) => gallery(view),
             Block::Input(view) => input(view),
             Block::Code(view) => records::code(view),
             Block::Transcript(view) => records::transcript(view),
             Block::Timeline(view) => records::timeline(view),
+            Block::Route(stops) => route(stops),
             Block::Ledger(view) => records::ledger(view, at),
             Block::Table(view) => records::table(view),
             Block::Prompt(_) => div(),
@@ -972,18 +1020,6 @@ impl Blocks<'_, '_> {
         }
     }
 
-    /// The lead, the tabs between it and the end, then the pick, buttons and icons; the tabs keep
-    /// to the middle while the end leaves room, and give way to it when it does not.
-    fn title_header(&mut self, title: SharedString, buttons: Vec<Button>) -> Node {
-        let leading = div()
-            .min_w(0.0)
-            .truncate()
-            .text_size(HEADING_SIZE)
-            .weight(SEMIBOLD)
-            .child(moving(title));
-        header_row(leading, false, None, buttons)
-    }
-
     fn views_header(&mut self, views: Views) -> Node {
         let tabs = if views.tabs.is_empty() {
             div()
@@ -1038,7 +1074,18 @@ impl Blocks<'_, '_> {
                             .flex_none(),
                     )
                 })
-                .child(div().min_w(0.0).truncate().child(moving(status.text)))
+                .when(!status.text.is_empty(), |row| {
+                    row.child(div().min_w(0.0).truncate().child(moving(status.text)))
+                })
+                .when_some(status.figure, |row, figure| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .weight(SEMIBOLD)
+                            .color(TEXT)
+                            .child(moving(figure)),
+                    )
+                })
         });
         let pick = match (status, pick) {
             (Some(status), Some(pick)) => Some(
@@ -1050,17 +1097,6 @@ impl Blocks<'_, '_> {
                     .child(pick),
             ),
             (status, pick) => status.or(pick),
-        };
-        let pick = match (pick, views.route.map(header_route)) {
-            (Some(pick), Some(route)) => Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(12.0)
-                    .child(pick)
-                    .child(route),
-            ),
-            (pick, route) => pick.or(route),
         };
         let icons = icon_strip(views.icons);
         header_row_with(tabs, true, lead, pick, views.buttons, icons)
@@ -1108,33 +1144,46 @@ impl Blocks<'_, '_> {
     }
 
     fn dropdown(&mut self, dropdown: Dropdown) -> Node {
-        let label = dropdown
+        const SWATCH: f32 = 9.0;
+        let swatch = |tint: u32| div().size(SWATCH).flex_none().bg(color(tint), SWATCH / 2.0);
+        let current = dropdown
             .selected
-            .and_then(|index| dropdown.choices.get(index))
+            .and_then(|index| dropdown.choices.get(index));
+        let label = current
             .map(|choice| choice.label.clone())
             .unwrap_or_default();
+        let current_swatch = current.and_then(|choice| choice.swatch);
         let toggle = dropdown.on_toggle.clone();
         let strip = dropdown.height.is_some();
+        let opens = chevron(self.chevron.clone(), strip);
         let chip = match dropdown.height {
-            Some(height) => strip_surface(control(None, ROW_RADIUS + STRIP_PAD))
+            Some(height) => control(None, ROW_RADIUS + STRIP_PAD)
+                .bg(tinted(TINT, PROUD_ALPHA), ROW_RADIUS + STRIP_PAD)
+                .depth(Depth::Proud, ROW_RADIUS + STRIP_PAD)
                 .flex_none()
                 .h(height)
                 .px(14.0)
+                .gap(STRIP_CHEVRON_GAP)
                 .text_size(SMALL_SIZE)
                 .weight(SEMIBOLD)
                 .color(SUBTEXT1)
-                .child(text(label.clone()).nowrap()),
-            None => control(Some(surface_fill(false)), BADGE_RADIUS)
+                .child(text(label.clone()).nowrap())
+                .children(opens),
+            None => control(Some(Rest::Raised), BADGE_RADIUS)
                 .flex_none()
                 .h(24.0)
                 .px(8.0)
-                .gap(4.0)
+                .gap(if current_swatch.is_some() { 6.0 } else { 4.0 })
                 .text_size(12.0)
                 .weight(SEMIBOLD)
                 .color(SUBTEXT1)
-                .child(text(label.clone()).nowrap()),
+                .children(current_swatch.map(swatch))
+                .child(text(label.clone()).nowrap())
+                .children(opens),
         };
-        let chip = chip.anchor(dropdown.id.clone()).on_press(toggle.clone());
+        let chip = chip
+            .anchor(opener_anchor(&dropdown.id))
+            .on_press(toggle.clone());
         {
             let selected = if dropdown.open {
                 self.chosen.insert(dropdown.id.clone(), dropdown.selected);
@@ -1146,6 +1195,7 @@ impl Blocks<'_, '_> {
                     .unwrap_or(dropdown.selected)
             };
             let select = dropdown.on_select.clone();
+            let check = self.check.clone();
             let rows: Vec<Node> = dropdown
                 .choices
                 .into_iter()
@@ -1154,11 +1204,7 @@ impl Blocks<'_, '_> {
                     let current = selected == Some(index);
                     let select = select.clone();
                     let close = toggle.clone();
-                    let (shown, label, detail) = if current {
-                        (ACCENT, ACCENT, ACCENT)
-                    } else {
-                        (SUBTEXT1, TEXT, OVERLAY1)
-                    };
+                    let shown = if current { TEXT } else { SUBTEXT1 };
                     let row = control(None, CONTROL_RADIUS)
                         .h(30.0)
                         .px(8.0)
@@ -1166,17 +1212,21 @@ impl Blocks<'_, '_> {
                         .gap(8.0)
                         .text_size(SMALL_SIZE)
                         .weight(SEMIBOLD)
-                        .color(label)
+                        .color(TEXT)
                         .nowrap()
-                        .when(current, |row| {
-                            row.bg(tinted(TINT, SELECTED_ALPHA), ROW_RADIUS)
-                        })
+                        .when(current, |row| row.chosen(ROW_RADIUS))
                         .children(choice.glyph.map(|path| glyph(path, 16.0, shown)))
+                        .children(choice.swatch.map(swatch))
                         .child(text(choice.label));
-                    let row = match choice.detail {
-                        Some(value) => row
-                            .child(div().flex_1().min_w(8.0))
-                            .child(div().color(detail).child(text(value))),
+                    let end = if current {
+                        check.clone().map(|path| glyph(path, CHECK, TEXT))
+                    } else {
+                        choice
+                            .detail
+                            .map(|value| div().color(OVERLAY1).child(text(value)))
+                    };
+                    let row = match end {
+                        Some(end) => row.child(div().flex_1().min_w(8.0)).child(end),
                         None => row,
                     };
                     row.on_press(if current {
@@ -1187,10 +1237,10 @@ impl Blocks<'_, '_> {
                 })
                 .collect();
             self.popovers.push(Popover {
-                anchor: dropdown.id,
+                anchor: opener_anchor(&dropdown.id),
                 open: dropdown.open,
                 label: Some((label, strip)),
-                list: div().p(4.0).col().gap(2.0).children(rows),
+                list: div().p(4.0).col().gap(2.0).glides().children(rows),
                 on_toggle: toggle,
                 drops: false,
             });
@@ -1200,12 +1250,12 @@ impl Blocks<'_, '_> {
 
     fn actions(&mut self, view: Actions) -> Node {
         let tint = if view.open { ACCENT } else { SUBTEXT1 };
-        let button = control(Some(surface_fill(view.open)), CONTROL_RADIUS)
+        let button = control(Some(resting(view.open)), CONTROL_RADIUS)
             .flex_none()
             .size(CONTROL_H)
             .color(tint)
             .children(view.glyph.map(|path| glyph(path, ICON_GLYPH, tint)))
-            .anchor(view.id.clone())
+            .anchor(opener_anchor(&view.id))
             .tip(view.label)
             .on_press(view.on_toggle.clone());
         {
@@ -1238,52 +1288,15 @@ impl Blocks<'_, '_> {
                 })
                 .collect();
             self.popovers.push(Popover {
-                anchor: view.id,
+                anchor: opener_anchor(&view.id),
                 open: view.open,
                 label: None,
-                list: div().p(4.0).col().gap(2.0).children(rows),
+                list: div().p(4.0).col().gap(2.0).glides().children(rows),
                 on_toggle: view.on_toggle,
                 drops: true,
             });
         }
         button
-    }
-
-    fn lines(&mut self, entries: Vec<Line>) -> Node {
-        div()
-            .col()
-            .children(entries.into_iter().enumerate().map(|(index, line)| {
-                let menu = line.menu.map(|menu| self.actions(menu));
-                let words = div()
-                    .flex_1()
-                    .min_w(0.0)
-                    .col()
-                    .gap(2.0)
-                    .child(
-                        div()
-                            .min_w(0.0)
-                            .truncate()
-                            .text_size(SMALL_SIZE)
-                            .weight(SEMIBOLD)
-                            .child(text(line.summary)),
-                    )
-                    .child(
-                        div()
-                            .min_w(0.0)
-                            .truncate()
-                            .text_size(CAPTION)
-                            .color(SUBTEXT1)
-                            .child(text(line.detail)),
-                    );
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(12.0)
-                    .py(8.0)
-                    .when(index > 0, |row| row.rule(tinted(SURFACE1, CONTROL_ALPHA)))
-                    .child(words)
-                    .children(menu)
-            }))
     }
 
     fn buttons(&mut self, mut row: ButtonRow, at: &str) -> Node {
@@ -1302,6 +1315,383 @@ impl Blocks<'_, '_> {
                 .children(menu);
         }
         buttons(row).when_some(menu, |row, menu| row.child(div().flex_1()).child(menu))
+    }
+
+    /// As wide as the tab strip over it makes the panel, so it sits evenly in it. Laid out by
+    /// hand from its motion, as the card folds into a row and tracks are dealt on.
+    fn player(&mut self, view: PlayerView) -> Node {
+        const ART: f32 = 136.0;
+        const ROW_ART: f32 = 48.0;
+        const ROW_H: f32 = 64.0;
+        const ROW_PAD: f32 = 8.0;
+        const ROW_GAP: f32 = 6.0;
+        const ROW_RISE: f32 = 10.0;
+        const CAPTION_H: f32 = 24.0;
+        const ART_GAP: f32 = 16.0;
+        const ROW_ART_GAP: f32 = 12.0;
+        const ROW_END: f32 = 60.0;
+        const SEEK_TOP: f32 = CARD_PAD + ART + 20.0;
+        const SEEK_H: f32 = 64.0;
+        const TIMES_TOP: f32 = SEEK_TOP + SEEK_H + 8.0;
+        const TIMES_H: f32 = 20.0;
+        const CONTROLS_MID: f32 = TIMES_TOP + TIMES_H + 12.0 + 24.0;
+        const CARD_H: f32 = CONTROLS_MID + 24.0 + CARD_PAD;
+        const SWITCH_H: f32 = crate::components::tabs::STRIP_H;
+        const TITLE_TOP: f32 = CARD_PAD + (ART - 111.0) / 2.0 + SWITCH_H + 8.0;
+        const ROW_TITLE_TOP: f32 = 14.0;
+        const GLOW_ALPHA: f32 = 140.0;
+        const PAUSED_GLOW_ALPHA: f32 = 64.0;
+        const ART_GLOW_ALPHA: f32 = 140.0;
+        const PAUSED_ART: f32 = 0.8;
+        const DOT: f32 = 8.0;
+        const REGULAR: u16 = 400;
+        /// The new cover comes in from this far to the side, turned this far.
+        const DEAL_FROM: f32 = 120.0;
+        const DEAL_TURN: f32 = 8.0;
+        /// Each text line slides this far, the next starting this much later.
+        const LINE_SLIDE: f32 = 24.0;
+        const LINE_STAGGER: f32 = 0.06;
+        const BADGE_DOT: f32 = 6.0;
+        const BADGE_SIZE: f32 = 12.0;
+        const BADGE_ALPHA: f32 = 36.0;
+        const GAP: f32 = 12.0;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let width = card::Size::Large.width().max(tabs_width().ceil());
+        use crate::theme::mix;
+        let fold = view.fold.clamp(0.0, 1.0);
+        let live = view.live.clamp(0.0, 1.0);
+        let lit = view.lit.clamp(0.0, 1.0);
+        let tint = view.tint;
+        /// Below this a part is gone, and is left out so nothing unseen answers the pointer.
+        const GONE: f32 = 0.01;
+        let card_h = lerp(CARD_H, ROW_H, fold);
+        let caption_h = CAPTION_H * fold;
+        let open = 1.0 - fold;
+        let art_side = lerp(ART, ROW_ART, fold);
+        let art_at = lerp(CARD_PAD, ROW_PAD, fold);
+        let art_radius = lerp(PANEL_RADIUS, 10.0, fold);
+        let meta_x = art_at + art_side + lerp(ART_GAP, ROW_ART_GAP, fold);
+        let meta_w = width - meta_x - lerp(CARD_PAD, ROW_END, fold);
+        let alpha = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
+
+        let dealt = view.leaving.is_some();
+        let swap = view.swap.clamp(0.0, 1.0);
+        let dir = view.dir;
+        let mut covers = Vec::new();
+        if let Some(leaving) = &view.leaving {
+            let side = art_side * (1.0 - 0.1 * swap);
+            covers.push(
+                cover(leaving.cover.clone(), tint, side, art_radius, side * 0.32)
+                    .absolute()
+                    .left(art_at + (art_side - side) / 2.0)
+                    .top(art_at + (art_side - side) / 2.0)
+                    .opacity((1.0 - swap) * lerp(PAUSED_ART, 1.0, lit)),
+            );
+        }
+        let incoming = if dealt { 1.0 - swap } else { 0.0 };
+        covers.push(
+            cover(view.cover.clone(), tint, art_side, art_radius, art_side * 0.32)
+                .absolute()
+                .left(art_at + dir * DEAL_FROM * incoming)
+                .top(art_at)
+                .casts(art_radius)
+                .glows(
+                    tinted(tint, alpha(ART_GLOW_ALPHA / 255.0 * lit * open)),
+                    art_radius,
+                )
+                .turned((dir * DEAL_TURN * incoming).to_radians())
+                .opacity(lerp(PAUSED_ART, 1.0, lit)),
+        );
+
+        let leaving = view.leaving;
+        let line = |words: SharedString,
+                    old: Option<SharedString>,
+                    index: usize,
+                    top: f32,
+                    size: f32,
+                    weight: u16,
+                    tone: u32| {
+            let height = (size * 1.3).ceil();
+            let holder = div()
+                .absolute()
+                .left(meta_x)
+                .top(top)
+                .w(meta_w)
+                .h(height)
+                .clip()
+                .text_size(size)
+                .weight(weight)
+                .color(tone);
+            match old.filter(|_| swap < 1.0) {
+                Some(old) => {
+                    let share = ((swap - index as f32 * LINE_STAGGER)
+                        / (1.0 - 2.0 * LINE_STAGGER))
+                        .clamp(0.0, 1.0);
+                    holder
+                        .child(
+                            div()
+                                .absolute()
+                                .top(0.0)
+                                .left(-dir * LINE_SLIDE * share)
+                                .opacity(1.0 - (share * 1.6).min(1.0))
+                                .child(text(old).nowrap()),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(0.0)
+                                .left(dir * LINE_SLIDE * (1.0 - share))
+                                .opacity((share * 1.4).min(1.0))
+                                .child(text(words).nowrap()),
+                        )
+                }
+                None => holder.child(moving(words).nowrap()),
+            }
+        };
+        let (old_title, old_artist, old_album) = match leaving {
+            Some(leaving) => (
+                Some(leaving.title),
+                Some(leaving.artist),
+                Some(leaving.album),
+            ),
+            None => (None, None, None),
+        };
+        let title_top = lerp(TITLE_TOP, ROW_TITLE_TOP, fold);
+        let title_size = lerp(FIGURE_SIZE, TEXT_SIZE, fold);
+        let artist_top = title_top + (title_size * 1.3).ceil();
+        let artist_size = lerp(TEXT_SIZE, SMALL_SIZE, fold);
+        let lines = [
+            line(
+                view.title,
+                old_title,
+                0,
+                title_top,
+                title_size,
+                if fold > 0.5 { MEDIUM } else { SEMIBOLD },
+                TEXT,
+            ),
+            line(
+                view.artist,
+                old_artist,
+                1,
+                artist_top,
+                artist_size,
+                if fold > 0.5 { REGULAR } else { MEDIUM },
+                SUBTEXT1,
+            ),
+            line(
+                view.album,
+                old_album,
+                2,
+                artist_top + (artist_size * 1.3).ceil() + 2.0,
+                SMALL_SIZE,
+                REGULAR,
+                OVERLAY2,
+            )
+            .opacity(open),
+        ];
+
+        let header = if view.players.len() > 1 {
+            let labels = view
+                .players
+                .into_iter()
+                .map(|player| TabLabel {
+                    label: player.name,
+                    glyph: None,
+                    count: None,
+                    dot: Some(mix(OVERLAY0, GREEN, player.lit)),
+                })
+                .collect();
+            let pick = view.on_follow.unwrap_or_else(|| Rc::new(|_, _| {}));
+            div()
+                .absolute()
+                .top(lerp(CARD_PAD, ROW_PAD, fold))
+                .right(CARD_PAD)
+                .h(SWITCH_H)
+                .flex()
+                .items_center()
+                .opacity(open)
+                .child(self.strip(labels, view.followed, pick, false))
+        } else {
+            div()
+                .absolute()
+                .top(lerp(CARD_PAD, ROW_PAD, fold))
+                .left(meta_x)
+                .h(SWITCH_H)
+                .flex()
+                .items_center()
+                .gap(6.0)
+                .opacity(open)
+                .text_size(SMALL_SIZE)
+                .weight(REGULAR)
+                .color(SUBTEXT1)
+                .child(
+                    div()
+                        .size(DOT)
+                        .flex_none()
+                        .bg(color(mix(OVERLAY0, GREEN, lit)), PILL),
+                )
+                .child(moving(view.source).nowrap())
+        };
+
+        let seek = div()
+            .absolute()
+            .left(CARD_PAD)
+            .top(SEEK_TOP)
+            .w(width - 2.0 * CARD_PAD)
+            .opacity(open)
+            .child(slider(view.seek));
+        let badge = div()
+            .absolute()
+            .left(0.0)
+            .top(0.0)
+            .h(TIMES_H)
+            .flex()
+            .items_center()
+            .gap(6.0 * live)
+            .px(8.0 * live)
+            .bg(tinted(RED, alpha(BADGE_ALPHA / 255.0 * live)), PILL)
+            .text_size(BADGE_SIZE)
+            .weight(SEMIBOLD)
+            .color(mix(SUBTEXT1, RED, live))
+            .child(
+                div()
+                    .size(BADGE_DOT * live)
+                    .flex_none()
+                    .bg(color(RED), PILL),
+            )
+            .child(moving(view.badge).nowrap());
+        let times = div()
+            .absolute()
+            .left(CARD_PAD)
+            .top(TIMES_TOP)
+            .w(width - 2.0 * CARD_PAD)
+            .h(TIMES_H)
+            .opacity(open)
+            .text_size(SMALL_SIZE)
+            .weight(REGULAR)
+            .color(SUBTEXT1)
+            .child(badge)
+            .child(
+                div()
+                    .absolute()
+                    .left(0.0)
+                    .top(0.0)
+                    .h(TIMES_H)
+                    .flex()
+                    .items_center()
+                    .child(moving(view.start).nowrap()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(0.0)
+                    .top(0.0)
+                    .h(TIMES_H)
+                    .flex()
+                    .items_center()
+                    .child(moving(view.end).nowrap()),
+            );
+
+        let shown = |toggled: &Option<Toggle>| if toggled.is_some() { 1.0 - live } else { 0.0 };
+        let (shuffle_w, repeat_w) = (
+            TOGGLE * shown(&view.shuffle),
+            TOGGLE * shown(&view.repeat),
+        );
+        let gap_by = |side: f32| GAP * (side / TOGGLE);
+        let total = shuffle_w
+            + gap_by(shuffle_w)
+            + 38.0
+            + GAP
+            + 48.0
+            + GAP
+            + 38.0
+            + gap_by(repeat_w)
+            + repeat_w;
+        let mut x = (width - total) / 2.0;
+        let mut controls = Vec::new();
+        let placed = |node: Node, x: f32, side: f32| {
+            node.absolute()
+                .left(x)
+                .top(CONTROLS_MID - side / 2.0)
+                .opacity(open)
+        };
+        if let Some(toggled) = view.shuffle {
+            controls.push(placed(toggle(toggled, tint, shuffle_w), x, shuffle_w));
+        }
+        x += shuffle_w + gap_by(shuffle_w);
+        controls.push(placed(
+            round(view.previous, 38.0, None, TEXT, view.on_previous),
+            x,
+            38.0,
+        ));
+        x += 38.0 + GAP;
+        let play_x = x;
+        x += 48.0 + GAP;
+        controls.push(placed(round(view.next, 38.0, None, TEXT, view.on_next), x, 38.0));
+        x += 38.0 + gap_by(repeat_w);
+        if let Some(toggled) = view.repeat {
+            controls.push(placed(toggle(toggled, tint, repeat_w), x, repeat_w));
+        }
+        let play_side = lerp(48.0, 36.0, fold);
+        let play_mid = (
+            lerp(play_x + 24.0, width - ROW_PAD - 18.0, fold),
+            lerp(CONTROLS_MID, ROW_H / 2.0, fold),
+        );
+        let glyph_tint = mix(ON_ACCENT, TEXT, fold);
+        let fill = mixed(color(tint), tinted(TINT, CONTROL_ALPHA / 4), fold);
+        let play = control(Some(Rest::Fill(fill)), PILL)
+            .absolute()
+            .left(play_mid.0 - play_side / 2.0)
+            .top(play_mid.1 - play_side / 2.0)
+            .size(play_side)
+            .child(play_glyph(view.paused, (play_side * 0.42).round(), glyph_tint))
+            .on_click(view.on_play);
+
+        let wash = lerp(PAUSED_GLOW_ALPHA, GLOW_ALPHA, lit) / 255.0 * open;
+        let card = div()
+            .absolute()
+            .left(0.0)
+            .top(caption_h)
+            .w(width)
+            .h(card_h)
+            .clip()
+            .card(lerp(PANEL_RADIUS, 12.0, fold))
+            .wash(tinted(tint, alpha(wash)), PANEL_RADIUS)
+            .children((open > GONE).then_some(header))
+            .children(lines)
+            .children((open > GONE).then_some(seek))
+            .children((open > GONE).then_some(times))
+            .children(controls.into_iter().filter(|_| open > GONE))
+            .children(covers)
+            .child(play);
+        let caption = div()
+            .absolute()
+            .left(0.0)
+            .top(0.0)
+            .w(width)
+            .h(caption_h)
+            .clip()
+            .opacity(fold)
+            .text_size(SMALL_SIZE)
+            .color(SUBTEXT1)
+            .child(text(view.caption).nowrap());
+        let rows_top = caption_h + card_h + ROW_GAP;
+        let count = view.stopped.len() as f32;
+        let rows = view.stopped.into_iter().filter(|_| fold > GONE).enumerate().map(|(index, row)| {
+            stopped_row(row)
+                .absolute()
+                .left(0.0)
+                .w(width)
+                .top(rows_top + index as f32 * (ROW_H + ROW_GAP) + ROW_RISE * open)
+                .opacity(fold)
+        });
+        div()
+            .w(width)
+            .h(caption_h + card_h + count * (ROW_H + ROW_GAP) * fold)
+            .child(caption)
+            .child(card)
+            .children(rows)
     }
 
     fn strip(
@@ -1329,7 +1719,9 @@ impl Blocks<'_, '_> {
                     .width
                     .ceil()
             });
-            let width = label + count.map_or(0.0, |count| COUNT_GAP + count) + 2.0 * STRIP_TAB_PAD;
+            let dot = tab.dot.map_or(0.0, |_| STRIP_DOT + STRIP_DOT_GAP);
+            let width =
+                dot + label + count.map_or(0.0, |count| COUNT_GAP + count) + 2.0 * STRIP_TAB_PAD;
             let picked = index == selected;
             if picked {
                 pill_at = x;
@@ -1346,6 +1738,13 @@ impl Blocks<'_, '_> {
                 .weight(SEMIBOLD)
                 .color(if picked { TEXT } else { SUBTEXT1 })
                 .when(picked, Node::unlit)
+                .children(tab.dot.map(|tint| {
+                    div()
+                        .size(STRIP_DOT)
+                        .flex_none()
+                        .mr(STRIP_DOT_GAP - COUNT_GAP)
+                        .bg(color(tint), PILL)
+                }))
                 .child(text(tab.label.clone()).nowrap());
             if let Some(count) = tab.count {
                 node = node.child(
@@ -1363,25 +1762,31 @@ impl Blocks<'_, '_> {
             .left(pill_at)
             .w(pill_w)
             .h(STRIP_TAB_H)
-            .bg(tinted(SURFACE1, PILL_ALPHA), ROW_RADIUS)
-            .eases(Easing::Size, pill_w, PILL_SPRING)
-            .eases(Easing::Shift { x: 1.0, y: 0.0 }, pill_at, PILL_SPRING);
+            .depth(raised_pill(), ROW_RADIUS)
+            .chosen_glass(ROW_RADIUS)
+            .eases(Easing::Edge { right: false }, pill_at, PILL_SPRING)
+            .eases(Easing::Edge { right: true }, pill_at + pill_w, PILL_SPRING);
         strip_surface(div().flex_none().when(wide, Node::w_full).p(STRIP_PAD)).child(
             div()
                 .w((x - STRIP_TAB_GAP).max(0.0))
                 .h(STRIP_TAB_H)
                 .flex()
                 .gap(STRIP_TAB_GAP)
+                .glides()
                 .child(pill)
                 .children(tabs),
         )
     }
 }
 
+fn raised_pill() -> Depth {
+    Depth::Raised(tinted(SURFACE1, PILL_BASE_ALPHA))
+}
+
 fn strip_surface(node: Node) -> Node {
     let radius = ROW_RADIUS + STRIP_PAD;
-    node.bg(tinted(TINT, STRIP_ALPHA), radius)
-        .outline(tinted(TINT, STRIP_BORDER_ALPHA), radius)
+    node.bg(tinted(CRUST, depth::TRACK_ALPHA), radius)
+        .depth(Depth::Sunken, radius)
 }
 
 fn card_title(title: Title) -> Node {
@@ -1536,7 +1941,16 @@ fn icon_strip(groups: Vec<Vec<IconButton>>) -> Option<Node> {
                     .w(1.0)
                     .h(18.0)
                     .mx(3.0)
-                    .bg(tinted(TINT, STRIP_DIVIDER_ALPHA), 0.0),
+                    .bg(tinted(CRUST, STRIP_DIVIDER_ALPHA), 0.0)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(0.0)
+                            .left(1.0)
+                            .w(1.0)
+                            .h(18.0)
+                            .bg(tinted(TINT, STRIP_DIVIDER_LIGHT_ALPHA), 0.0),
+                    ),
             );
         }
     }
@@ -1598,8 +2012,8 @@ fn button_node(button: Button) -> Node {
     let (rest, tint) = match (button.bare, lit) {
         (true, true) => (None, ACCENT),
         (true, false) => (None, default_fg),
-        (false, true) => (Some(surface_fill(true)), ACCENT),
-        (false, false) => (Some(surface_fill(false)), default_fg),
+        (false, true) => (Some(resting(true)), ACCENT),
+        (false, false) => (Some(Rest::Raised), default_fg),
     };
     let side = if button.bare { HEADER_H } else { ICON_BUTTON };
     let node = control(rest, CONTROL_RADIUS)
@@ -1710,19 +2124,25 @@ fn tabs(
         .left(pill_at)
         .w(tab_w)
         .h(HEADER_H)
-        .bg(tinted(TINT, SELECTED_ALPHA), ROW_RADIUS)
-        .eases(Easing::Shift { x: 1.0, y: 0.0 }, pill_at, PILL_SPRING);
+        .depth(
+            Depth::Raised(tinted(TINT, TABS_BASE_ALPHA)),
+            ROW_RADIUS,
+        )
+        .chosen_glass(ROW_RADIUS)
+        .eases(Easing::Edge { right: false }, pill_at, PILL_SPRING)
+        .eases(Easing::Edge { right: true }, pill_at + tab_w, PILL_SPRING);
     div()
         .flex_none()
         .w(width)
         .h(HEADER_H)
         .flex()
         .gap(TAB_GAP)
+        .glides()
         .child(pill)
         .children(labels.into_iter().enumerate().map(|(index, tab)| {
             let picked = index == selected;
             let select = on_select.clone();
-            let tint = if picked { ACCENT } else { TEXT };
+            let tint = if picked { TEXT } else { SUBTEXT1 };
             let node = control(None, ROW_RADIUS)
                 .w(tab_w)
                 .h(HEADER_H)
@@ -1806,7 +2226,9 @@ fn trail_node(trail: Trail) -> Node {
             .on_click(on_click),
         Trail::Button(trail) => {
             let tint = trail.tint.unwrap_or(SUBTEXT1);
-            let rest = trail.tint.map(|own| tinted(own, ACCENT_TINT_ALPHA));
+            let rest = trail
+                .tint
+                .map(|own| Rest::Fill(tinted(own, ACCENT_TINT_ALPHA)));
             control(rest, ROW_RADIUS)
                 .flex_none()
                 .h(24.0)
@@ -1861,7 +2283,7 @@ fn trail_node(trail: Trail) -> Node {
                 .p(STRIP_PAD - 1.0)
                 .flex()
                 .gap(2.0)
-                .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+                .rest(Rest::Raised, CONTROL_RADIUS)
                 .child(step("−", stepper.on_less))
                 .child(
                     div()
@@ -1984,12 +2406,6 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
             })
             .children(children),
         Look::Raised { urgent } => {
-            let border = if urgent {
-                tinted(CRITICAL, URGENT_ALPHA)
-            } else {
-                tinted(SURFACE1, CARD_BORDER_ALPHA)
-            };
-            let calm = tinted(SURFACE1, NOTIFICATION_ALPHA);
             let shape = || {
                 div()
                     .absolute()
@@ -2003,7 +2419,9 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
             let tint = shape()
                 .bg(chosen, PANEL_RADIUS)
                 .eases(Easing::Strength, lit, CONTENT_IN);
-            let shape = shape().bg(calm, PANEL_RADIUS).outline(border, PANEL_RADIUS);
+            let shape = shape().card(PANEL_RADIUS).when(urgent, |shape| {
+                shape.outline(tinted(CRITICAL, URGENT_ALPHA), PANEL_RADIUS)
+            });
             let timer = countdown.map(|timer| {
                 node::countdown(Countdown {
                     key: format!("{id}-{}", timer.round).into(),
@@ -2037,7 +2455,7 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
                 .child(content)
         }
     };
-    let node = node.named(&id).anchor(id);
+    let node = node.named(&id).anchor(frame_anchor(&id));
     let node = match on_click {
         Some(handler) => node.on_click(handler),
         None => node,
@@ -2053,7 +2471,100 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
     }
 }
 
+/// A slider as bars at their levels, lit up to its value, with a line at the value and, while the
+/// pointer is over it, a fainter one under the pointer with what it would pick there.
+fn bars_slider(value: f32, tint: u32, bars: Bars, on_change: Option<OnChange>) -> Node {
+    const BARS_H: f32 = 64.0;
+    const BAR_GAP: f32 = 3.0;
+    const BAR_MIN: f32 = 4.0;
+    const BAR_RADIUS: f32 = 2.0;
+    const UNLIT_ALPHA: u8 = 0x29;
+    const ALL_ALPHA: u8 = 0x73;
+    /// A lit bar fades to this much less of its color at its foot.
+    const LIT_FADE: f32 = 0.25;
+    const HEAD_W: f32 = 2.0;
+    const HEAD_OVER: f32 = 4.0;
+    const POINTER_ALPHA: u8 = 0x59;
+    const BUBBLE_W: f32 = 44.0;
+    const BUBBLE_H: f32 = 18.0;
+    const BUBBLE_SIZE: f32 = 12.0;
+    const BUBBLE_RISE: f32 = 8.0;
+    const BUBBLE_LIFT: f32 = 4.0;
+    let count = bars.levels.len().max(1) as f32;
+    let unlit = bars.unlit.clamp(0.0, 1.0);
+    let row = bars.levels.iter().enumerate().map(|(index, level)| {
+        let lit = (index as f32 + 0.5) / count < value;
+        let split = if lit {
+            color(tint)
+        } else {
+            tinted(TINT, UNLIT_ALPHA)
+        };
+        div()
+            .flex_1()
+            .min_w(0.0)
+            .h(BAR_MIN.max(level.clamp(0.0, 1.0) * BARS_H))
+            .bg(mixed(split, tinted(tint, ALL_ALPHA), unlit), BAR_RADIUS)
+            .when(lit, |bar| bar.fades_down(LIT_FADE * (1.0 - unlit)))
+    });
+    let reach = BARS_H + 2.0 * HEAD_OVER;
+    let line = |share: f32, width: f32, fill: [f32; 4], shown: f32| {
+        div()
+            .absolute()
+            .top(-HEAD_OVER + reach * (1.0 - shown))
+            .h(reach * shown)
+            .left_share(share)
+            .ml(-width / 2.0)
+            .w(width)
+            .bg(fill, PILL)
+    };
+    let head = (unlit < 1.0).then(|| line(value, HEAD_W, color(TEXT), 1.0 - unlit));
+    let pointer = bars.pointer.map(|(share, words, shown)| {
+        let share = share.clamp(0.0, 1.0);
+        let shown = shown.clamp(0.0, 1.0) * (1.0 - unlit);
+        let bubble = div()
+            .absolute()
+            .opacity(shown)
+            .top(-(HEAD_OVER + BUBBLE_RISE + BUBBLE_H) + BUBBLE_LIFT * (1.0 - shown))
+            .left_share(share)
+            .ml(-BUBBLE_W / 2.0)
+            .w(BUBBLE_W)
+            .h(BUBBLE_H)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(color(TEXT), BADGE_RADIUS)
+            .text_size(BUBBLE_SIZE)
+            .weight(MEDIUM)
+            .color(CRUST)
+            .child(text(words).nowrap());
+        [
+            line(share, 1.0, tinted(TEXT, POINTER_ALPHA), 1.0).opacity(shown),
+            bubble,
+        ]
+    });
+    let node = div()
+        .w_full()
+        .h(BARS_H)
+        .flex()
+        .items_end()
+        .gap(BAR_GAP)
+        .children(row)
+        .children(pointer.into_iter().flatten())
+        .children(head);
+    let node = match bars.on_point {
+        Some(handler) => node.on_point(handler),
+        None => node,
+    };
+    match on_change {
+        Some(on_change) => node.slides(on_change),
+        None => node,
+    }
+}
+
 fn slider(view: Slider) -> Node {
+    if let Some(bars) = view.bars {
+        return bars_slider(view.value.clamp(0.0, 1.0), view.color, bars, view.on_change);
+    }
     let value = view.value.clamp(0.0, 1.0);
     let (height, radius) = match view.label {
         Some(_) => (LARGE_H, CONTROL_RADIUS),
@@ -2225,16 +2736,36 @@ fn calendar(view: CalendarView) -> Node {
     const DAY_H: f32 = 40.0;
     const TODAY: f32 = 36.0;
     const DAY_GAP: f32 = 4.0;
+    const DOT: f32 = 5.0;
+    const DOT_GAP: f32 = 3.0;
+    /// From the day's square's bottom to its dots.
+    const DOTS_Y: f32 = 5.0;
+    /// How far a day's number moves up to make room for its dots.
+    const NUMBER_LIFT: f32 = 6.0;
+    const MORE_SIZE: f32 = 9.0;
+    const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    /// Six weeks of days.
+    const GRID_H: f32 = 6.0 * DAY_H + 5.0 * DAY_GAP;
     let offset = view.offset;
     let today = Local::now().date_naive();
     let first_of_today = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
-    let first = if offset >= 0 {
-        first_of_today.checked_add_months(Months::new(offset.unsigned_abs()))
-    } else {
-        first_of_today.checked_sub_months(Months::new(offset.unsigned_abs()))
-    }
-    .unwrap_or(first_of_today);
-    let start = first - Duration::days(first.weekday().num_days_from_monday().into());
+    let first_of = |offset: i32| {
+        if offset >= 0 {
+            first_of_today.checked_add_months(Months::new(offset.unsigned_abs()))
+        } else {
+            first_of_today.checked_sub_months(Months::new(offset.unsigned_abs()))
+        }
+        .unwrap_or(first_of_today)
+    };
+    let week_start = view.week_start.num_days_from_monday();
+    let marks: HashMap<NaiveDate, (&[u32], f32)> = view
+        .marks
+        .iter()
+        .map(|marks| (marks.day, (marks.colors.as_slice(), marks.grow)))
+        .collect();
+    let picked = view.picked.filter(|day| *day != today);
+    let selection = view.selection;
+    let on_pick = view.on_pick.clone();
     let nav = |word: &'static str, handler: Handler| {
         control(None, CONTROL_RADIUS)
             .size(HEADER_H)
@@ -2242,7 +2773,7 @@ fn calendar(view: CalendarView) -> Node {
             .child(text(word))
             .on_click(handler)
     };
-    let back = (offset != 0).then(|| {
+    let back = (offset != 0 || picked.is_some()).then(|| {
         control(None, CONTROL_RADIUS)
             .h(HEADER_H)
             .px(12.0)
@@ -2252,51 +2783,148 @@ fn calendar(view: CalendarView) -> Node {
             .child(text("Today"))
             .on_click(view.on_today.clone())
     });
-    let weekdays = div().flex().children(
-        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-            .iter()
-            .enumerate()
-            .map(|(index, day)| {
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .text_size(SMALL_SIZE)
-                    .weight(SEMIBOLD)
-                    .color(if index >= 5 { PEACH } else { TEXT })
-                    .child(text(*day))
-            }),
-    );
-    let weeks = (0..6).map(|week| {
-        div().flex().gap(DAY_GAP).children((0..7).map(|weekday| {
-            let date = start + Duration::days(week * 7 + weekday);
-            let in_month = date.month() == first.month();
-            let is_today = date == today;
-            div()
-                .flex_1()
-                .min_w(DAY_H)
-                .h(DAY_H)
-                .flex()
-                .items_center()
-                .justify_center()
-                .color(match (is_today, in_month) {
-                    (true, _) => ON_ACCENT,
-                    (false, true) => TEXT,
-                    (false, false) => OVERLAY2,
-                })
-                .child(
+    let weekdays = div().flex().children((0..7).map(|index| {
+        let day = (week_start as usize + index) % 7;
+        div()
+            .flex_1()
+            .flex()
+            .justify_center()
+            .text_size(SMALL_SIZE)
+            .weight(SEMIBOLD)
+            .color(if day >= 5 { PEACH } else { TEXT })
+            .child(text(NAMES[day]))
+    }));
+    let grid = |month: i32| {
+        let first = first_of(month);
+        let back_days = (7 + first.weekday().num_days_from_monday() - week_start) % 7;
+        let start = first - Duration::days(back_days.into());
+        let weeks = (0..6).map(|week| {
+            div().flex().gap(DAY_GAP).children((0..7).map(|weekday| {
+                let date = start + Duration::days(week * 7 + weekday);
+                let in_month = date.month() == first.month();
+                let is_today = date == today;
+                let is_picked = selection.is_none() && picked == Some(date);
+                let (colors, grow) = marks.get(&date).copied().unwrap_or_default();
+                let dot = DOT * grow.clamp(0.0, 1.0);
+                let dots = (!colors.is_empty()).then(|| {
                     div()
-                        .size(TODAY)
+                        .absolute()
+                        .left(0.0)
+                        .right(0.0)
+                        .bottom(DOTS_Y)
+                        .h(DOT)
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(is_today, |cell| {
-                            cell.bg(color(ACCENT), CONTROL_RADIUS).weight(BOLD)
+                        .gap(DOT_GAP)
+                        .children(colors.iter().take(MOST_DOTS).map(|tint| {
+                            div()
+                                .size(dot)
+                                .flex_none()
+                                .bg(color(if is_today { ON_ACCENT } else { *tint }), dot / 2.0)
+                        }))
+                        .when(colors.len() > MOST_DOTS, |row| {
+                            row.child(
+                                div()
+                                    .h(DOT)
+                                    .flex()
+                                    .items_center()
+                                    .text_size(MORE_SIZE)
+                                    .weight(BOLD)
+                                    .color(if is_today { ON_ACCENT } else { OVERLAY2 })
+                                    .child(text("+")),
+                            )
                         })
-                        .child(text(date.day().to_string())),
-                )
-        }))
-    });
+                });
+                let number = div()
+                    .when(dots.is_some(), |number| number.pb(NUMBER_LIFT))
+                    .child(text(date.day().to_string()));
+                let square = match &on_pick {
+                    Some(pick) => {
+                        let pick = pick.clone();
+                        let handler: Handler = Rc::new(move |ui| pick(date, ui));
+                        control(None, CONTROL_RADIUS).on_click(handler)
+                    }
+                    None => div().flex().items_center().justify_center(),
+                }
+                .size(TODAY)
+                .when(is_today, |cell| {
+                    cell.bg(color(ACCENT), CONTROL_RADIUS).weight(BOLD)
+                })
+                .when(is_picked, |cell| {
+                    cell.bg(tinted(TINT, SELECTED_ALPHA), CONTROL_RADIUS)
+                })
+                .child(number)
+                .children(dots);
+                div()
+                    .flex_1()
+                    .min_w(DAY_H)
+                    .h(DAY_H)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .color(match (is_today, in_month) {
+                        (true, _) => ON_ACCENT,
+                        (false, true) => TEXT,
+                        (false, false) => OVERLAY2,
+                    })
+                    .child(square)
+            }))
+        });
+        // Behind the days, so it glides under them from one to the next.
+        let square = selection.filter(|_| month == offset).map(|at| {
+            let column = at.column.clamp(0.0, 6.0);
+            div()
+                .absolute()
+                .left_share(column / 7.0 + 1.0 / 14.0)
+                .ml(column * DAY_GAP / 7.0 - 3.0 * DAY_GAP / 7.0 - TODAY / 2.0)
+                .top(at.row.clamp(0.0, 5.0) * (DAY_H + DAY_GAP) + (DAY_H - TODAY) / 2.0)
+                .size(TODAY)
+                .opacity(at.opacity.clamp(0.0, 1.0))
+                .bg(tinted(TINT, SELECTED_ALPHA), CONTROL_RADIUS)
+        });
+        div().col().gap(DAY_GAP).children(square).children(weeks)
+    };
+    // The month settled on, or the two either side of where the slide has got to.
+    let position = view.position;
+    let below = position.floor() as i32;
+    let mut shown: Vec<(i32, f32)> = [below, below + 1]
+        .into_iter()
+        .map(|month| (month, month as f32 - position))
+        .filter(|(_, shift)| shift.abs() < 0.999)
+        .collect();
+    if shown.is_empty() {
+        shown.push((offset, 0.0));
+    }
+    let titles = div()
+        .flex_1()
+        .h(HEADER_H)
+        .clip()
+        .children(shown.iter().map(|(month, shift)| {
+            div()
+                .absolute()
+                .left(8.0)
+                .top(shift * HEADER_H)
+                .h(HEADER_H)
+                .flex()
+                .items_center()
+                .opacity(1.0 - shift.abs())
+                .text_size(HEADING_SIZE)
+                .weight(SEMIBOLD)
+                .nowrap()
+                .child(text(first_of(*month).format("%B %Y").to_string()))
+        }));
+    let grids = div()
+        .h(GRID_H)
+        .clip()
+        .children(shown.iter().map(|(month, shift)| {
+            grid(*month)
+                .absolute()
+                .top(0.0)
+                .left_share(*shift)
+                .w_full()
+                .opacity(1.0 - shift.abs())
+        }));
     div()
         .col()
         .gap(DAY_GAP)
@@ -2306,13 +2934,7 @@ fn calendar(view: CalendarView) -> Node {
                 .items_center()
                 .justify_between()
                 .pb(6.0)
-                .child(
-                    div()
-                        .pl(8.0)
-                        .text_size(HEADING_SIZE)
-                        .weight(SEMIBOLD)
-                        .child(text(first.format("%B %Y").to_string())),
-                )
+                .child(titles)
                 .child(
                     div()
                         .flex()
@@ -2324,7 +2946,7 @@ fn calendar(view: CalendarView) -> Node {
                 ),
         )
         .child(div().pb(4.0).child(weekdays))
-        .children(weeks)
+        .child(grids)
 }
 
 fn meter(view: Meter) -> Node {
@@ -2459,6 +3081,7 @@ fn bar_meter(view: Meter) -> Node {
             )
             .child(slider(Slider {
                 thin: false,
+                bars: None,
                 value: if muted { 0.0 } else { value },
                 color: tint,
                 signal: None,
@@ -2562,259 +3185,462 @@ fn history_meter(view: Meter) -> Node {
         .children(history)
 }
 
-fn player(view: PlayerView) -> Node {
-    const ART: f32 = 112.0;
-    const ART_GAP: f32 = 16.0;
-    let text_w = card::Size::Large.width() - 2.0 * CARD_PAD - ART - ART_GAP;
-    let art = div()
-        .size(ART)
+/// The cover, or its glyph on its tint.
+fn cover(cover: Cover, tint: u32, side: f32, radius: f32, glyph_side: f32) -> Node {
+    let tile = div()
+        .size(side)
         .flex_none()
-        .clip()
-        .bg(tinted(SURFACE1, CONTROL_ALPHA), PANEL_RADIUS)
-        .children(view.art.clone().map(|path| {
-            node::picture(crate::picture::Picture::File(path), ART)
+        .flex()
+        .items_center()
+        .justify_center()
+        .clip();
+    match cover.art {
+        Some(path) => tile.child(
+            node::picture(crate::picture::Picture::File(path), side)
                 .cover()
-                .rounded(PANEL_RADIUS)
-        }));
-    let round = |path: Option<std::path::PathBuf>, size: f32, primary: bool, action: Handler| {
-        let (rest, tint) = if primary {
-            (Some(color(ACCENT)), ON_ACCENT)
-        } else {
-            (None, TEXT)
-        };
-        control(rest, PILL)
+                .rounded(radius),
+        ),
+        None => tile
+            .bg(tinted(tint, ACCENT_TINT_ALPHA), radius)
+            .children(cover.glyph.map(|path| glyph(path, glyph_side, tint))),
+    }
+}
+
+/// A round transport button: raised glass, filled with `fill` instead, or dim without an action.
+fn round(path: Option<PathBuf>, size: f32, fill: Option<u32>, tint: u32, action: Option<Handler>) -> Node {
+    const GLYPH_SHARE: f32 = 0.42;
+    let mark = path.map(|path| glyph(path, (size * GLYPH_SHARE).round(), tint));
+    match action {
+        Some(action) => control(
+            Some(fill.map_or(Rest::Raised, |fill| Rest::Fill(color(fill)))),
+            PILL,
+        )
+        .size(size)
+        .flex_none()
+        .children(mark)
+        .on_click(action),
+        None => div()
             .size(size)
             .flex_none()
-            .children(path.map(|path| glyph(path, size * 0.45, tint)))
-            .on_click(action)
-    };
-    let clock = |seconds: f64| {
-        let seconds = seconds.max(0.0) as u64;
-        format!("{}:{:02}", seconds / 60, seconds % 60)
-    };
-    let progress = view.length.map(|length| {
-        let fraction = (view.position / length.max(1.0)) as f32;
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(tinted(TINT, PLAYER_OFF_ALPHA), PILL)
+            .children(
+                mark.map(|mark| mark.opacity(PLAYER_OFF_OPACITY)),
+            ),
+    }
+}
+
+/// `side` across, shrinking with it; its tint easing in as it turns on, and its corner mark
+/// growing out of the glyph's corner.
+fn toggle(toggle: Toggle, tint: u32, side: f32) -> Node {
+    const CORNER_SIZE: f32 = 9.0;
+    let share = (side / TOGGLE).clamp(0.0, 1.0);
+    let on = toggle.on.clamp(0.0, 1.0);
+    let mark = crate::theme::mix(TEXT, tint, on);
+    let alpha = (f32::from(PLAYER_ON_ALPHA) * on).round() as u8;
+    let corner = toggle.corner.filter(|(_, grown)| *grown > 0.01).map(|(words, grown)| {
         div()
-            .col()
-            .gap(4.0)
-            .child(slider(Slider {
-                thin: false,
-                value: fraction,
-                color: ACCENT,
-                signal: None,
-                on_change: view.on_seek.clone(),
-                label: None,
-            }))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_size(SMALL_SIZE)
-                    .color(SUBTEXT1)
-                    .child(moving(clock(view.position)))
-                    .child(moving(clock(length))),
-            )
+            .absolute()
+            .right(6.0 * share)
+            .bottom(4.0 * share)
+            .text_size(CORNER_SIZE * grown * share)
+            .weight(BOLD)
+            .color(tint)
+            .opacity(grown)
+            .child(text(words).nowrap())
     });
-    let line = |words: SharedString, size: f32, weight: u16| {
-        node::marquee(words, text_w)
-            .min_w(0.0)
-            .h((size * 1.4).ceil())
-            .text_size(size)
-            .weight(weight)
+    control(Some(Rest::Raised), PILL)
+        .size(side)
+        .flex_none()
+        .child(
+            div()
+                .absolute()
+                .inset(0.0)
+                .bg(tinted(tint, alpha), PILL),
+        )
+        .children(toggle.glyph.map(|path| glyph(path, 16.0 * share, mark)))
+        .children(corner)
+        .tip(toggle.label)
+        .on_click(toggle.on_click)
+}
+
+/// The play button's mark: two bars at `paused` 0, folding into a triangle at 1.
+fn play_glyph(paused: f32, side: f32, tint: u32) -> Node {
+    use crate::drawing::{Drawing, Shape};
+    let paused = paused.clamp(0.0, 1.0);
+    let scale = side / 24.0;
+    let fold = |bars: [(f32, f32); 4], triangle: [(f32, f32); 4]| {
+        bars.iter()
+            .zip(triangle)
+            .map(|(&(ax, ay), (bx, by))| {
+                (
+                    (ax + (bx - ax) * paused) * scale,
+                    (ay + (by - ay) * paused) * scale,
+                )
+            })
+            .collect::<Vec<_>>()
     };
+    let fill = color(tint);
+    let halves = [
+        fold(
+            [(6.0, 4.0), (10.0, 4.0), (10.0, 20.0), (6.0, 20.0)],
+            [(7.0, 4.0), (12.5, 7.6), (12.5, 16.4), (7.0, 20.0)],
+        ),
+        fold(
+            [(14.0, 4.0), (18.0, 4.0), (18.0, 20.0), (14.0, 20.0)],
+            [(12.5, 7.6), (20.0, 12.0), (20.0, 12.0), (12.5, 16.4)],
+        ),
+    ];
+    node::drawing(
+        "player-play",
+        Drawing {
+            side,
+            shapes: halves
+                .into_iter()
+                .map(|points| Shape::Fill {
+                    points,
+                    color: fill,
+                })
+                .collect(),
+        },
+    )
+}
+
+fn stopped_row(row: Stopped) -> Node {
+    const COVER: f32 = 48.0;
+    const COVER_RADIUS: f32 = 10.0;
+    const ROW_PAD: f32 = 8.0;
+    const ROW_GAP: f32 = 12.0;
+    const ROW_CORNER: f32 = 12.0;
     div()
-        .w(ART + ART_GAP + text_w)
         .flex()
-        .gap(ART_GAP)
-        .child(art)
+        .items_center()
+        .gap(ROW_GAP)
+        .p(ROW_PAD)
+        .card(ROW_CORNER)
+        .named(&row.id)
+        .child(cover(row.cover, row.tint, COVER, COVER_RADIUS, 22.0))
         .child(
             div()
                 .flex_1()
                 .min_w(0.0)
                 .col()
-                .justify_between()
                 .child(
                     div()
-                        .col()
-                        .gap(2.0)
-                        .child(
-                            div()
-                                .text_size(SMALL_SIZE)
-                                .color(SUBTEXT1)
-                                .child(text(view.source)),
-                        )
-                        .child(line(view.title, TITLE_SIZE, SEMIBOLD))
-                        .child(line(view.artist, TEXT_SIZE, MEDIUM))
-                        .when(!view.album.is_empty(), |words| {
-                            words.child(line(view.album, SMALL_SIZE, MEDIUM))
-                        }),
+                        .text_size(TEXT_SIZE)
+                        .weight(MEDIUM)
+                        .truncate()
+                        .child(text(row.title)),
                 )
-                .children(progress)
                 .child(
                     div()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .gap(12.0)
-                        .child(round(view.previous, 36.0, false, view.on_previous))
-                        .child(round(view.play, 44.0, true, view.on_play))
-                        .child(round(view.next, 36.0, false, view.on_next)),
+                        .text_size(SMALL_SIZE)
+                        .color(SUBTEXT1)
+                        .truncate()
+                        .child(text(row.detail)),
                 ),
         )
+        .child(round(row.play, 36.0, None, TEXT, Some(row.on_play)))
 }
 
-/// A route stop's dot.
-const DOT: f32 = 7.0;
+/// A shuffle or repeat button's side.
+const TOGGLE: f32 = 34.0;
+const PLAYER_OFF_ALPHA: u8 = 0x0d;
+const PLAYER_OFF_OPACITY: f32 = 0.45;
+const PLAYER_ON_ALPHA: u8 = 0x29;
 
-fn stop(stop: Stop) -> Node {
-    let (tint, words) = match stop.state {
-        StopState::Reached => (GREEN, TEXT),
-        StopState::Pending(_) => (YELLOW, TEXT),
-        StopState::NotYet => (OVERLAY2, OVERLAY2),
-        StopState::Failed => (CRITICAL, CRITICAL),
+/// How far a step has come, as a thin bar along its card's foot.
+fn route_bar(progress: RouteProgress, state: StopState, tint: u32) -> Node {
+    const BAR_H: f32 = 5.0;
+    const NOTCH_GAP: f32 = 3.0;
+    /// The share of the bar a step with no way to say how far lights.
+    const UNKNOWN_SHARE: f32 = 0.3;
+    let track = tinted(SURFACE1, TRACK_ALPHA);
+    let part = |share: f32, fill: [f32; 4]| {
+        div()
+            .absolute()
+            .left(0.0)
+            .top(0.0)
+            .h_full()
+            .springy(share.clamp(0.0, 1.0))
+            .bg(fill, BAR_H / 2.0)
     };
-    let dot = div().size(DOT).flex_none();
-    let dot = match stop.state {
-        StopState::NotYet => dot.outline(color(tint), PILL),
-        _ => dot.bg(color(tint), PILL),
-    };
-    let mut node = div()
-        .flex()
+    let bar = div()
+        .w_full()
+        .h(BAR_H)
         .flex_none()
-        .items_center()
-        .gap(6.0)
-        .child(dot)
-        .child(div().color(words).child(text(stop.label).nowrap()));
-    if let StopState::Pending(Some(left)) = stop.state {
-        node = node.child(div().color(SUBTEXT1).child(text(left).nowrap()));
+        .bg(track, BAR_H / 2.0)
+        .clip();
+    match (state, progress) {
+        (StopState::Reached, _) => bar.child(part(1.0, tinted(GREEN, DONE_BAR_ALPHA))),
+        (StopState::NotYet | StopState::Skipped, _) | (_, RouteProgress::Empty) => bar,
+        (_, RouteProgress::Share { done, running }) => bar
+            .child(part(done + running, tinted(tint, RUNNING_BAR_ALPHA)))
+            .child(part(done, tinted(tint, 0xff))),
+        (_, RouteProgress::Unknown) => bar.child(
+            node::pulse(
+                PulseKind::Slide(UNKNOWN_SHARE),
+                tinted(tint, 0xff),
+                BAR_H / 2.0,
+            )
+            .absolute()
+            .inset(0.0),
+        ),
+        (_, RouteProgress::Notches { done, total }) => div()
+            .w_full()
+            .h(BAR_H)
+            .flex_none()
+            .flex()
+            .gap(NOTCH_GAP)
+            .children((0..total).map(|notch| {
+                let fill = if notch < done {
+                    tinted(tint, 0xff)
+                } else if notch == done && state == StopState::Failed {
+                    tinted(CRITICAL, 0xff)
+                } else if notch == done {
+                    tinted(tint, RUNNING_BAR_ALPHA)
+                } else {
+                    track
+                };
+                div().flex_1().h_full().bg(fill, BAR_H / 2.0)
+            })),
     }
-    node
 }
 
-/// Steps across a header, joined, each a pill: done in green with a tick, the one under way lit
-/// and busy, a failed one in red with a cross, those ahead quiet.
-fn header_route(stops: Vec<Stop>) -> Node {
-    const JOIN_W: f32 = 22.0;
-    let mut row = div().flex().flex_none().items_center();
-    let mut previous_done = false;
-    for (index, next) in stops.into_iter().enumerate() {
-        if index > 0 {
-            let join = if previous_done {
-                tinted(GREEN, 0x99)
+/// One step's card: its badge, name, warnings and time, what it is doing, and its bar.
+fn route_card(number: usize, stop: Stop) -> Node {
+    const BADGE: f32 = 22.0;
+    const BADGE_SIZE: f32 = 11.0;
+    const PAD_X: f32 = 14.0;
+    const PAD_TOP: f32 = 11.0;
+    const PAD_BOTTOM: f32 = 12.0;
+    const LINE_GAP: f32 = 6.0;
+    const NAME_GAP: f32 = 9.0;
+    const WARN_H: f32 = 16.0;
+    /// How far the step under way rises over the others.
+    const LIFT: f32 = 2.0;
+    const RUNNING_GROW: f32 = 1.5;
+    let Stop {
+        label,
+        state,
+        time,
+        left,
+        detail,
+        progress,
+        warnings,
+        tip,
+        on_click,
+        selected,
+    } = stop;
+    let (tint, words, figure) = match state {
+        StopState::Reached => (GREEN, GREEN, GREEN),
+        StopState::Pending => (ACCENT, TEXT, TEXT),
+        StopState::Failed => (CRITICAL, CRITICAL, CRITICAL),
+        StopState::NotYet | StopState::Skipped => (OVERLAY0, OVERLAY2, OVERLAY0),
+    };
+    let quiet = matches!(state, StopState::NotYet | StopState::Skipped);
+    let pending = state == StopState::Pending;
+    let badge = div()
+        .size(BADGE)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(BADGE_SIZE)
+        .weight(BOLD);
+    let badge = match state {
+        StopState::Reached | StopState::Failed => badge
+            .bg(tinted(tint, 0xff), BADGE_RADIUS)
+            .color(CRUST)
+            .child(text(if state == StopState::Reached {
+                "✓"
             } else {
-                tinted(SURFACE1, CONTROL_ALPHA)
-            };
-            row = row.child(div().w(JOIN_W).h(2.0).flex_none().bg(join, 0.0));
-        }
-        let (fill, words, mark) = match &next.state {
-            StopState::Reached => (tinted(GREEN, CHOSEN_ALPHA), GREEN, Some("✓")),
-            StopState::Pending(_) => (tinted(TINT, SELECTED_ALPHA), TEXT, None),
-            StopState::Failed => (tinted(CRITICAL, CHOSEN_ALPHA), CRITICAL, Some("✕")),
-            StopState::NotYet => (tinted(SURFACE1, CONTROL_ALPHA), OVERLAY2, None),
-        };
-        previous_done = next.state == StopState::Reached;
-        let busy = matches!(next.state, StopState::Pending(_));
-        row = row.child(
+                "✕"
+            })),
+        StopState::Pending => badge
+            .bg(tinted(ACCENT, ACCENT_TINT_ALPHA), BADGE_RADIUS)
+            .child(node::pulse(PulseKind::Glow, color(ACCENT), STATUS_DOT / 2.0).size(STATUS_DOT)),
+        StopState::NotYet | StopState::Skipped => badge
+            .outline(tinted(OVERLAY0, CARD_BORDER_ALPHA), BADGE_RADIUS)
+            .color(OVERLAY0)
+            .child(text(number.to_string())),
+    };
+    let warning = warnings.map(|(count, on_click)| {
+        div()
+            .flex_none()
+            .h(WARN_H)
+            .px(5.0)
+            .flex()
+            .items_center()
+            .bg(tinted(YELLOW, CHOSEN_ALPHA), BADGE_RADIUS)
+            .text_size(BADGE_SIZE)
+            .weight(SEMIBOLD)
+            .color(YELLOW)
+            .child(text(format!("⚠ {count}")))
+            .when_some(on_click, |chip, handler| {
+                chip.hover(BADGE_RADIUS).on_click(handler)
+            })
+    });
+    let line = if left.is_empty() {
+        detail
+    } else {
+        format!("{left} · {detail}").into()
+    };
+    let fill = if quiet {
+        tinted(SURFACE1, CARD_ALPHA)
+    } else {
+        tinted(SURFACE1, NOTIFICATION_ALPHA)
+    };
+    let detail_color = if pending { SUBTEXT1 } else { OVERLAY2 };
+    let border = if selected {
+        tinted(ACCENT, 0xff)
+    } else if quiet {
+        tinted(SURFACE1, NOTIFICATION_ALPHA)
+    } else {
+        tinted(SURFACE1, CARD_BORDER_ALPHA)
+    };
+    div()
+        .flex_1()
+        .grow(if pending { RUNNING_GROW } else { 1.0 })
+        .min_w(0.0)
+        .h(ROUTE_H)
+        .col()
+        .gap(LINE_GAP)
+        .px(PAD_X)
+        .pt(PAD_TOP)
+        .pb(PAD_BOTTOM)
+        .when(pending, |card| {
+            card.mt(-LIFT).beams_round(true, PANEL_RADIUS)
+        })
+        .when(!quiet, |card| card.casts(PANEL_RADIUS))
+        .bg(fill, PANEL_RADIUS)
+        .when(!quiet, |card| {
+            card.wash(tinted(tint, STEP_WASH_ALPHA), PANEL_RADIUS)
+        })
+        .outline(border, PANEL_RADIUS)
+        .when_some(tip, Node::tip)
+        .when_some(on_click, |card, handler| {
+            card.hover(PANEL_RADIUS).on_click(handler)
+        })
+        .child(
             div()
-                .flex_none()
-                .h(CONTROL_H)
-                .px(14.0)
                 .flex()
                 .items_center()
-                .gap(6.0)
-                .bg(fill, CONTROL_RADIUS)
-                .text_size(SMALL_SIZE)
-                .weight(SEMIBOLD)
-                .color(words)
-                .when(busy, |step| step.beams(true))
-                .children(mark.map(|mark| text(mark)))
-                .child(moving(next.label).nowrap()),
-        );
+                .gap(NAME_GAP)
+                .child(badge)
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(SMALL_SIZE)
+                        .weight(SEMIBOLD)
+                        .color(words)
+                        .child(text(label)),
+                )
+                .children(warning)
+                .child(
+                    div()
+                        .ml_auto()
+                        .flex_none()
+                        .line(BADGE)
+                        .text_size(FIGURE_SIZE)
+                        .weight(SEMIBOLD)
+                        .color(figure)
+                        .child(moving(time)),
+                ),
+        )
+        .child(
+            div()
+                .min_w(0.0)
+                .text_size(CAPTION)
+                .color(detail_color)
+                .truncate()
+                .child(moving(line)),
+        )
+        .child(route_bar(progress, state, tint))
+}
+
+/// Steps as raised cards across, joined by chevrons that turn green past a reached step.
+fn route(stops: Vec<Stop>) -> Node {
+    const CHEVRON_W: f32 = 18.0;
+    let mut row = div().w_full().flex().items_center();
+    let mut reached = false;
+    for (index, stop) in stops.into_iter().enumerate() {
+        if index > 0 {
+            row = row.child(
+                div()
+                    .w(CHEVRON_W)
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .text_size(TITLE_SIZE)
+                    .color(if reached { GREEN } else { OVERLAY0 })
+                    .child(text("›")),
+            );
+        }
+        reached = stop.state == StopState::Reached;
+        row = row.child(route_card(index + 1, stop));
     }
     row
 }
 
-fn routes(entries: Vec<Route>) -> Node {
-    const LINK: f32 = 14.0;
-    const STEP_H: f32 = 22.0;
-    let link = tinted(SURFACE1, CONTROL_ALPHA);
+fn empty(view: EmptyView) -> Node {
+    const GLYPH: f32 = 30.0;
+    /// Wider words wrap.
+    const TEXT_W: f32 = 300.0;
+    let action = view.action.map(|action| {
+        buttons(ButtonRow {
+            lead: None,
+            buttons: vec![IconButton {
+                glyph: action.glyph,
+                color: Some(ACCENT),
+                label: action.label,
+                active: true,
+                badge: None,
+                enabled: true,
+                busy: false,
+                on_click: action.on_click,
+            }],
+            compact: false,
+            indent: 0.0,
+            menu: None,
+            end: false,
+            fill: false,
+            labels: true,
+        })
+        .mt(8.0)
+    });
     div()
+        .w_full()
+        .when_some(view.height, |space, height| space.h(height))
         .col()
-        .children(entries.into_iter().enumerate().map(|(index, route)| {
-            let stops = if route.vertical {
-                div()
-                    .col()
-                    .text_size(CAPTION)
-                    .children(route.stops.into_iter().enumerate().map(|(position, next)| {
-                        div()
-                            .h(STEP_H)
-                            .flex()
-                            .items_center()
-                            .when(position > 0, |row| {
-                                row.child(
-                                    div()
-                                        .absolute()
-                                        .left(DOT / 2.0 - 0.5)
-                                        .top(-(STEP_H - DOT) / 2.0)
-                                        .w(1.0)
-                                        .h(STEP_H - DOT)
-                                        .bg(link, 0.0),
-                                )
-                            })
-                            .child(self::stop(next).min_w(0.0))
-                            .rises()
-                    }))
-            } else {
-                let mut row = div().wrap().items_center().gap_y(4.0).text_size(CAPTION);
-                for (position, next) in route.stops.into_iter().enumerate() {
-                    if position > 0 {
-                        row = row.child(div().w(LINK).mx(6.0).h(1.0).flex_none().bg(link, 0.0));
-                    }
-                    row = row.child(self::stop(next));
-                }
-                row
-            };
-            let titled = !route.title.is_empty();
+        .items_center()
+        .justify_center()
+        .gap(6.0)
+        .children(
+            view.glyph
+                .map(|path| div().mb(4.0).child(glyph(path, GLYPH, OVERLAY1))),
+        )
+        .child(
             div()
-                .col()
-                .gap(4.0)
-                .py(8.0)
-                .when(index > 0, |row| row.rule(link))
-                .when(titled, |row| {
-                    row.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(12.0)
-                            .child(
-                                div()
-                                    .min_w(0.0)
-                                    .truncate()
-                                    .text_size(SMALL_SIZE)
-                                    .weight(SEMIBOLD)
-                                    .child(text(route.title.clone())),
-                            )
-                            .children(route.done.clone().map(|done| {
-                                div()
-                                    .flex_none()
-                                    .text_size(CAPTION)
-                                    .weight(SEMIBOLD)
-                                    .color(GREEN)
-                                    .child(text(done).nowrap())
-                            })),
-                    )
-                    .child(
-                        div()
-                            .min_w(0.0)
-                            .truncate()
-                            .text_size(CAPTION)
-                            .color(SUBTEXT1)
-                            .child(text(route.detail.clone())),
-                    )
-                })
-                .child(stops)
-        }))
+                .text_size(TEXT_SIZE)
+                .weight(SEMIBOLD)
+                .color(TEXT)
+                .child(text(view.title)),
+        )
+        .when(!view.text.is_empty(), |space| {
+            space.child(
+                div()
+                    .max_w(TEXT_W)
+                    .col()
+                    .items_center()
+                    .text_size(SMALL_SIZE)
+                    .color(OVERLAY1)
+                    .child(text(view.text)),
+            )
+        })
+        .children(action)
 }
 
 fn buttons(row: ButtonRow) -> Node {
@@ -2867,10 +3693,10 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
             let tint = own.unwrap_or(if labelled { TEXT } else { SUBTEXT1 });
             let lit = button.active;
             let rest = match (lit, own) {
-                (true, Some(own)) => color(own),
-                (true, None) => surface_fill(true),
-                (false, Some(own)) if labelled => tinted(own, ACCENT_TINT_ALPHA),
-                (false, _) => surface_fill(false),
+                (true, Some(own)) => Rest::Fill(color(own)),
+                (true, None) => resting(true),
+                (false, Some(own)) if labelled => Rest::Fill(tinted(own, ACCENT_TINT_ALPHA)),
+                (false, _) => Rest::Raised,
             };
             let edge = own
                 .filter(|_| labelled && !lit)
@@ -2986,7 +3812,7 @@ fn action(tile: ActionTile) -> Node {
             .flex()
             .items_center()
             .justify_center()
-            .bg(surface_fill(false), CONTROL_RADIUS)
+            .rest(Rest::Raised, CONTROL_RADIUS)
             .child(
                 div()
                     .absolute()
@@ -2995,7 +3821,8 @@ fn action(tile: ActionTile) -> Node {
                     .eases(Easing::Strength, lit, KNOB_SPRING),
             )
             .children(path.map(|path| glyph(path, SWITCH_GLYPH, glyph_color)));
-        return control(Some(tinted(SURFACE1, CARD_ALPHA)), CONTROL_RADIUS)
+        return control(None, CONTROL_RADIUS)
+            .card(CONTROL_RADIUS)
             .h(SWITCH_H)
             .min_w(0.0)
             .justify_start()
@@ -3025,9 +3852,9 @@ fn action(tile: ActionTile) -> Node {
             .on_click(on_click);
     }
     let (rest, words, shown) = if armed {
-        (color(tint), ON_ACCENT, ON_ACCENT)
+        (Rest::Fill(color(tint)), ON_ACCENT, ON_ACCENT)
     } else {
-        (surface_fill(false), TEXT, tint)
+        (Rest::Raised, TEXT, tint)
     };
     control(Some(rest), CONTROL_RADIUS)
         .w(ACTION_W)
@@ -3050,9 +3877,12 @@ fn pick(tile: ActionTile) -> Node {
     const PICK_GLYPH: f32 = 22.0;
     const PICK_PAD: f32 = 8.0;
     let (rest, words) = if tile.armed {
-        (tinted(tile.color, ACCENT_TINT_ALPHA), tile.color)
+        (
+            Rest::Fill(tinted(tile.color, ACCENT_TINT_ALPHA)),
+            tile.color,
+        )
     } else {
-        (surface_fill(false), TEXT)
+        (Rest::Raised, TEXT)
     };
     control(Some(rest), CONTROL_RADIUS)
         .flex_1()
@@ -3513,6 +4343,7 @@ fn part(part: Part, id: &str, index: usize, span: usize) -> Node {
                 .mx(-ENTRY_BLEED)
                 .col()
                 .gap(2.0)
+                .glides()
                 .children(entries.into_iter().map(entry_node));
             if scroll {
                 div()
@@ -3653,7 +4484,7 @@ pub(super) fn input(view: InputView) -> Node {
         .bg(tinted(RED, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
         .child(div().size(STOP_SIDE).bg(color(RED), 2.5))
         .eases(Easing::Strength, lit, CONTENT_IN);
-    let send = control(Some(surface_fill(ready)), CONTROL_RADIUS)
+    let send = control(Some(resting(ready)), CONTROL_RADIUS)
         .size(ICON_BUTTON)
         .flex_none()
         .child(stop)
@@ -3762,7 +4593,7 @@ fn gallery(view: GalleryView) -> Node {
             .top(y)
             .w(gallery::CARD_W)
             .h(h)
-            .bg(tinted(ACCENT, HOVER_ALPHA), ROW_RADIUS)
+            .glass(ROW_RADIUS)
             .named("gallery-pick")
             .eases(Easing::Shift { x: 1.0, y: 0.0 }, x, SELECTION_SPRING)
             .eases(Easing::Shift { x: 0.0, y: 1.0 }, y, SELECTION_SPRING)
@@ -3842,6 +4673,7 @@ fn gallery(view: GalleryView) -> Node {
         .h(whole)
         .flex_none()
         .named("gallery-content")
+        .glides()
         .eases(Easing::Shift { x: 0.0, y: -1.0 }, offset, SELECTION_SPRING)
         .children(pill)
         .children(cards);
@@ -4026,6 +4858,11 @@ impl Blocks<'_, '_> {
         let list_h = view
             .list_height
             .unwrap_or(ROWS as f32 * row_h + (ROWS - 1) as f32 * ROW_GAP);
+        let spring = if view.pointed {
+            POINTED_SPRING
+        } else {
+            SELECTION_SPRING
+        };
         let pill = pill_y.map(|at| {
             div()
                 .absolute()
@@ -4033,8 +4870,8 @@ impl Blocks<'_, '_> {
                 .right(0.0)
                 .top(at)
                 .h(row_h)
-                .bg(tinted(ACCENT, HOVER_ALPHA), ROW_RADIUS)
-                .eases(Easing::Shift { x: 0.0, y: 1.0 }, at, SELECTION_SPRING)
+                .glass(ROW_RADIUS)
+                .eases(Easing::Shift { x: 0.0, y: 1.0 }, at, spring)
         });
         let nothing = empty.then(|| {
             div()
@@ -4052,7 +4889,7 @@ impl Blocks<'_, '_> {
         });
         let held = match table {
             Some(table) => records::table(table),
-            None => div().col().gap(ROW_GAP).children(items),
+            None => div().col().gap(ROW_GAP).glides().children(items),
         };
         let list = div()
             .flex_none()

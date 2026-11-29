@@ -4,10 +4,11 @@ use std::rc::Rc;
 
 use molt_core::{home::present::Tone, units::Hue};
 
+use super::{runtime::Molt, view::View};
 use crate::{
     components::card::{Look, Motion},
     features::PanelCx,
-    panel::{FrameView, Handler, HeaderLead, Views},
+    panel::{FrameView, Handler, HeaderLead, Ui, Views},
     theme::{
         BLUE, CRITICAL, GREEN, LAVENDER, MAROON, MAUVE, OVERLAY1, OVERLAY2, PEACH, PINK, RED,
         SAPPHIRE, SKY, TEAL, YELLOW,
@@ -52,8 +53,16 @@ pub(super) fn views(lead: Option<HeaderLead>, back: Option<Handler>, _: &PanelCx
         passing: None,
         back,
         status: None,
-        route: None,
     }
+}
+
+/// Closes the panel to open again where it was.
+pub(super) fn minimize(p: &PanelCx<'_>) -> Handler {
+    let keep = p.on_local::<Molt>(|_, view: &mut View| view.minimized = true);
+    Rc::new(move |ui: &mut dyn Ui| {
+        keep(ui);
+        ui.collapse();
+    })
 }
 
 /// The palette's shade of a color molt-core names.

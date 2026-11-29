@@ -26,6 +26,10 @@ pub trait Ui {
         anchor: f32,
         pick: Box<dyn Fn(i32)>,
     );
+    /// Hangs a menu from the bar at `anchor` of the icons a bar widget gave with `source`
+    /// ([`crate::bar_widget::BarWidget::icons`]), kept in step with them while it is open. It
+    /// closes once the pointer has left it and that widget.
+    fn hang_icons(&mut self, source: String, anchor: f32);
     /// Changes this island's own part of the feature.
     fn update_local(&mut self, name: &'static str, action: &mut dyn FnMut(&mut dyn AnyLocal));
     fn move_local(&mut self, name: &'static str, action: &mut dyn FnMut(&mut dyn AnyLocal)) {

@@ -66,7 +66,7 @@
           }
           (
             {
-              match.app_id = "^(vesktop|legcord|discord)$";
+              match.app_id = "^(cz\\.viceverse\\.serein|vesktop|legcord|discord)$";
               default_workspace = if isThor then "4" else 4;
               default_focused = false;
             }

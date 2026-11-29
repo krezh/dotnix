@@ -6,7 +6,7 @@
 use std::{
     any::Any,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, RwLockReadGuard},
 };
 
 use crate::sync::lock;
@@ -38,12 +38,16 @@ pub trait Maker: Send + Sync {
     fn upload(&self, size: (u32, u32), pixels: &[u8]) -> Option<Image>;
 }
 
-static MAKER: OnceLock<Box<dyn Maker>> = OnceLock::new();
+static MAKER: RwLock<Option<Box<dyn Maker>>> = RwLock::new(None);
 static WAITING: LazyLock<Mutex<Vec<Box<dyn FnOnce() + Send>>>> = LazyLock::new(Mutex::default);
 
-/// The frontend says how it makes images, once its device is open.
+fn maker() -> RwLockReadGuard<'static, Option<Box<dyn Maker>>> {
+    MAKER.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The frontend says how it makes images, once its device is open, and again on a new device.
 pub fn offer(maker: Box<dyn Maker>) {
-    let _ = MAKER.set(maker);
+    *MAKER.write().unwrap_or_else(PoisonError::into_inner) = Some(maker);
     for offered in lock(&WAITING).drain(..) {
         offered();
     }
@@ -52,7 +56,7 @@ pub fn offer(maker: Box<dyn Maker>) {
 /// Calls `offered` once the frontend has offered, at once if it has.
 pub fn on_offer(offered: impl FnOnce() + Send + 'static) {
     let mut waiting = lock(&WAITING);
-    if MAKER.get().is_some() {
+    if can_make() {
         drop(waiting);
         offered();
     } else {
@@ -62,15 +66,15 @@ pub fn on_offer(offered: impl FnOnce() + Send + 'static) {
 
 /// Whether the frontend has offered yet; until it has, no image can be made.
 pub fn can_make() -> bool {
-    MAKER.get().is_some()
+    maker().is_some()
 }
 
 pub fn make(size: (u32, u32), fourcc: u32, modifiers: &[u64]) -> Option<Shared> {
-    MAKER.get()?.make(size, fourcc, modifiers)
+    maker().as_ref()?.make(size, fourcc, modifiers)
 }
 
 pub fn upload(size: (u32, u32), pixels: &[u8]) -> Option<Image> {
-    MAKER.get()?.upload(size, pixels)
+    maker().as_ref()?.upload(size, pixels)
 }
 
 /// `struct dma_buf_export_sync_file`.
@@ -86,7 +90,7 @@ const EXPORT_SYNC_FILE: u64 = 0xC008_6202;
 const SYNC_READ: u32 = 1;
 
 /// Waits until whatever writes into the image the dma-buf `fd` holds is done, so reading it sees
-/// all of what was written.
+/// all of what was written, though no longer than [`WRITTEN_WITHIN_MS`].
 pub fn wait_written(fd: &OwnedFd) {
     let mut export = ExportSyncFile {
         flags: SYNC_READ,
@@ -105,5 +109,8 @@ pub fn wait_written(fd: &OwnedFd) {
         revents: 0,
     };
     // The fence lives past the call; it is readable once signalled.
-    unsafe { libc::poll(&mut waiting, 1, -1) };
+    unsafe { libc::poll(&mut waiting, 1, WRITTEN_WITHIN_MS) };
 }
+
+/// The longest [`wait_written`] waits.
+const WRITTEN_WITHIN_MS: i32 = 1000;

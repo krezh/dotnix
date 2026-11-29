@@ -55,8 +55,8 @@ impl Local {
             .map(|&index| &self.apps.0[index])
     }
 
-    pub(super) fn select(&mut self, position: usize) {
-        self.selection.select(position, self.matching.len());
+    pub(super) fn point(&mut self, position: usize) {
+        self.selection.point(position, self.matching.len());
     }
 
     pub(super) fn step(&mut self, step: i32) {

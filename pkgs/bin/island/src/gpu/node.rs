@@ -18,6 +18,8 @@ use taffy::{
 };
 
 use super::{
+    depth::Depth,
+    glass::Tone,
     paint::{Fit, Framing, Painter},
     panel::{
         Built, Chart, Countdown, Ease, Easing, Hit, Marquee, MorphText, Pulse, PulseKind, Reveal,
@@ -41,7 +43,11 @@ use crate::{
     picture::Picture,
     spring::SpringConfig,
     stage::CONTENT_IN,
-    theme::{ACCENT, CONTROL_ALPHA, FONT, MONO, SHADOW_ALPHA, SURFACE1, TEXT},
+    theme::{
+        ACCENT, CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CARD_UNDER_ALPHA,
+        CONTROL_ALPHA, CRUST, FONT, MONO, RAISED_SHADOW_ALPHA, RAISED_SHADOW_DROP,
+        RAISED_SHADOW_SIGMA, SHADOW_ALPHA, SURFACE1, TEXT, TINT,
+    },
     ui::TEXT_SIZE,
 };
 
@@ -50,6 +56,9 @@ pub const SEMIBOLD: u16 = 600;
 /// Past any child's index, so a node's eases are named apart from its children.
 const EASES: usize = 1 << 20;
 pub(super) const EDGE_RAMP: f32 = 24.0;
+/// How soft a [`Node::glows`] light is, and how far below it it falls.
+const GLOW_SIGMA: f32 = 12.0;
+const GLOW_DROP: f32 = 8.0;
 const STRIPE_W: f32 = 1.9;
 const STRIPE_EVERY: f32 = 5.5;
 const DASH: f32 = 2.5;
@@ -194,9 +203,16 @@ pub struct Node {
     style: Style,
     words: Inherited,
     fill: Option<([f32; 4], f32)>,
+    /// How much the fill fades down it: 0 for flat.
+    fill_fade: f32,
+    /// Turned this far about each of its parts' middles, in radians, such as a card dealt in.
+    turn: f32,
+    /// A soft light of a color under it, with corners this round, such as a cover's own color.
+    glow: Option<([f32; 4], f32)>,
     wash: Option<([f32; 4], f32)>,
     ring: Option<([f32; 4], f32)>,
     top_line: Option<[f32; 4]>,
+    depth: Option<(Depth, f32)>,
     opacity: f32,
     clip: bool,
     content: Content,
@@ -226,6 +242,32 @@ pub struct Node {
     rise_delay: Duration,
     /// Runs a beam round itself while this is true.
     busy: Option<bool>,
+    /// How round the corners the beam turns are.
+    beam_radius: f32,
+    /// The hover on what it holds slides from one to the next, as along a list.
+    glides: bool,
+    /// Lit glass under it with corners this round in a tone, showing always, as a list's chosen
+    /// row or a picked tab does.
+    glass: Option<(f32, Tone)>,
+    /// A card with corners this round: dark glass over the panel, casting an even shadow.
+    card: Option<f32>,
+    /// A control at rest with corners this round: glass raised off what it sits on.
+    raised: Option<f32>,
+    /// Gray glass under it with corners this round, still.
+    chosen: Option<f32>,
+}
+
+/// What a control rests on: a fill, or glass raised off what it sits on.
+#[derive(Clone, Copy)]
+pub enum Rest {
+    Fill([f32; 4]),
+    Raised,
+}
+
+impl From<[f32; 4]> for Rest {
+    fn from(fill: [f32; 4]) -> Self {
+        Self::Fill(fill)
+    }
 }
 
 pub fn div() -> Node {
@@ -238,9 +280,13 @@ pub fn div() -> Node {
         },
         words: Inherited::default(),
         fill: None,
+        fill_fade: 0.0,
+        turn: 0.0,
+        glow: None,
         wash: None,
         ring: None,
         top_line: None,
+        depth: None,
         opacity: 1.0,
         clip: false,
         content: Content::None,
@@ -260,6 +306,12 @@ pub fn div() -> Node {
         rises: None,
         rise_delay: Duration::ZERO,
         busy: None,
+        beam_radius: crate::ui::CONTROL_RADIUS,
+        glides: false,
+        glass: None,
+        card: None,
+        raised: None,
+        chosen: None,
     }
 }
 
@@ -320,17 +372,6 @@ pub fn chart(series: Vec<Series>, phase: Option<Phase>) -> Node {
 pub fn countdown(countdown: Countdown) -> Node {
     let mut node = div().absolute().inset(0.0);
     node.content = Content::Countdown(Box::new(countdown));
-    node
-}
-
-/// As much of the text as fits `slot`, gliding if it does not fit.
-pub fn marquee(words: impl Into<SharedString>, slot: f32) -> Node {
-    let mut node = div();
-    node.content = Content::Marquee {
-        text: words.into(),
-        slot: Some(slot),
-        on_hover: false,
-    };
     node
 }
 
@@ -737,6 +778,27 @@ impl Node {
         self
     }
 
+    /// It and what it holds turned `radians` about their middles, such as a picture dealt in at
+    /// a slant. Meant for something whose parts share its middle, such as a picture and its
+    /// shadow.
+    pub fn turned(mut self, radians: f32) -> Self {
+        self.turn = radians;
+        self
+    }
+
+    /// Its fill fading down it, to `1 - by` of its color at its foot.
+    pub fn fades_down(mut self, by: f32) -> Self {
+        self.fill_fade = by;
+        self
+    }
+
+    /// A soft light of `color` spreading from under it, as a shadow does, such as a cover's own
+    /// color glowing round it.
+    pub fn glows(mut self, color: [f32; 4], radius: f32) -> Self {
+        self.glow = Some((color, radius));
+        self
+    }
+
     /// A soft light of `color` from its top left corner, within its own corners.
     pub fn wash(mut self, color: [f32; 4], radius: f32) -> Self {
         self.wash = Some((color, radius));
@@ -745,6 +807,12 @@ impl Node {
 
     pub fn outline(mut self, color: [f32; 4], radius: f32) -> Self {
         self.ring = Some((color, radius));
+        self
+    }
+
+    /// Sunk into what it sits on or standing up from it, with corners this round.
+    pub fn depth(mut self, depth: Depth, radius: f32) -> Self {
+        self.depth = Some((depth, radius));
         self
     }
 
@@ -774,6 +842,13 @@ impl Node {
     /// A beam runs round it while `busy`.
     pub fn beams(mut self, busy: bool) -> Self {
         self.busy = Some(busy);
+        self
+    }
+
+    /// As [`Node::beams`], round corners of `radius` rather than a control's.
+    pub fn beams_round(mut self, busy: bool, radius: f32) -> Self {
+        self.busy = Some(busy);
+        self.beam_radius = radius;
         self
     }
 
@@ -926,6 +1001,51 @@ impl Node {
     pub fn hover(mut self, radius: f32) -> Self {
         self.answers.hover = Some(radius);
         self
+    }
+
+    /// The hover on what it holds slides from one to the next, as along a list, rather than coming
+    /// up on each where it is. What hovers deeper inside them hovers where it is.
+    pub fn glides(mut self) -> Self {
+        self.glides = true;
+        self
+    }
+
+    /// Lit glass under it with corners `radius` round, as the hover is, showing always: what is
+    /// chosen in a list the pointer and the keys both move through.
+    pub fn glass(mut self, radius: f32) -> Self {
+        self.glass = Some((radius, Tone::Pointer));
+        self
+    }
+
+    /// Gray glass under it with corners `radius` round, showing always: the picked tab of a strip.
+    pub fn chosen_glass(mut self, radius: f32) -> Self {
+        self.glass = Some((radius, Tone::Chosen));
+        self
+    }
+
+    /// Draws it as a card with corners `radius` round: glass on a darker fill, lifted off the panel
+    /// by an even shadow.
+    pub fn card(mut self, radius: f32) -> Self {
+        self.card = Some(radius);
+        self
+    }
+
+    /// Gray glass under it with corners `radius` round, lit evenly, where it stays put: the chosen
+    /// row of a list that opens over the panel.
+    pub fn chosen(mut self, radius: f32) -> Self {
+        self.chosen = Some(radius);
+        self
+    }
+
+    /// Rests on `rest` with corners `radius` round, as a control does.
+    pub fn rest(mut self, rest: Rest, radius: f32) -> Self {
+        match rest {
+            Rest::Fill(fill) => self.bg(fill, radius),
+            Rest::Raised => {
+                self.raised = Some(radius);
+                self
+            }
+        }
     }
 
     pub fn tip(mut self, text: impl Into<SharedString>) -> Self {
@@ -1299,6 +1419,8 @@ pub struct Painting<'a> {
     pub full: Option<[f32; 4]>,
     /// What scrolls around the node being painted.
     pub area: Option<usize>,
+    /// The list the hover slides along around the node being painted.
+    pub list: Option<u64>,
 }
 
 impl Painting<'_> {
@@ -1316,10 +1438,12 @@ impl Painting<'_> {
 
     /// Answers the pointer over `rect`, cut off by `clip` and whatever else cuts it off.
     fn hit(&mut self, rect: [f32; 4], clip: Option<[f32; 4]>, hit: Hit) -> usize {
+        let list = self.list.filter(|_| hit.hover.is_some());
         self.built.hits.push(Hit {
             rect: seen_part(rect, self.full),
             raw: seen_part(rect, clip),
             area: self.area,
+            list,
             ..hit
         });
         self.built.hits.len() - 1
@@ -1371,7 +1495,12 @@ impl Painting<'_> {
     }
 
     /// As [`Self::measure`], laying `node` over what `kept` holds from the last time.
-    pub fn measure_kept(&mut self, node: &Node, room: Option<f32>, kept: &mut Layouts) -> (f32, f32) {
+    pub fn measure_kept(
+        &mut self,
+        node: &Node,
+        room: Option<f32>,
+        kept: &mut Layouts,
+    ) -> (f32, f32) {
         let (taffy, laid) = kept.resync(node, self.scale);
         let size = self.compute(taffy, laid.id, room);
         kept.root = Some(laid);
@@ -1699,6 +1828,11 @@ impl Painting<'_> {
         let fade = fade * node.opacity;
         let first = self.built.sprites.len();
         let eases_before = self.built.eases.len();
+        if let Some((tint, radius)) = node.glow {
+            self.built.sprites.push(Sprite::drop_shadow(
+                rect, tint, radius, GLOW_SIGMA, GLOW_DROP,
+            ));
+        }
         if let Some(radius) = node.shadow {
             self.built.sprites.push(Sprite::shadow(
                 [
@@ -1713,10 +1847,51 @@ impl Painting<'_> {
                 0.0,
             ));
         }
+        if let Some((depth, radius)) = node.depth {
+            self.built.sprites.extend(depth.under(rect, radius));
+        }
+        if let Some(radius) = node.card {
+            self.built.sprites.extend([
+                Sprite::drop_shadow(
+                    rect,
+                    tinted(CRUST, CARD_SHADOW_ALPHA),
+                    radius,
+                    CARD_SHADOW_SIGMA,
+                    CARD_SHADOW_DROP,
+                ),
+                Sprite::shape(rect, tinted(CRUST, CARD_UNDER_ALPHA), radius, 2.0),
+                Sprite::shape(rect, [0.0; 4], radius, 2.0).carded(solid(TINT), false),
+            ]);
+        }
+        if let Some(radius) = node.raised {
+            self.built.sprites.extend([
+                Sprite::drop_shadow(
+                    rect,
+                    tinted(CRUST, RAISED_SHADOW_ALPHA),
+                    radius,
+                    RAISED_SHADOW_SIGMA,
+                    RAISED_SHADOW_DROP,
+                ),
+                Sprite::shape(rect, [0.0; 4], radius, 2.0).carded(solid(TINT), true),
+            ]);
+        }
+        if let Some(radius) = node.chosen {
+            self.built
+                .sprites
+                .push(Sprite::shape(rect, [0.0; 4], radius, 2.0).glassed(
+                    solid(TINT),
+                    [w / 2.0, h / 2.0],
+                    0.0,
+                    true,
+                ));
+        }
         if let Some((tint, radius)) = node.fill {
             self.built
                 .sprites
-                .push(Sprite::shape(rect, tint, radius, 2.0));
+                .push(Sprite::shape(rect, tint, radius, 2.0).fading_down(node.fill_fade));
+        }
+        if let Some((depth, radius)) = node.depth {
+            self.built.sprites.extend(depth.over(rect, radius));
         }
         if let Some((tint, radius)) = node.wash {
             self.built.sprites.push(Sprite::wash(rect, tint, radius));
@@ -1730,6 +1905,13 @@ impl Painting<'_> {
             self.built
                 .sprites
                 .push(Sprite::shape([x, y, w, 1.0], tint, 0.0, 2.0));
+        }
+        if let Some((radius, tone)) = node.glass {
+            self.built
+                .sprites
+                .push(Sprite::shape(rect, [0.0; 4], radius, 2.0));
+            let at = self.built.sprites.len() - 1;
+            self.built.glazed.push((self.path, at, tone));
         }
         let hover = node.answers.hover.map(|radius| {
             self.built
@@ -1861,7 +2043,9 @@ impl Painting<'_> {
         let answers = &node.answers;
         if let Some(key) = &answers.anchor {
             if let Some(area) = self.area {
-                self.built.scrolled_anchors.insert(key.clone(), (area, rect));
+                self.built
+                    .scrolled_anchors
+                    .insert(key.clone(), (area, rect));
             }
             self.built.anchors.insert(key.clone(), rect);
         }
@@ -1954,6 +2138,7 @@ impl Painting<'_> {
         let holder_rect = std::mem::replace(&mut self.holder_rect, rect);
         let align = self.align;
         let path = self.path;
+        let list = std::mem::replace(&mut self.list, node.glides.then_some(path));
         if node.style.flex_direction == FlexDirection::Column {
             if node.style.align_items == AlignItems::CENTER {
                 self.align = 0.5;
@@ -1973,6 +2158,7 @@ impl Painting<'_> {
             self.node(child, laid, taffy, (raw_x, raw_y - offset), fade, inner);
         }
         self.path = path;
+        self.list = list;
         self.align = align;
         self.lighting = lighting;
         self.holder_rect = holder_rect;
@@ -1982,6 +2168,11 @@ impl Painting<'_> {
             self.built.scrolling[at].to = self.built.sprites.len();
         }
         let count = self.built.sprites.len();
+        if node.turn != 0.0 {
+            for sprite in &mut self.built.sprites[first..count] {
+                sprite.params[3] = node.turn;
+            }
+        }
         if let Some(group) = &node.answers.shown_in {
             self.built.reveals.push(Reveal {
                 group: group.clone(),
@@ -2042,7 +2233,9 @@ impl Painting<'_> {
         }
         if let Some(busy) = node.busy {
             self.drawn_apart();
-            self.built.beams.push((path, busy, rect, full));
+            self.built
+                .beams
+                .push((path, busy, rect, node.beam_radius, full));
         }
         if let Some(leaving) = node.rises {
             self.built.rises.push(Rise {
@@ -2064,7 +2257,9 @@ impl Painting<'_> {
             }
             let at = first + at;
             let scrolling = scrolls.iter().any(|&(from, to)| (from..to).contains(&at));
-            if let Some(clip) = own_clip.filter(|_| !scrolling) {
+            let glides_out = Some(at) == hover;
+            let casts_out = (node.card.is_some() || node.raised.is_some()) && at == first;
+            if let Some(clip) = own_clip.filter(|_| !scrolling && !glides_out && !casts_out) {
                 *sprite = sprite.within(clip);
             }
         }

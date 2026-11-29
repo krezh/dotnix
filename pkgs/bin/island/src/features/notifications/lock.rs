@@ -6,7 +6,7 @@ use tracing::{debug, info};
 use super::{Event, State};
 use crate::{
     features::Feed,
-    session_lock::{changes, locked},
+    session_lock::{about_lock, changes, locked},
     supervisor::Ended,
 };
 
@@ -29,7 +29,7 @@ async fn watch(feed: &Feed<State, Event>) -> Ended {
         Err(error) => return Ended::Failed(error.to_string()),
     };
     while let Some(message) = stream.next().await {
-        if message.is_err() {
+        if !about_lock(&message) {
             continue;
         }
         let current = locked(&connection).await.unwrap_or(last);

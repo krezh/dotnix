@@ -2,7 +2,44 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::countdown;
+use super::{always, countdown};
+
+#[test]
+fn always_allow_says_what_it_grants() {
+    let rule: Value = serde_json::json!({
+        "type": "addRules",
+        "rules": [{ "toolName": "Bash", "ruleContent": "git:*" }],
+        "behavior": "allow",
+        "destination": "localSettings"
+    });
+    assert_eq!(
+        always(&rule).as_deref(),
+        Some("Always allow Bash(git:*) in this project, for you")
+    );
+    let edits =
+        serde_json::json!({ "type": "setMode", "mode": "acceptEdits", "destination": "session" });
+    assert_eq!(
+        always(&edits).as_deref(),
+        Some("Always allow every file edit for this session")
+    );
+    let folder = serde_json::json!({ "type": "addDirectories", "directories": ["/srv"], "destination": "session" });
+    assert_eq!(
+        always(&folder).as_deref(),
+        Some("Always allow work in /srv for this session")
+    );
+}
+
+#[test]
+fn always_allow_is_not_offered_for_what_it_cannot_say() {
+    for update in [
+        serde_json::json!({ "type": "setMode", "mode": "bypassPermissions", "destination": "session" }),
+        serde_json::json!({ "type": "replaceRules", "rules": [{ "toolName": "Bash" }], "behavior": "allow", "destination": "userSettings" }),
+        serde_json::json!({ "type": "addRules", "rules": [{ "toolName": "Bash" }], "behavior": "deny", "destination": "session" }),
+        serde_json::json!({ "type": "addRules", "rules": [], "behavior": "allow", "destination": "session" }),
+    ] {
+        assert_eq!(always(&update), None);
+    }
+}
 use crate::features::ai::{
     session::{Ask, Request},
     state::Hold,

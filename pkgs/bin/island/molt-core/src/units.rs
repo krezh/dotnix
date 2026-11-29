@@ -47,6 +47,8 @@ pub trait Units {
     fn moment(&self, unix: i64) -> String;
     /// A day, such as `2026-11-21`.
     fn date(&self, unix: i64) -> String;
+    /// A time of day to the second, such as `14:02:41`.
+    fn clock(&self, unix: i64) -> String;
     /// Unix seconds of an ISO 8601 date, such as Git reports.
     fn parse_moment(&self, iso: &str) -> Option<i64>;
     /// A size in whole units once large, such as `312 MiB`, as a running total shows it.

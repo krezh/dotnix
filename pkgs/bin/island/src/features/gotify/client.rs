@@ -34,10 +34,12 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 const MESSAGE_LIMIT: usize = 200;
 const MOST_PAGES: usize = 50;
 
+/// Follows no redirects, so the token never goes anywhere but the server it was set for.
 pub fn api_agent() -> Agent {
     Agent::config_builder()
         .timeout_global(Some(API_TIMEOUT))
         .timeout_connect(Some(CONNECT_TIMEOUT))
+        .max_redirects(0)
         .build()
         .into()
 }
@@ -64,15 +66,24 @@ pub fn fetch_applications(
     Ok(apps.into_iter().map(|app| (app.id, app.name)).collect())
 }
 
+/// The newest messages, every page of them or only the first, newest first.
+pub struct Fetched {
+    pub entries: Vec<Entry>,
+    /// Older ones are left out; only messages from this id up were all read.
+    pub from: Option<u64>,
+}
+
 pub fn fetch_messages(
     agent: &Agent,
     endpoint: &Endpoint,
     token: &str,
     apps: &HashMap<u64, String>,
-) -> Result<Vec<Entry>, String> {
+    all: bool,
+) -> Result<Fetched, String> {
     let mut entries = Vec::new();
     let mut since = None;
-    for _ in 0..MOST_PAGES {
+    let pages = if all { MOST_PAGES } else { 1 };
+    for _ in 0..pages {
         let url = endpoint.messages_url(MESSAGE_LIMIT, since);
         let page: PagedMessages = get_json(agent, &url, token)?;
         since = page.paging.next_since();
@@ -85,7 +96,8 @@ pub fn fetch_messages(
             break;
         }
     }
-    Ok(entries)
+    let from = since.and_then(|_| entries.iter().map(|entry| entry.id).min());
+    Ok(Fetched { entries, from })
 }
 
 pub fn delete_message(

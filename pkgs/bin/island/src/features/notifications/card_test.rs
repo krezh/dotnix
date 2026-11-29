@@ -48,7 +48,14 @@ fn layout(rows: &MissedList) -> Placed {
             }),
         })
         .collect();
-    let Block::Placed(placed) = missed(rows, looks, "Nothing missed") else {
+    let empty = crate::panel::EmptyView {
+        glyph: None,
+        title: "Nothing missed".into(),
+        text: "".into(),
+        action: None,
+        height: None,
+    };
+    let Block::Placed(placed) = missed(rows, looks, empty) else {
         panic!("missed list must keep its empty-state viewport");
     };
     placed
@@ -239,7 +246,7 @@ fn dismissing_last_or_clearing_keeps_the_final_empty_height_through_the_fade() {
         let occupied = layout(&rows).visible.unwrap();
         rows.sync(&[], true, now);
         let empty_height = layout(&MissedList::default()).visible.unwrap();
-        assert!(empty_height > 0.0 && empty_height < occupied);
+        assert!(empty_height > 0.0 && empty_height != occupied);
         assert!(rows.rows().iter().any(|row| row.leaving));
         for frame in 0..=120 {
             let view = layout(&rows);
@@ -255,7 +262,7 @@ fn dismissing_last_or_clearing_keeps_the_final_empty_height_through_the_fade() {
             settled
                 .blocks
                 .iter()
-                .any(|(place, block)| { matches!(block, Block::Text(_)) && place.opacity == 1.0 })
+                .any(|(place, block)| { matches!(block, Block::Empty(_)) && place.opacity == 1.0 })
         );
     }
 }

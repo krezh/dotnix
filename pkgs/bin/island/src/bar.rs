@@ -6,7 +6,7 @@ use std::{
 use crate::{
     config, features,
     spring::Spring,
-    stage::{Panel, SHAPE_SPRING},
+    stage::{Panel, SHAPE_SPRING, glide},
     ui::{HEADER_H, STRIP_PAD},
 };
 
@@ -32,18 +32,21 @@ pub const GLYPH_X: f32 = (TAB_W - TAB_GLYPH) / 2.0;
 /// Room for the line between the Dashboard tab and its views, while they show.
 pub const DIVIDER_GAP: f32 = 7.0;
 pub const DIVIDER_H: f32 = 16.0;
-/// The picked tab's tint, outside the dashboard's views.
-pub const PICKED_ALPHA: u8 = 0x2e;
 pub const VIEWS_ALPHA: u8 = 0x1a;
 pub const VIEWS_BORDER_ALPHA: u8 = 0x38;
 pub const DIVIDER_ALPHA: u8 = 0x4d;
 
-/// Island's own tabs; each feature's tab glyph comes with the feature's glyphs.
+/// Island's own glyphs; each feature's tab glyph comes with the feature's glyphs.
 pub const GLYPHS: &[features::GlyphSpec] = &[
     ("tab-dashboard", &["layout-grid"]),
     ("dashboard-warning", &["triangle-alert"]),
     ("dashboard-battery", &["battery-full"]),
+    (DROPDOWN_CHEVRON, &["chevron-down"]),
+    (DROPDOWN_CHECK, &["check"]),
 ];
+/// What a dropdown's chip shows it opens with, and what marks its chosen row.
+pub const DROPDOWN_CHEVRON: &str = "dropdown-chevron";
+pub const DROPDOWN_CHECK: &str = "dropdown-check";
 
 pub struct Tab {
     pub panel: Panel,
@@ -138,8 +141,9 @@ pub fn tabs_width() -> f32 {
 /// The tabs' motion: the pill sliding to the picked one, the dashboard's views fanning out of its
 /// tab while one of them is open, and the picked view widening to show its name.
 pub struct TabStrip {
-    pill_x: Spring,
-    pill_w: Spring,
+    /// The pill's left and right edges, gliding apart so the leading one runs ahead.
+    pill_left: Spring,
+    pill_right: Spring,
     fan: Spring,
     labels: Vec<Spring>,
     picked: Panel,
@@ -152,8 +156,8 @@ impl Default for TabStrip {
         let spring = |value| Spring::new(value, SHAPE_SPRING, 0.1);
         let shown = |value| Spring::new(value, SHAPE_SPRING, 0.002);
         Self {
-            pill_x: spring(0.0),
-            pill_w: spring(TAB_W),
+            pill_left: spring(0.0),
+            pill_right: spring(TAB_W),
             fan: shown(0.0),
             labels: tab_list().iter().map(|_| shown(0.0)).collect(),
             picked: Panel::Dashboard,
@@ -207,7 +211,8 @@ impl TabStrip {
     }
 
     pub fn pill(&self) -> (f32, f32) {
-        (self.pill_x.value(), self.pill_w.value())
+        let left = self.pill_left.value();
+        (left, self.pill_right.value() - left)
     }
 
     pub fn label(&self, index: usize) -> f32 {
@@ -240,8 +245,10 @@ impl TabStrip {
         }
         let (places, _) = self.layout(true);
         let (x, w) = places[index];
-        self.pill_x.retarget(x, SHAPE_SPRING);
-        self.pill_w.retarget(w, SHAPE_SPRING);
+        let leads = x < self.pill_left.value();
+        self.pill_left.retarget(x, glide(leads));
+        let leads = x + w > self.pill_right.value();
+        self.pill_right.retarget(x + w, glide(leads));
         if at_once {
             for spring in self.springs() {
                 spring.reset(spring.target());
@@ -250,7 +257,7 @@ impl TabStrip {
     }
 
     fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.pill_x, &mut self.pill_w, &mut self.fan]
+        [&mut self.pill_left, &mut self.pill_right, &mut self.fan]
             .into_iter()
             .chain(self.labels.iter_mut())
     }
@@ -262,7 +269,7 @@ impl TabStrip {
     }
 
     pub fn is_settled(&self) -> bool {
-        [&self.pill_x, &self.pill_w, &self.fan]
+        [&self.pill_left, &self.pill_right, &self.fan]
             .into_iter()
             .chain(self.labels.iter())
             .all(Spring::is_settled)

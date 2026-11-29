@@ -72,6 +72,23 @@ fn scrolling_moves_the_view_but_not_the_selection() {
 }
 
 #[test]
+fn scrolling_keeps_a_pointed_selection_on_the_row_under_the_pointer() {
+    let mut selection = Selection::default();
+    selection.point(3, 30);
+    assert!(selection.pointed);
+    selection.scroll(5, 30);
+    assert_eq!((selection.selected, selection.top), (8, 5));
+    selection.scroll(100, 30);
+    assert_eq!((selection.selected, selection.top), (3 + 30 - ROWS, 30 - ROWS));
+    selection.scroll(-100, 30);
+    assert_eq!((selection.selected, selection.top), (3, 0));
+    selection.step(1, 30);
+    assert!(!selection.pointed);
+    selection.scroll(5, 30);
+    assert_eq!((selection.selected, selection.top), (4, 5));
+}
+
+#[test]
 fn keeping_an_unmoved_selection_leaves_the_scroll_alone() {
     let mut selection = Selection::default();
     selection.select(1, 30);

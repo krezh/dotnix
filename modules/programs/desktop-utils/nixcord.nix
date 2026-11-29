@@ -3,7 +3,6 @@
   flake.modules.homeManager.desktop-utils =
     {
       config,
-      lib,
       pkgs,
       ...
     }:
@@ -67,16 +66,6 @@
       };
 
       home.file."${config.programs.nixcord.vesktop.configDir}/settings.json".force = true;
-
-      autostart.apps.vesktop = {
-        exec = "${lib.getExe config.programs.nixcord.finalPackage.vesktop}";
-        after = [
-          "network-online.target"
-          "arRPC.service"
-        ];
-        wants = [ "network-online.target" ];
-        delay = 2;
-      };
 
       services.arrpc = {
         enable = true;

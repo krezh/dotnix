@@ -29,8 +29,8 @@ impl Surface for Session {
 
     type Local = Exit;
 
-    fn sync_local(state: &State, exit: &mut Exit, island: &IslandInfo<'_>, animate: bool) {
-        local::sync(state, exit, island, animate);
+    fn sync_local(state: &State, exit: &mut Exit, _: &IslandInfo<'_>, animate: bool) {
+        local::sync(state, exit, animate);
     }
 
     fn widget(&self, _: &str, _: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {

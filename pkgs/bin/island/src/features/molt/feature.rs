@@ -60,6 +60,10 @@ impl Surface for Molt {
         None
     }
 
+    fn local_opened(state: &Updates, view: &mut View) {
+        view.opened(state.underway());
+    }
+
     fn widget(&self, _: &str, state: &Updates, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
         widget::widget(state, w)
     }

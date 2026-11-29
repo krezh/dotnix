@@ -435,7 +435,9 @@ impl Local for View {
     }
 
     fn is_drifting(&self) -> bool {
-        self.jelly.as_ref().is_some_and(Body::is_drifting)
+        self.jelly.as_ref().is_some_and(|body| {
+            body.is_drifting() || (body.is_working() && self.passing.at.is_settled())
+        })
     }
 
     fn is_brisk(&self) -> bool {

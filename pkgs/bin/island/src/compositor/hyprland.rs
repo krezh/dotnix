@@ -486,12 +486,6 @@ impl Compositor for Hyprland {
         Some(Self)
     }
 
-    fn focus_workspace(&self, id: i64) {
-        if let Err(error) = dispatch(&format!("hl.dsp.focus({{workspace = {id}}})")) {
-            warn!(workspace = id, "cannot switch workspace: {error}");
-        }
-    }
-
     fn focus_relative(&self, step: i32) {
         let target = format!("m{step:+}");
         if let Err(error) = dispatch(&format!(

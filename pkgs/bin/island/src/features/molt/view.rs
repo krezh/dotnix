@@ -89,9 +89,25 @@ pub struct View {
     pub screen: Screen,
     pub passing: Passing,
     pub focus: Focus,
+    /// Minimized rather than closed, so it opens again where it was.
+    pub minimized: bool,
 }
 
 impl View {
+    /// As the panel opens: on the build or switch `underway`, else where it was minimized, else
+    /// on Home.
+    pub fn opened(&mut self, underway: Option<Target>) {
+        let screen = match underway {
+            Some(target) => Screen::Build(target),
+            None if self.minimized => self.screen,
+            None => Screen::Home,
+        };
+        *self = View {
+            screen,
+            ..View::default()
+        };
+    }
+
     pub fn open(&mut self, screen: Screen) {
         if screen == self.screen {
             return;
@@ -112,18 +128,6 @@ impl View {
 }
 
 impl Local for View {
-    /// Back to Home, unless on a build or its review, which the droplet opens again.
-    fn panel_closed(&mut self) {
-        let kept = match self.screen {
-            Screen::Build(target) | Screen::Notes(target) | Screen::Diff(target, _) => {
-                Screen::Build(target)
-            }
-            _ => Screen::Home,
-        };
-        *self = View::default();
-        self.screen = kept;
-    }
-
     fn panel_size(&self) -> Option<(f32, f32)> {
         Some(self.screen.size())
     }
@@ -148,3 +152,7 @@ impl Local for View {
         self.passing.at.is_settled()
     }
 }
+
+#[cfg(test)]
+#[path = "view_test.rs"]
+mod tests;

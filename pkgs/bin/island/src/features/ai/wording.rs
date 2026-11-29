@@ -25,8 +25,8 @@ pub fn prompt(abouts: &[String]) -> String {
 
 /// The questions in Claude Code's `--output-format json` answer, one for each of `count`.
 pub fn questions(answer: &str, count: usize) -> Result<Vec<String>, String> {
-    let value: Value =
-        serde_json::from_str(answer).map_err(|error| format!("cannot read the wording: {error}"))?;
+    let value: Value = serde_json::from_str(answer)
+        .map_err(|error| format!("cannot read the wording: {error}"))?;
     if value.get("is_error").and_then(Value::as_bool) == Some(true) {
         return Err("Claude cannot word the suggestions".to_owned());
     }
@@ -56,7 +56,13 @@ pub fn word(program: &str, dir: &Path, abouts: &[String]) -> Result<Vec<String>,
         .args(["-p", &prompt(abouts)])
         .args(["--model", "haiku", "--effort", "low"])
         .args(["--output-format", "json", "--json-schema", SCHEMA])
-        .args(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        .args([
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
         .args(["--no-session-persistence", "--permission-prompts", "none"])
         .args(["--system-prompt", SYSTEM_PROMPT])
         .stdin(Stdio::null())

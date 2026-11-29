@@ -4,12 +4,12 @@ use super::{Settings, check};
 use crate::features::parse_settings;
 
 #[test]
-fn asks_the_server_again_every_half_minute_unless_told_otherwise() {
+fn asks_the_server_again_every_two_minutes_unless_told_otherwise() {
     let parse = |toml: &str| parse_settings::<Settings>(&toml::from_str(toml).unwrap()).unwrap();
-    assert_eq!(parse("").sync_interval(), Some(Duration::from_secs(30)));
+    assert_eq!(parse("").sync_interval(), Some(Duration::from_secs(120)));
     assert_eq!(
-        parse("sync_seconds = 120").sync_interval(),
-        Some(Duration::from_secs(120))
+        parse("sync_seconds = 30").sync_interval(),
+        Some(Duration::from_secs(30))
     );
     assert_eq!(parse("sync_seconds = 0").sync_interval(), None);
 }

@@ -39,6 +39,9 @@ pub(super) struct Settings {
     pub(super) alerts: Alerts,
     pub(super) sessions: Sessions,
     pub(super) chat: Chat,
+    /// Claude Code that renews an expired login, by name on the PATH or as a full path. It runs
+    /// unattended, so it must not wait for input.
+    pub(super) renew_command: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -59,6 +62,10 @@ pub(super) struct Chat {
     /// Apps never offered as suggestions, by window class or app name, in any case: the focused
     /// window, the player of what is playing, or the app a notification came from.
     pub(super) ignore_apps: Vec<String>,
+    /// Let Haiku word the suggestions, which sends it what they are about: the focused window's
+    /// title, the page or file it names, and the newest notification's app and summary. Off, they
+    /// are worded on this machine and nothing leaves it until you ask.
+    pub(super) word_suggestions: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -85,6 +92,7 @@ impl Default for Chat {
             builtin_starters: true,
             starters: Vec::new(),
             ignore_apps: Vec::new(),
+            word_suggestions: false,
         }
     }
 }
@@ -100,6 +108,7 @@ impl Default for Settings {
             alerts: Alerts::default(),
             sessions: Sessions::default(),
             chat: Chat::default(),
+            renew_command: "claude".to_owned(),
         }
     }
 }
@@ -184,6 +193,9 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
             "chat.terminal must contain a nonempty program followed by optional arguments"
                 .to_owned(),
         );
+    }
+    if settings.renew_command.trim().is_empty() {
+        return Err("renew_command must not be empty".to_owned());
     }
     if settings
         .chat

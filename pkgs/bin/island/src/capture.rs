@@ -116,6 +116,7 @@ impl Buffer {
     ) -> Option<Self> {
         let stride = width.checked_mul(4)?;
         let length = stride.checked_mul(height)?;
+        let pool_size = i32::try_from(length).ok()?;
         // A new descriptor, which the file then owns.
         let fd = unsafe { libc::memfd_create(c"island-capture".as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
@@ -138,7 +139,7 @@ impl Buffer {
             return None;
         }
         let map = NonNull::new(map.cast::<u8>())?;
-        let pool = shm.create_pool(file.as_fd(), i32::try_from(length).ok()?, handle, ());
+        let pool = shm.create_pool(file.as_fd(), pool_size, handle, ());
         let buffer = pool.create_buffer(
             0,
             width as i32,
@@ -473,6 +474,9 @@ impl Capture {
             .get(&(toplevel.app.clone(), toplevel.title.clone()))
             .is_some_and(|named| named == id);
         if !toplevel.session.damaged && shots.pictures.contains_key(id) && named {
+            if !*live {
+                toplevel.session.buffer = None;
+            }
             return;
         }
         let frame = if let Some(shared) = &mut toplevel.session.shared {
@@ -490,13 +494,17 @@ impl Capture {
                 return;
             };
             let (pixels, size) = buffer.shrink();
+            let opaque = buffer.format == wl_shm::Format::Xrgb8888;
+            if !*live {
+                toplevel.session.buffer = None;
+            }
             let Some(image) = share::upload(size, &pixels) else {
                 return;
             };
             Frame {
                 image,
                 size,
-                opaque: buffer.format == wl_shm::Format::Xrgb8888,
+                opaque,
             }
         };
         if let Some(Picture::Live(shown)) = shots.pictures.get(id) {
@@ -755,7 +763,8 @@ impl Capturer {
     }
 
     /// Watched, every window is captured now and again each time its content changes; not, each
-    /// is captured only as it appears, and lets go of its images on the GPU but the one shown.
+    /// is captured only as it appears, and lets go of its images on the GPU but the one shown, and
+    /// of its full-size shared memory.
     pub fn watch(&mut self, watched: bool) {
         if watched == self.capture.live {
             return;
@@ -766,6 +775,7 @@ impl Capturer {
                 toplevel.retries = 0;
             } else if toplevel.session.frame.is_none() {
                 toplevel.session.shared = None;
+                toplevel.session.buffer = None;
             }
         }
         self.capture.live = watched;

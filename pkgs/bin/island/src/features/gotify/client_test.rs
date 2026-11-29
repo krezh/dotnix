@@ -103,7 +103,9 @@ fn upgrades_answers_pings_reads_frames_and_calls_rest_endpoints() {
     let agent = api_agent();
     let apps = fetch_applications(&agent, &endpoint, "secret-token").unwrap();
     assert_eq!(apps, HashMap::from([(3, "Gatus".to_owned())]));
-    let messages = fetch_messages(&agent, &endpoint, "secret-token", &apps).unwrap();
+    let messages = fetch_messages(&agent, &endpoint, "secret-token", &apps, true)
+        .unwrap()
+        .entries;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].app, "Gatus");
     delete_message(&agent, &endpoint, "secret-token", 99).unwrap();
@@ -140,9 +142,34 @@ fn follows_every_page_of_messages() {
         }
     });
 
-    let messages = fetch_messages(&api_agent(), &endpoint, "token", &HashMap::new()).unwrap();
-    let ids: Vec<u64> = messages.iter().map(|entry| entry.id).collect();
+    let fetched = fetch_messages(&api_agent(), &endpoint, "token", &HashMap::new(), true).unwrap();
+    let ids: Vec<u64> = fetched.entries.iter().map(|entry| entry.id).collect();
     assert_eq!(ids, vec![9, 4]);
+    assert_eq!(fetched.from, None);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_light_check_reads_only_the_newest_page() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let endpoint = Endpoint::parse(&format!("ws://{addr}")).unwrap();
+
+    let server = thread::spawn(move || {
+        let body = r#"{"messages":[{"id":12},{"id":9}],"paging":{"next":"/message?limit=200&since=9","since":9}}"#;
+        let (mut conn, _) = listener.accept().unwrap();
+        assert!(read_http_request(&mut conn).starts_with("GET /message?limit=200 HTTP/1.1\r\n"));
+        write!(
+            conn,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+
+    let fetched = fetch_messages(&api_agent(), &endpoint, "token", &HashMap::new(), false).unwrap();
+    assert_eq!(fetched.entries.len(), 2);
+    assert_eq!(fetched.from, Some(9), "older ones were not read");
     server.join().unwrap();
 }
 

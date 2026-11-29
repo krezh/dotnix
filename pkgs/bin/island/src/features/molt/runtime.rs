@@ -37,7 +37,7 @@ use super::{
     cache::{self, now},
     check::check,
     format::IslandUnits,
-    state::Updates,
+    state::{Updates, changing},
 };
 use crate::{
     components::input::{Edit, edit},
@@ -108,7 +108,7 @@ impl Cleaning {
     }
 
     fn update(&self, state: &mut Updates, msg: cleanup::Msg, requests: &Sender<Request>) {
-        if let Some(screen) = &mut state.cleanup {
+        if let Some(screen) = changing(&mut state.cleanup) {
             self.spawn(screen.update(msg), requests);
         }
     }
@@ -128,7 +128,7 @@ impl Cleaning {
             .map(|config| config.cleanup)
             .unwrap_or_default();
         let (screen, effect) = cleanup::Cleanup::open(policy);
-        state.cleanup = Some(screen);
+        state.cleanup = Some(Arc::new(screen));
         self.spawn(vec![effect], requests);
     }
 }
@@ -171,7 +171,7 @@ impl Building {
         after: AfterBuild,
         requests: &Sender<Request>,
     ) {
-        if state.build.as_ref().is_some_and(build::Build::running) {
+        if state.build.as_deref().is_some_and(build::Build::running) {
             return;
         }
         let config = match load_config() {
@@ -184,7 +184,7 @@ impl Building {
         self.generation += 1;
         self.cancel = Arc::new(AtomicBool::new(false));
         let (screen, effect) = build::Build::start(config, target, after, self.generation);
-        state.build = Some(screen);
+        state.build = Some(Arc::new(screen));
         self.run_build(effect, requests);
     }
 
@@ -200,7 +200,7 @@ impl Building {
 
     /// Cancelling stops nix and drops the build at once, so a new one can start.
     fn build(&mut self, state: &mut Updates, msg: build::Msg, requests: &Sender<Request>) {
-        let Some(screen) = &mut state.build else {
+        let Some(screen) = changing(&mut state.build) else {
             return;
         };
         if matches!(msg, build::Msg::Cancel) {
@@ -227,8 +227,11 @@ impl Building {
         if was_running && let build::Stage::Ready(report) = &screen.stage {
             let switch = screen.after == AfterBuild::Switch;
             let target = report.target;
-            state.review = Some(review::Review::open((**report).clone()));
-            if let Some(home) = &mut state.home {
+            state.review = Some(Arc::new(review::Review::open(
+                (**report).clone(),
+                molt_core::build::present::finished_steps(screen, &IslandUnits),
+            )));
+            if let Some(home) = changing(&mut state.home) {
                 home.reviewed.retain(|reviewed| *reviewed != target);
                 home.reviewed.push(target);
             }
@@ -243,12 +246,12 @@ impl Building {
     }
 
     fn review(&mut self, state: &mut Updates, msg: review::Msg, requests: &Sender<Request>) {
-        let Some(screen) = &mut state.review else {
+        let Some(screen) = changing(&mut state.review) else {
             return;
         };
         let effect = screen.update(msg);
         if switched(screen)
-            && let Some(home) = &mut state.home
+            && let Some(home) = changing(&mut state.home)
         {
             let target = screen.report.target;
             home.reviewed.retain(|reviewed| *reviewed != target);
@@ -287,7 +290,7 @@ impl Building {
         let cached = self.notes.get(&probe.cache_key()).cloned();
         let (screen, effect) =
             notes::Notes::open(change.clone(), &review.report, self.generation, cached);
-        state.notes = Some(screen);
+        state.notes = Some(Arc::new(screen));
         let Some(effect) = effect else {
             return;
         };
@@ -308,7 +311,7 @@ impl Building {
     }
 
     fn notes(&mut self, state: &mut Updates, msg: notes::Msg) {
-        let Some(screen) = &mut state.notes else {
+        let Some(screen) = changing(&mut state.notes) else {
             return;
         };
         screen.update(msg);
@@ -415,13 +418,13 @@ fn spawn_search(effects: Vec<search::Effect>, requests: &Sender<Request>) {
 }
 
 fn search_msg(state: &mut Updates, msg: search::Msg, requests: &Sender<Request>) {
-    if let Some(screen) = &mut state.search {
+    if let Some(screen) = changing(&mut state.search) {
         spawn_search(screen.update(msg), requests);
     }
 }
 
 fn watchlist_msg(state: &mut Updates, msg: watchlist::Msg, requests: &Sender<Request>) {
-    let Some(screen) = &mut state.watchlist else {
+    let Some(screen) = changing(&mut state.watchlist) else {
         return;
     };
     if let Some(effect) = screen.update(msg) {
@@ -467,11 +470,11 @@ fn open_inputs(state: &mut Updates, requests: &Sender<Request>) {
             screen
         }
     };
-    state.inputs = Some(opened);
+    state.inputs = Some(Arc::new(opened));
 }
 
 fn inputs_msg(state: &mut Updates, msg: inputs::Msg, requests: &Sender<Request>) {
-    let Some(screen) = &mut state.inputs else {
+    let Some(screen) = changing(&mut state.inputs) else {
         return;
     };
     let (effect, _) = screen.update(msg);
@@ -483,7 +486,7 @@ fn inputs_msg(state: &mut Updates, msg: inputs::Msg, requests: &Sender<Request>)
 /// Hands `msg` to Home, and runs on a thread of its own whatever Home asks for, its result coming
 /// back as another request.
 fn home(state: &mut Updates, msg: Msg, requests: &Sender<Request>) {
-    let Some(home) = &mut state.home else {
+    let Some(home) = changing(&mut state.home) else {
         return;
     };
     if let Some(effect) = home.update(msg) {
@@ -498,6 +501,12 @@ fn spawn(effect: flow::Effect, home: Home, requests: Sender<Request>) {
     });
 }
 
+/// Publishes `state`, which then is what was last published. Its screens are shared, not copied.
+fn publish(feed: &Feed<Updates>, state: &Updates, published: &mut Updates) -> bool {
+    *published = state.clone();
+    feed.publish(state.clone())
+}
+
 fn work(
     feed: &Feed<Updates>,
     incoming: &mpsc::Receiver<Request>,
@@ -509,7 +518,8 @@ fn work(
         checked_at: (cache.attempted_at > 0).then_some(cache.attempted_at),
         ..Updates::default()
     };
-    if !feed.publish(state.clone()) {
+    let mut published = Updates::default();
+    if !publish(feed, &state, &mut published) {
         return Ended::Unwanted;
     }
     let mut cleaning = Cleaning {
@@ -522,7 +532,7 @@ fn work(
         if fetch {
             state.checking = true;
             state.refreshing = forced;
-            if !feed.publish(state.clone()) {
+            if !publish(feed, &state, &mut published) {
                 return Ended::Unwanted;
             }
             cache.attempted_at = now();
@@ -542,8 +552,12 @@ fn work(
                 changed
             }
             Err(error) => {
-                warn!(fetch, "update check failed: {error}");
                 let changed = state.error.as_ref() != Some(&error);
+                if fetch || changed {
+                    warn!(fetch, "update check failed: {error}");
+                } else {
+                    debug!("update check failed again: {error}");
+                }
                 state.error = Some(error);
                 changed
             }
@@ -552,7 +566,7 @@ fn work(
             state.checking = false;
             state.refreshing = false;
             cache::save(&cache);
-            if !feed.publish(state.clone()) {
+            if !publish(feed, &state, &mut published) {
                 return Ended::Unwanted;
             }
         }
@@ -572,16 +586,16 @@ fn work(
                     if let Some(effect) = effect {
                         spawn(effect, opened.clone(), requests.clone());
                     }
-                    state.home = Some(opened);
+                    state.home = Some(Arc::new(opened));
                 }
                 Ok(Request::OpenInputs) => open_inputs(&mut state, requests),
                 Ok(Request::OpenWatchlist) => {
-                    state.watchlist = Some(watchlist::Watchlist::open());
+                    state.watchlist = Some(Arc::new(watchlist::Watchlist::open()));
                 }
                 Ok(Request::Watchlist(msg)) => watchlist_msg(&mut state, msg, requests),
                 Ok(Request::OpenSearch) => {
                     let (screen, effects) = search::Search::open(load_config().ok());
-                    state.search = Some(screen);
+                    state.search = Some(Arc::new(screen));
                     spawn_search(effects, requests);
                 }
                 Ok(Request::Search(msg)) => search_msg(&mut state, msg, requests),
@@ -616,7 +630,7 @@ fn work(
                     let pulled = matches!(msg, Msg::Pulled(Ok(_)));
                     home(&mut state, msg, requests);
                     if pulled {
-                        if !feed.publish(state.clone()) {
+                        if !publish(feed, &state, &mut published) {
                             return Ended::Unwanted;
                         }
                         break false;
@@ -624,7 +638,7 @@ fn work(
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ended::Unwanted,
             }
-            if !feed.publish(state.clone()) {
+            if !state.unchanged(&published) && !publish(feed, &state, &mut published) {
                 return Ended::Unwanted;
             }
         };

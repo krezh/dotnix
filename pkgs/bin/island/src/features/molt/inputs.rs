@@ -186,6 +186,7 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                 label: (*label).into(),
                 glyph: None,
                 count: None,
+                dot: None,
             })
             .collect(),
         selected: usize::from(shown.oldest_first),
@@ -238,6 +239,7 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             rows,
             pictures: false,
             on_scroll: Rc::new(|_, _| {}),
+            pointed: false,
             preview: None,
             fill: true,
             compact: true,

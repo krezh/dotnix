@@ -2,9 +2,10 @@ use std::{
     fs,
     os::unix::fs::symlink,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-use super::{Index, MAX_SUCCESSES};
+use super::{Found, Index, MAX_SUCCESSES};
 
 struct Fixture(PathBuf);
 
@@ -233,15 +234,34 @@ fn explicit_theme_directories_do_not_catalog_unrelated_files() {
 }
 
 #[test]
+fn a_miss_is_kept_while_fresh_and_looked_for_again_after() {
+    let fixture = Fixture::new();
+    fixture.file("icons/custom/index.theme", "Directories=32x32/apps\n");
+    fs::create_dir_all(fixture.path("icons/custom/32x32/apps")).unwrap();
+    let mut index = fixture.index(&["icons"], "custom");
+    index.fresh = Duration::from_secs(3600);
+    assert_eq!(index.lookup("late"), None);
+    let late = fixture.file("icons/custom/32x32/apps/late.png", "late");
+    assert_eq!(index.lookup("late"), None, "the miss is still fresh");
+    index.fresh = Duration::ZERO;
+    assert_eq!(index.lookup("late"), canonical(&late));
+}
+
+#[test]
 fn success_cache_has_a_fixed_upper_bound() {
     let fixture = Fixture::new();
     fixture.file("icons/custom/index.theme", "Directories=32x32/apps\n");
     let icon = fixture.file("icons/custom/32x32/apps/icon.png", "icon");
     let mut index = fixture.index(&["icons"], "custom");
     for number in 0..MAX_SUCCESSES {
-        index
-            .successes
-            .insert(format!("cached-{number}"), icon.clone());
+        index.successes.insert(
+            format!("cached-{number}"),
+            Found {
+                logical: icon.clone(),
+                current: icon.clone(),
+                checked: Instant::now(),
+            },
+        );
     }
     assert_eq!(index.lookup("icon"), canonical(&icon));
     assert!(index.successes.len() <= MAX_SUCCESSES);

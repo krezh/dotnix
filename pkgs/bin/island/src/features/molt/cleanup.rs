@@ -206,6 +206,7 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
         rows: Vec::new(),
         pictures: false,
         on_scroll: Rc::new(|_, _| {}),
+        pointed: false,
         preview: None,
         fill: true,
         compact: true,
@@ -445,6 +446,7 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
     );
     header.status = Some(HeaderStatus {
         text: shown.status.text.clone().into(),
+        figure: None,
         color: match shown.status.tone {
             Tone::Plain => SUBTEXT1,
             Tone::Error => CRITICAL,

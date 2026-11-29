@@ -38,6 +38,9 @@ const APPINFO_29: u32 = 0x0756_4429;
 struct Steam {
     root: PathBuf,
     libraries: Vec<PathBuf>,
+    /// Libraries Steam lists that are not there, such as on a drive not mounted. Their games
+    /// would count as uninstalled, so prefixes are left alone while any is missing.
+    missing: Vec<String>,
     installed: HashSet<u32>,
 }
 
@@ -56,14 +59,17 @@ impl Steam {
 
     fn at(root: PathBuf) -> Self {
         let mut libraries = vec![root.clone()];
+        let mut missing = Vec::new();
         if let Ok(text) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
             let tokens = vdf_tokens(&text);
-            for pair in tokens.windows(2) {
-                if pair[0] == "path"
-                    && let Ok(library) = fs::canonicalize(&pair[1])
-                    && !libraries.contains(&library)
-                {
-                    libraries.push(library);
+            for pair in tokens.windows(2).filter(|pair| pair[0] == "path") {
+                match fs::canonicalize(&pair[1]) {
+                    Ok(library) if library.join("steamapps").is_dir() => {
+                        if !libraries.contains(&library) {
+                            libraries.push(library);
+                        }
+                    }
+                    _ => missing.push(pair[1].clone()),
                 }
             }
         }
@@ -75,8 +81,17 @@ impl Steam {
         Self {
             root,
             libraries,
+            missing,
             installed,
         }
+    }
+
+    fn missing_library(&self) -> Option<String> {
+        self.missing.first().map(|library| {
+            format!(
+                "the Steam library {library} is not there, so its games would count as uninstalled"
+            )
+        })
     }
 
     /// Each library's `steamapps/<directory>`.
@@ -130,6 +145,9 @@ pub fn scan_prefixes(cancellation: &AtomicBool) -> CleanupGroup {
     let (Some(steam), Some(home)) = (Steam::find(), home()) else {
         return CleanupGroup::unavailable(CleanupKind::GamePrefixes, "Steam is not installed");
     };
+    if let Some(why) = steam.missing_library() {
+        return CleanupGroup::unavailable(CleanupKind::GamePrefixes, &why);
+    }
     let names = app_names(&steam.root.join("appcache/appinfo.vdf"));
     let mut items = Vec::new();
     for prefixes in steam.library_dirs("compatdata") {
@@ -226,6 +244,9 @@ fn clean_prefixes_in(
     cancellation: &AtomicBool,
     freed: &Freed,
 ) -> Result<u64, String> {
+    if let Some(why) = steam.missing_library() {
+        return Err(format!("refused to trim prefixes: {why}"));
+    }
     let prefix_dirs = steam.library_dirs("compatdata").collect::<Vec<_>>();
     let mut removal = Removal::new(freed);
     for item in &group.items {
@@ -816,6 +837,7 @@ mod tests {
         let steam = Steam {
             root: fixture.root.clone(),
             libraries: vec![fixture.root.clone()],
+            missing: Vec::new(),
             // 200 was installed again after the scan.
             installed: HashSet::from([200]),
         };
@@ -846,6 +868,45 @@ mod tests {
         assert!(exists("steamapps/compatdata/100/pfx/drive_c/users/save"));
         assert!(exists("steamapps/compatdata/200/pfx/drive_c/windows/a.dll"));
         assert!(exists("elsewhere/100/pfx/drive_c/windows/a.dll"));
+    }
+
+    #[test]
+    fn a_library_not_there_leaves_every_prefix_alone() {
+        let fixture = Fixture::new();
+        fixture.write("steamapps/compatdata/100/pfx/drive_c/windows/a.dll", "x");
+        fs::create_dir_all(fixture.root.join("unmounted")).unwrap();
+        fixture.write(
+            "steamapps/libraryfolders.vdf",
+            &format!(
+                "\"libraryfolders\"\n{{\n  \"0\" {{ \"path\" \"{root}\" }}\n  \"1\" {{ \"path\" \"{root}/unmounted\" }}\n}}\n",
+                root = fixture.root.display()
+            ),
+        );
+        let steam = Steam::at(fs::canonicalize(&fixture.root).unwrap());
+        assert_eq!(steam.missing.len(), 1);
+        let group = CleanupGroup {
+            kind: CleanupKind::GamePrefixes,
+            available: true,
+            reclaimable: 1,
+            items: vec![CleanupItem {
+                label: String::new(),
+                detail: String::new(),
+                bytes: Some(1),
+                path: Some(steam.root.join("steamapps/compatdata/100")),
+            }],
+            note: None,
+            volumes: Vec::new(),
+        };
+
+        let error = clean_prefixes_in(&steam, &group, &AtomicBool::new(false), &Freed::default())
+            .unwrap_err();
+        assert!(error.contains("not there"), "{error}");
+        assert!(
+            fixture
+                .root
+                .join("steamapps/compatdata/100/pfx/drive_c/windows/a.dll")
+                .exists()
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use tracing::{debug, warn};
 use super::{
     device::{self, Screen as Device},
     state::{self, Levels, Screen},
-    uevent::{Socket, Uevent},
+    uevent::{self, Uevent},
 };
 use crate::{
     compositor,
@@ -18,6 +18,7 @@ use crate::{
     resume, session_lock,
     supervisor::{self, Ended},
     sync::{Watchers, Watching},
+    uevent::Socket,
 };
 
 /// How often the screens are read again while the dashboard shows them, counted from when island
@@ -163,7 +164,7 @@ fn listen(messages: &Sender<Message>) {
             }
         };
         loop {
-            let message = match socket.next() {
+            let message = match socket.next(uevent::parse) {
                 Ok(Uevent::Backlight) => Message::Backlight,
                 Ok(Uevent::Hotplug) => Message::Replug,
                 Err(error) => {

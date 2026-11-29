@@ -7,7 +7,9 @@ use crate::features::parse_settings;
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Settings {
     pub(super) history: History,
-    /// Restore the newest entry when the clipboard empties.
+    /// Restore the newest entry when the clipboard empties. Off unless asked for: an app quitting
+    /// and a password manager clearing a secret it copied look the same, and only the hint some
+    /// password managers add keeps a secret out of the history.
     pub(super) persist: bool,
     pub(super) paste: Paste,
 }
@@ -16,7 +18,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             history: History::default(),
-            persist: true,
+            persist: false,
             paste: Paste::default(),
         }
     }

@@ -136,6 +136,7 @@ pub fn history(
         // Commits only: the log reads hash, date, and subject, never trees or blobs.
         "--filter=tree:0",
         "--no-tags",
+        "--",
         remote_url,
         target,
     ]);

@@ -68,9 +68,7 @@ pub enum Turn {
         source_tint: u32,
     },
     /// A reply on its way with nothing of it yet.
-    Waiting {
-        overline: SharedString,
-    },
+    Waiting { overline: SharedString },
 }
 
 pub struct Transcript {

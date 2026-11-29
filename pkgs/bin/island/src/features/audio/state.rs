@@ -28,7 +28,8 @@ pub struct Device {
     pub monitor: String,
     pub volume: f32,
     pub muted: bool,
-    pub channels: u8,
+    /// Each channel's raw level, for its balance.
+    pub levels: Vec<u32>,
 }
 
 /// An app playing to a sink or recording from a source.
@@ -43,7 +44,7 @@ pub struct App {
     pub device: u32,
     pub volume: f32,
     pub muted: bool,
-    pub channels: u8,
+    pub levels: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

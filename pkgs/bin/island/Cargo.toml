@@ -32,6 +32,14 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 notify = { version = "9.0", default-features = false }
 tracing-journald = "0.3"
+tracing-tracy = { version = "0.12", optional = true, default-features = false, features = [
+  "enable",
+  "ondemand",
+  "only-localhost",
+  "sampling",
+  "context-switch-tracing",
+  "system-tracing",
+] }
 rusqlite = { version = "0.43", features = ["bundled-sqlcipher"] }
 wgpu = { version = "30", default-features = false, features = ["vulkan", "wgsl"] }
 cosmic-text = "0.19"
@@ -40,6 +48,11 @@ pollster = "1.0"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["xkbcommon"] }
 taffy = "0.16"
 ash = "0.38"
+icalendar = { version = "0.17.17", features = ["parser", "recurrence", "chrono-tz"] }
+chrono-tz = "0.10.4"
+
+[features]
+tracy = ["dep:tracing-tracy"]
 
 [profile.release]
 opt-level = 3

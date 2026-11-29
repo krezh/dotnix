@@ -1,4 +1,16 @@
-use super::parse_exec;
+use super::{parse_exec, web_link};
+
+#[test]
+fn opens_only_web_links() {
+    assert!(web_link("https://meet.google.com/abc-defg-hij"));
+    assert!(web_link("HTTP://example.com"));
+    assert!(!web_link("file:///home/me/evil.desktop"));
+    assert!(!web_link("steam://run/1"));
+    assert!(!web_link("javascript:alert(1)"));
+    assert!(!web_link("https://"));
+    assert!(!web_link("https://example.com/\nfile:///etc"));
+    assert!(!web_link("-https://x"));
+}
 
 #[test]
 fn splits_plain_words_and_drops_field_codes() {

@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use crate::build::Target;
+use crate::build::present::{Status, Step, StepProgress, StepState, step_tip, switch_name};
 use crate::protocol::ActivationMode;
 use crate::report::config_diff::{ConfigChange, ConfigContent};
 use crate::report::flow::{Outcome, Review};
@@ -141,6 +142,116 @@ pub struct ReviewView {
     pub buttons: Vec<ActivateButton>,
     pub minimize: Option<&'static str>,
     pub warnings: Vec<String>,
+    pub status: Status,
+    /// The build's steps, then switching.
+    pub steps: Vec<Step>,
+}
+
+/// Switching or applying on reboot, as the last step's card shows it.
+fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
+    let target = review.report.target;
+    let Some(activation) = &review.activation else {
+        let detail = match target {
+            Target::NixOs => "Switch now or apply on reboot",
+            Target::HomeManager => "Activate now",
+        };
+        return Step {
+            name: switch_name(target),
+            state: StepState::Waiting,
+            time: "—".to_owned(),
+            left: String::new(),
+            detail: detail.to_owned(),
+            progress: StepProgress::Empty,
+            warnings: 0,
+            tip: None,
+            action: None,
+            selected: false,
+        };
+    };
+    let text = mode_text(activation.mode);
+    let name = match (target, activation.mode) {
+        (_, ActivationMode::Boot) => text.step,
+        (target, ActivationMode::Switch) => switch_name(target),
+    };
+    let (state, took, detail, progress) = match &activation.outcome {
+        None => (
+            StepState::Now,
+            now.saturating_duration_since(activation.started),
+            format!("{}…", text.running),
+            StepProgress::Unknown,
+        ),
+        Some((Outcome::Done(generation), took)) => (
+            StepState::Done,
+            *took,
+            generation.map_or_else(
+                || text.done.to_owned(),
+                |generation| format!("Generation {generation}"),
+            ),
+            StepProgress::Share {
+                done: 1.0,
+                running: 0.0,
+            },
+        ),
+        Some((Outcome::Failed(error), took)) => (
+            StepState::Failed,
+            *took,
+            error.lines().next().unwrap_or_default().to_owned(),
+            StepProgress::Share {
+                done: 1.0,
+                running: 0.0,
+            },
+        ),
+    };
+    let to = activation
+        .outcome
+        .as_ref()
+        .map(|_| activation.started + took);
+    Step {
+        name,
+        state,
+        time: units.elapsed(took),
+        left: String::new(),
+        tip: Some(step_tip(name, activation.started, to, now, &detail, units)),
+        detail,
+        progress,
+        warnings: 0,
+        action: None,
+        selected: false,
+    }
+}
+
+fn steps(review: &Review, now: Instant, units: &dyn Units) -> Vec<Step> {
+    let mut steps = review.steps.clone();
+    steps.push(switch_step(review, now, units));
+    steps
+}
+
+fn status(review: &Review, now: Instant, units: &dyn Units) -> Status {
+    let built = review.report.built_in.unwrap_or_default();
+    match review
+        .activation
+        .as_ref()
+        .map(|activation| (activation, &activation.outcome))
+    {
+        None => Status {
+            label: "Built in",
+            figure: units.elapsed(built),
+            busy: false,
+        },
+        Some((activation, None)) => Status {
+            label: "",
+            figure: units.elapsed(built + now.saturating_duration_since(activation.started)),
+            busy: true,
+        },
+        Some((_, Some((outcome, took)))) => Status {
+            label: match outcome {
+                Outcome::Done(_) => "Done in",
+                Outcome::Failed(_) => "After",
+            },
+            figure: units.elapsed(built + *took),
+            busy: false,
+        },
+    }
 }
 
 /// User-facing wording for one activation mode.
@@ -717,12 +828,25 @@ pub fn view(review: &Review, units: &dyn Units) -> ReviewView {
         buttons,
         minimize: review.activating().then_some("Minimize"),
         warnings: report.warnings.clone(),
+        status: status(review, Instant::now(), units),
+        steps: steps(review, Instant::now(), units),
     }
 }
 
 /// What the closed panel shows while activating, or once done.
 pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini> {
     let activation = review.activation.as_ref()?;
+    let last = match &activation.outcome {
+        None => (StepState::Now, 0.0),
+        Some((Outcome::Done(_), _)) => (StepState::Done, 1.0),
+        Some((Outcome::Failed(_), _)) => (StepState::Failed, 1.0),
+    };
+    let steps: Vec<(StepState, f32)> = review
+        .steps
+        .iter()
+        .map(|step| (step.state, step.fill()))
+        .chain(std::iter::once(last))
+        .collect();
     let text = mode_text(activation.mode);
     let report = &review.report;
     Some(match &activation.outcome {
@@ -735,6 +859,7 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
             progress: None,
             failed: false,
             ready: false,
+            steps,
         },
         Some((Outcome::Done(_), took)) => crate::build::present::Mini {
             step: text.done,
@@ -745,6 +870,7 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
             progress: Some(1.0),
             failed: false,
             ready: true,
+            steps,
         },
         Some((Outcome::Failed(error), took)) => crate::build::present::Mini {
             step: text.step,
@@ -755,6 +881,7 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
             progress: None,
             failed: true,
             ready: false,
+            steps,
         },
     })
 }

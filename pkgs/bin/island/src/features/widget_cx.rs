@@ -77,11 +77,6 @@ impl<'a> WidgetCx<'a> {
         self.base().gap(ICON_GAP).small()
     }
 
-    /// For a widget made of several clickable parts, each a [`Frame::Spot`].
-    pub fn group(&self) -> BarWidget {
-        BarWidget::new(Frame::Bare)
-    }
-
     pub fn gauge(&self, gauge: Gauge<'_>) -> BarWidget {
         self.base()
             .gap(ICON_GAP)

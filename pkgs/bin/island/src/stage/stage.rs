@@ -135,6 +135,9 @@ impl Stage {
         let Some(feature) = self.features.get(name) else {
             return false;
         };
+        if feature.dashboard_order() == u8::MAX {
+            return !feature.batteries().is_empty();
+        }
         let redraw = Cell::new(None);
         !feature.batteries().is_empty()
             || !feature
@@ -263,6 +266,7 @@ impl Stage {
             && self.held.is_settled()
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn advance(&mut self, dt: f32, now: Instant) {
         self.morph.advance(dt, now);
         for (_, local) in &mut self.locals {

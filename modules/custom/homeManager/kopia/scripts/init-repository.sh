@@ -29,6 +29,11 @@ if [[ "$REQUIRE_MOUNT" != "true" ]]; then
   mkdir -p "$REPO_PATH"
 fi
 
+if [ -L "$PASSWORD_FILE" ] && [ ! -e "$PASSWORD_FILE" ]; then
+    echo "ERROR: Password file '$PASSWORD_FILE' points to '$(readlink "$PASSWORD_FILE")', which does not exist yet" >&2
+    exit 1
+fi
+
 # Generate password if it doesn't exist
 if [ ! -f "$PASSWORD_FILE" ]; then
     echo "Generating repository password..."
@@ -43,8 +48,13 @@ KOPIA_PASSWORD="$(cat "$PASSWORD_FILE")"
 export KOPIA_PASSWORD
 export KOPIA_CONFIG_PATH="$CONFIG_FILE"
 
-# Always disconnect and reconnect to ensure we're using the correct repository
-if kopia repository status &>/dev/null; then
+connected_path="$(jq -r --arg type "$REPO_TYPE" 'select(.storage.type == $type) | .storage.config.path // empty' "$CONFIG_FILE" 2>/dev/null || true)"
+if [[ "$connected_path" == "$REPO_PATH" ]]; then
+    echo "Already connected to $REPO_TYPE repository at $REPO_PATH"
+    exit 0
+fi
+
+if [[ -f "$CONFIG_FILE" ]]; then
     echo "Disconnecting from current repository..."
     kopia repository disconnect || true
 fi

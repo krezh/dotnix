@@ -1,13 +1,10 @@
 //! Lays a [`BarWidget`] out into sprites and the areas that answer the pointer, once, at the origin;
 //! the island places the result, so a moving island reuses it.
 
-use std::{
-    collections::HashMap,
-    f32::consts::TAU,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Instant};
 
 use super::{
+    carry::{Home, Mark},
     node::{BOLD, MEDIUM, SEMIBOLD},
     paint::{Framing, Painter},
     panel::{MorphText, Shown, edge_fade, noted},
@@ -15,16 +12,18 @@ use super::{
 };
 use crate::{
     bar::{GLYPH, ICON_GAP, METER_H, METER_W, WIDGET_H},
-    bar_widget::{BarWidget, Emphasis, Frame, Part, Press, RingMark, Scroll},
+    bar_widget::{BarWidget, Drip, Emphasis, Frame, Part, Press, Scroll},
+    menu::MenuIcon,
     components::{
         button::BADGE_OVERHANG,
         marquee::{GAP as MARQUEE_GAP, SPEED as MARQUEE_SPEED},
     },
-    drawing::{Drawing, Shape},
     math::color,
     panel::SharedString,
-    theme::{BASE, FONT, TEXT, TINT, TRACK_ALPHA, with_alpha},
-    ui::{SMALL_SIZE, TEXT_SIZE, TITLE_SIZE},
+    picture::Picture,
+    theme::{ACCENT, BASE, FONT, SURFACE, TEXT, TINT, TRACK_ALPHA, with_alpha},
+    tooltip::Tooltip,
+    ui::{CONTROL_RADIUS, SMALL_SIZE, TEXT_SIZE, TITLE_SIZE},
 };
 
 const BADGE_H: f32 = 17.0;
@@ -34,6 +33,14 @@ const DOT_H: f32 = 9.0;
 const DOT_INNER: f32 = 5.0;
 const DOT_OVERHANG: f32 = 3.0;
 const BADGE_TEXT: f32 = 10.0;
+/// A peek at what is folded away: two small pictures overlapped, the back one dimmed, the front
+/// one ringed in the bar's glass so the two read apart.
+const PEEK_W: f32 = 22.0;
+const PEEK_H: f32 = 18.0;
+const PEEK_SIDE: f32 = 13.0;
+const PEEK_INSET: f32 = 1.0;
+const PEEK_BACK: f32 = 0.55;
+const PEEK_RING: f32 = 1.0;
 
 pub fn tinted(tint: u32, alpha: u8) -> [f32; 4] {
     color_alpha(with_alpha(tint, alpha))
@@ -51,14 +58,12 @@ pub enum Tint {
     None,
     /// The widget's control, in from its sides by the amount.
     Control(f32),
-    /// A pill this high across its middle.
-    Pill(f32),
 }
 
 pub struct Hit {
     pub rect: [f32; 4],
     pub tint: Tint,
-    pub tip: Option<SharedString>,
+    pub tip: Option<Tooltip>,
     pub on_click: Option<Press>,
     pub on_right: Option<Press>,
     pub on_middle: Option<Press>,
@@ -99,118 +104,13 @@ pub struct Drawn {
     pub busy: Option<(bool, [f32; 4])>,
     /// What each text shows now, for the next time it is drawn.
     pub texts: HashMap<u64, Shown>,
-    /// Where each ring is sweeping, for the next time it is drawn.
-    pub rings: HashMap<u64, Sweep>,
+    /// The pictures it names, for the island to carry between places.
+    pub marks: Vec<Mark>,
+    /// The icons a menu it hangs shows, with the menu's source.
+    pub icons: Option<(String, Vec<MenuIcon>)>,
+    /// A drop below it, with its middle across the widget.
+    pub drip: Option<(f32, Drip)>,
     drawings: usize,
-}
-
-/// A ring on its way from one share to another.
-#[derive(Clone, Copy)]
-pub struct Sweep {
-    from: f32,
-    to: f32,
-    since: Instant,
-    /// When its mark began to show.
-    marked: Option<Instant>,
-}
-
-const RING: f32 = 20.0;
-const RING_W: f32 = 2.2;
-const RING_STEPS: usize = 64;
-const RING_TRACK_ALPHA: f32 = 0.18;
-const SWEEP: Duration = Duration::from_millis(600);
-const MARK_FADE: Duration = Duration::from_millis(250);
-/// Of the ring that spins while nothing says how far along it is.
-const SPINNING: f32 = 0.28;
-/// Turns a second.
-const SPIN: f32 = 0.9;
-
-fn eased(since: Instant, length: Duration, now: Instant) -> f32 {
-    let done = (now.saturating_duration_since(since).as_secs_f32() / length.as_secs_f32()).min(1.0);
-    1.0 - (1.0 - done).powi(3)
-}
-
-impl Sweep {
-    fn at(&self, now: Instant) -> f32 {
-        self.from + (self.to - self.from) * eased(self.since, SWEEP, now)
-    }
-
-    fn running(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.since) < SWEEP
-            || self
-                .marked
-                .is_some_and(|marked| now.saturating_duration_since(marked) < MARK_FADE)
-    }
-
-    /// Carries on from `prior` towards `to`, the mark starting once the ring is round.
-    fn toward(prior: Option<&Self>, to: f32, mark: bool, now: Instant) -> Self {
-        let mut sweep = match prior {
-            Some(prior) if (prior.to - to).abs() < f32::EPSILON => *prior,
-            Some(prior) => Self {
-                from: prior.at(now),
-                to,
-                since: now,
-                marked: prior.marked,
-            },
-            None => Self {
-                from: to,
-                to,
-                since: now,
-                marked: None,
-            },
-        };
-        if !mark {
-            sweep.marked = None;
-        } else if sweep.marked.is_none() && now.saturating_duration_since(sweep.since) >= SWEEP {
-            sweep.marked = Some(now);
-        }
-        sweep
-    }
-}
-
-/// An arc `length` turns long from `start` turns past the top, clockwise.
-fn arc(start: f32, length: f32) -> Vec<(f32, f32)> {
-    let centre = RING / 2.0;
-    let radius = (RING - RING_W) / 2.0;
-    let steps = ((RING_STEPS as f32 * length).ceil() as usize).max(1);
-    (0..=steps)
-        .map(|step| {
-            let turn = start + length * step as f32 / steps as f32;
-            let angle = turn * TAU - TAU / 4.0;
-            (centre + radius * angle.cos(), centre + radius * angle.sin())
-        })
-        .collect()
-}
-
-fn ring(start: f32, length: f32, tint: u32, mark: Option<(RingMark, f32)>) -> Drawing {
-    let [red, green, blue, _] = color(tint);
-    let mut shapes = vec![
-        Shape::Stroke {
-            points: arc(0.0, 1.0),
-            width: RING_W,
-            color: [red, green, blue, RING_TRACK_ALPHA],
-        },
-        Shape::Stroke {
-            points: arc(start, length.clamp(0.02, 1.0)),
-            width: RING_W,
-            color: color(tint),
-        },
-    ];
-    if let Some((mark, shown)) = mark.filter(|(_, shown)| *shown > 0.0) {
-        let lines = match mark {
-            RingMark::Done => vec![vec![(6.2, 10.3), (8.8, 12.9), (13.9, 7.3)]],
-            RingMark::Failed => vec![
-                vec![(7.0, 7.0), (13.0, 13.0)],
-                vec![(13.0, 7.0), (7.0, 13.0)],
-            ],
-        };
-        shapes.extend(lines.into_iter().map(|points| Shape::Stroke {
-            points,
-            width: 2.0,
-            color: [red, green, blue, shown],
-        }));
-    }
-    Drawing { side: RING, shapes }
 }
 
 #[derive(Clone, Copy)]
@@ -229,8 +129,6 @@ pub struct Layout<'a> {
     pub started: Instant,
     /// What each text showed the last time.
     pub before: &'a HashMap<u64, Shown>,
-    /// Where each ring was sweeping the last time.
-    pub rings: &'a HashMap<u64, Sweep>,
     /// Which widget on which output this is, for what it keeps in the atlas.
     pub owner: String,
 }
@@ -265,7 +163,6 @@ impl Layout<'_> {
             Part::Glyph(..) => GLYPH,
             Part::Picture(_, side) => *side,
             Part::Meter { .. } => METER_W,
-            Part::Ring { .. } => RING,
             Part::Busy(_) | Part::Underline { .. } => 0.0,
             Part::Text { text, emphasis, .. } => {
                 let (size, weight) = Self::text_style(emphasis);
@@ -297,6 +194,7 @@ impl Layout<'_> {
             Part::Pill { width, .. } => *width,
             Part::Widget(widget) => self.widget_width(widget, style),
             Part::Drawing(drawing) => drawing.side,
+            Part::Peek { .. } => PEEK_W,
         }
     }
 
@@ -318,8 +216,8 @@ impl Layout<'_> {
 
     fn padding(&self, widget: &BarWidget) -> f32 {
         match widget.frame {
-            Frame::Row | Frame::Spot { .. } => widget.padding.unwrap_or(0.0),
-            Frame::Control | Frame::Bare => widget.padding.unwrap_or(self.half),
+            Frame::Row => widget.padding.unwrap_or(0.0),
+            Frame::Control => widget.padding.unwrap_or(self.half),
         }
     }
 
@@ -367,7 +265,6 @@ impl Layout<'_> {
         };
         let tint = match widget.frame {
             Frame::Control if !self.grouped => Tint::Control(self.hover_inset),
-            Frame::Spot { tint } => Tint::Pill(tint),
             _ => Tint::None,
         };
         drawn.hits.push(Hit {
@@ -382,10 +279,43 @@ impl Layout<'_> {
             pressable: matches!(widget.frame, Frame::Control),
         });
         let first = drawn.sprites.len();
+        let first_mark = drawn.marks.len();
+        let glow = widget.parts.iter().find_map(|part| match part {
+            Part::Peek { glow, .. } => Some(*glow),
+            _ => None,
+        });
+        if let Some(glow) = glow.filter(|glow| *glow > 0.001) {
+            let rect = [
+                x + self.hover_inset,
+                0.0,
+                (width - 2.0 * self.hover_inset).max(0.0),
+                WIDGET_H,
+            ];
+            let tint = color(ACCENT).map(|channel| channel * glow.min(1.0));
+            drawn.sprites.push(
+                Sprite::shape(rect, [0.0; 4], CONTROL_RADIUS, 2.0).glassed(
+                    tint,
+                    [rect[2] / 2.0, 0.0],
+                    0.0,
+                    false,
+                ),
+            );
+        }
         for part in &widget.parts {
             if Self::flows(part) {
                 let part_width = self.width_of(part, style);
+                let from = drawn.sprites.len();
                 self.part(part, at, style, drawn);
+                if let (Some(key), Part::Picture(picture, side)) = (&widget.mark, part) {
+                    drawn.marks.push(Mark {
+                        key: key.clone(),
+                        home: Home::Bar,
+                        rect: [at, Self::middle(*side), *side, *side],
+                        opacity: widget.opacity.unwrap_or(1.0),
+                        picture: picture.clone(),
+                        sprites: (from, drawn.sprites.len()),
+                    });
+                }
                 at += part_width + gap;
             } else {
                 self.overlay(part, x, width, drawn);
@@ -398,6 +328,90 @@ impl Layout<'_> {
             if widget.clip {
                 *sprite = sprite.within([x, 0.0, x + width, WIDGET_H]);
             }
+        }
+        if let Some(opacity) = widget.opacity {
+            for mark in &mut drawn.marks[first_mark..] {
+                mark.opacity *= opacity;
+            }
+        }
+        if let Some(icons) = &widget.icons {
+            drawn.icons = Some(icons.clone());
+        }
+        if let Some(drip) = &widget.drip {
+            drawn.moving = true;
+            drawn.drip = Some((x + width / 2.0, drip.clone()));
+        }
+    }
+
+    /// The last two `pictures` at `x`, small and overlapped, grown from their middle by `swell`.
+    fn peek(&mut self, pictures: &[(String, Picture)], swell: f32, x: f32, drawn: &mut Drawn) {
+        let top = Self::middle(PEEK_H);
+        let middle = (x + PEEK_W / 2.0, top + PEEK_H / 2.0);
+        let shown = &pictures[pictures.len().saturating_sub(2)..];
+        let count = shown.len();
+        for (index, (key, picture)) in shown.iter().enumerate() {
+            let front = index + 1 == count;
+            let (left, upper) = if front && count > 1 {
+                (
+                    x + PEEK_W - PEEK_INSET - PEEK_SIDE,
+                    top + PEEK_H - PEEK_INSET - PEEK_SIDE,
+                )
+            } else if count > 1 {
+                (x + PEEK_INSET, top + PEEK_INSET)
+            } else {
+                (
+                    x + (PEEK_W - PEEK_SIDE) / 2.0,
+                    top + (PEEK_H - PEEK_SIDE) / 2.0,
+                )
+            };
+            let rect = [
+                middle.0 + (left - middle.0) * swell,
+                middle.1 + (upper - middle.1) * swell,
+                PEEK_SIDE * swell,
+                PEEK_SIDE * swell,
+            ];
+            let from = drawn.sprites.len();
+            let mut drawing = Vec::new();
+            self.painter.picture(
+                self.gpu,
+                picture,
+                Framing::Contain,
+                rect,
+                self.scale,
+                &mut drawing,
+            );
+            if front && count > 1 {
+                let ring = color(SURFACE);
+                for (dx, dy) in [
+                    (1.0, 0.0),
+                    (-1.0, 0.0),
+                    (0.0, 1.0),
+                    (0.0, -1.0),
+                    (0.7, 0.7),
+                    (-0.7, 0.7),
+                    (0.7, -0.7),
+                    (-0.7, -0.7),
+                ] {
+                    for sprite in &drawing {
+                        let mut halo = sprite.moved(dx * PEEK_RING, dy * PEEK_RING);
+                        halo.color = ring;
+                        halo.params[2] = 0.0;
+                        drawn.sprites.push(halo);
+                    }
+                }
+            }
+            let opacity = if front { 1.0 } else { PEEK_BACK };
+            drawn
+                .sprites
+                .extend(drawing.into_iter().map(|sprite| sprite.faded(opacity)));
+            drawn.marks.push(Mark {
+                key: key.clone(),
+                home: Home::Peek,
+                rect,
+                opacity,
+                picture: picture.clone(),
+                sprites: (from, drawn.sprites.len()),
+            });
         }
     }
 
@@ -641,42 +655,6 @@ impl Layout<'_> {
                 2.0,
             )),
             Part::Widget(widget) => self.place(widget, x, style, drawn),
-            Part::Ring {
-                share,
-                color: tint,
-                mark,
-            } => {
-                let now = Instant::now();
-                let index = drawn.rings.len() as u64;
-                let (start, length) = match share {
-                    Some(share) => {
-                        let target = share.clamp(0.0, 1.0);
-                        let sweep =
-                            Sweep::toward(self.rings.get(&index), target, mark.is_some(), now);
-                        drawn.rings.insert(index, sweep);
-                        drawn.moving |=
-                            sweep.running(now) || (mark.is_some() && sweep.marked.is_none());
-                        (0.0, sweep.at(now))
-                    }
-                    None => {
-                        drawn
-                            .rings
-                            .insert(index, Sweep::toward(None, 0.0, false, now));
-                        drawn.moving = true;
-                        let spun = now.saturating_duration_since(self.started).as_secs_f32() * SPIN;
-                        (spun.fract(), SPINNING)
-                    }
-                };
-                let shown = mark.map(|mark| {
-                    let since = drawn.rings[&index].marked;
-                    (
-                        mark,
-                        since.map_or(0.0, |since| eased(since, MARK_FADE, now)),
-                    )
-                });
-                let drawing = ring(start, length, *tint, shown);
-                self.part(&Part::Drawing(drawing), x, style, drawn);
-            }
             Part::Drawing(drawing) => {
                 let key = format!("{}-{}", self.owner, drawn.drawings);
                 drawn.drawings += 1;
@@ -689,6 +667,9 @@ impl Layout<'_> {
                     &mut drawn.sprites,
                 );
             }
+            Part::Peek {
+                pictures, swell, ..
+            } => self.peek(pictures, *swell, x, drawn),
             Part::Busy(_) | Part::Underline { .. } => {}
         }
     }

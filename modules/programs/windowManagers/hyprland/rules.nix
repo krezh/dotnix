@@ -121,6 +121,7 @@
 
               chat = {
                 anyOf.class = [
+                  "^(cz\\.viceverse\\.serein)$"
                   "^(vesktop)$"
                   "^(legcord)$"
                   "^(discord)$"

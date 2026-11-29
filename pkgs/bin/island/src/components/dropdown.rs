@@ -15,6 +15,9 @@ pub struct Choice {
     pub glyph: Option<PathBuf>,
     /// At the row's end in the open list, such as how many it holds; the chip shows only the label.
     pub detail: Option<SharedString>,
+    /// A dot of this color before the label, in the list and on the chip, such as the color the
+    /// choice gives.
+    pub swatch: Option<u32>,
 }
 
 pub type Select = Rc<dyn Fn(usize, &mut dyn Ui)>;

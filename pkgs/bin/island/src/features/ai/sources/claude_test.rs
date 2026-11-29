@@ -326,7 +326,10 @@ fn counts_live_cedar_grant() {
     }, "juniper_tide": {"eligible": false, "ineligible_reason": "not_at_wall", "arm": null, "available": false}});
     let credits = reset_credits(&usage, now).unwrap();
     assert_eq!(credits.count, 1);
-    assert_eq!(credits.expires_at, timestamp(&json!("2026-12-10T22:00:00+00:00")));
+    assert_eq!(
+        credits.expires_at,
+        timestamp(&json!("2026-12-10T22:00:00+00:00"))
+    );
     let next = credits.next.unwrap();
     assert_eq!(next.program, "cedar_ember");
     assert_eq!(next.id, "full-reset-2611");
@@ -338,7 +341,10 @@ fn counts_live_cedar_grant() {
     );
     assert_eq!(
         next.used,
-        [("five_hour".to_owned(), 7.0), ("seven_day".to_owned(), 68.0)]
+        [
+            ("five_hour".to_owned(), 7.0),
+            ("seven_day".to_owned(), 68.0)
+        ]
     );
 }
 

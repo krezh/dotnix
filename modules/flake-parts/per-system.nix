@@ -20,6 +20,7 @@
           useBaseName = true;
         })
         // {
+          island-tracy = pkgs.island.tracy;
           treefmt = config.treefmt.build.wrapper; # Expose treefmt wrapper to prevent GC
         };
     };

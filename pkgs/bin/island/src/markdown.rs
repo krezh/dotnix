@@ -5,6 +5,10 @@
 use std::{cell::RefCell, collections::HashMap, ops::Range, thread::LocalKey};
 
 const REMEMBERED: usize = 256;
+/// How many styles may open one inside another.
+const DEEPEST: usize = 8;
+/// The most a custom emoji's `name:id>` takes: a 32-character name and a 20-digit id.
+const EMOJI_MOST: usize = 128;
 
 thread_local! {
     static TEXTS: RefCell<HashMap<String, Text>> = RefCell::default();
@@ -466,8 +470,23 @@ fn closing_at(rest: &str, closing: &str) -> Option<usize> {
 }
 
 fn inline(source: &str, style: Style, text: &mut Text) {
+    nest(source, style, text, 0);
+}
+
+/// `depth` styles in, past [`DEEPEST`] the rest is kept as written: a run of nothing but markers
+/// would otherwise open one inside another all the way down.
+fn nest(source: &str, style: Style, text: &mut Text, depth: usize) {
+    if depth > DEEPEST {
+        text.push(source, style);
+        return;
+    }
     let mut plain = String::new();
     let mut at = 0;
+    // Where a search already failed, so text full of `[` or `*` is read once, not once for each.
+    // A marker that found no close from one place finds none from any later place either, and no
+    // `[` before a link's failed `]` can make a link of it.
+    let mut unclosed: [usize; 6] = [usize::MAX; 6];
+    let mut no_link_before = 0;
     let flush = |plain: &mut String, text: &mut Text| {
         text.push(plain, style);
         plain.clear();
@@ -506,11 +525,22 @@ fn inline(source: &str, style: Style, text: &mut Text) {
             at += length;
             continue;
         }
-        if let Some((label, url, length)) = link(rest) {
+        let found = if at < no_link_before {
+            None
+        } else {
+            match link(rest) {
+                Ok(found) => Some(found),
+                Err(failed) => {
+                    no_link_before = failed.map_or(usize::MAX, |end| at + end);
+                    None
+                }
+            }
+        };
+        if let Some((label, url, length)) = found {
             flush(&mut plain, text);
             let index = text.links.len();
             text.links.push(url.to_owned());
-            inline(
+            nest(
                 label,
                 Style {
                     link: Some(index),
@@ -518,6 +548,7 @@ fn inline(source: &str, style: Style, text: &mut Text) {
                     ..style
                 },
                 text,
+                depth + 1,
             );
             at += length;
             continue;
@@ -548,20 +579,29 @@ fn inline(source: &str, style: Style, text: &mut Text) {
                 ..style
             }),
         ];
-        let opened = pairs.into_iter().find_map(|(marker, styled)| {
-            let inner = rest.strip_prefix(marker)?;
-            if marker.len() == 1 && inner.starts_with(char::is_whitespace) {
-                return None;
-            }
-            if marker == "_" && wordy(previous) {
-                return None;
-            }
-            let end = closing_at(inner, marker)?;
-            Some((&inner[..end], styled(style), marker.len() * 2 + end))
-        });
+        let opened = pairs
+            .into_iter()
+            .enumerate()
+            .find_map(|(index, (marker, styled))| {
+                let inner = rest.strip_prefix(marker)?;
+                if marker.len() == 1 && inner.starts_with(char::is_whitespace) {
+                    return None;
+                }
+                if marker == "_" && wordy(previous) {
+                    return None;
+                }
+                if at >= unclosed[index] {
+                    return None;
+                }
+                let Some(end) = closing_at(inner, marker) else {
+                    unclosed[index] = at;
+                    return None;
+                };
+                Some((&inner[..end], styled(style), marker.len() * 2 + end))
+            });
         if let Some((inner, styled, length)) = opened {
             flush(&mut plain, text);
-            inline(inner, styled, text);
+            nest(inner, styled, text, depth + 1);
             at += length;
             continue;
         }
@@ -572,25 +612,28 @@ fn inline(source: &str, style: Style, text: &mut Text) {
     flush(&mut plain, text);
 }
 
-/// `[label](url)`: its label, its URL and its length.
-fn link(rest: &str) -> Option<(&str, &str, usize)> {
-    let inner = rest.strip_prefix('[')?;
-    let label_end = inner.find(']')?;
+/// `[label](url)`: its label, its URL and its length. Not one: where in `rest` the `]` it tried
+/// is, before which no `[` makes a link either, or `None` when no `]` or `)` follows at all.
+fn link(rest: &str) -> Result<(&str, &str, usize), Option<usize>> {
+    let Some(inner) = rest.strip_prefix('[') else {
+        return Err(Some(0));
+    };
+    let label_end = inner.find(']').ok_or(None)?;
+    let tried = Some(1 + label_end);
     if !inner[label_end..].starts_with("](") {
-        return None;
+        return Err(tried);
     }
     let after = &inner[label_end + 2..];
-    let url_end = after.find(')')?;
+    let url_end = after.find(')').ok_or(None)?;
     let url = after[..url_end]
         .trim()
         .trim_start_matches('<')
         .trim_end_matches('>');
     let label = &inner[..label_end];
-    (!label.is_empty() && (url.starts_with("http://") || url.starts_with("https://"))).then_some((
-        label,
-        url,
-        1 + label_end + 2 + url_end + 1,
-    ))
+    if label.is_empty() || !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(tried);
+    }
+    Ok((label, url, 1 + label_end + 2 + url_end + 1))
 }
 
 /// A custom emoji at the start of `rest`, `<:name:id>` or `<a:name:id>`: its name and its length.
@@ -598,7 +641,11 @@ fn custom_emoji(rest: &str) -> Option<(&str, usize)> {
     let inner = rest
         .strip_prefix("<a:")
         .or_else(|| rest.strip_prefix("<:"))?;
-    let end = inner.find('>')?;
+    // Names and ids are short, so look only a little way for the end.
+    let end = inner
+        .bytes()
+        .take(EMOJI_MOST)
+        .position(|byte| byte == b'>')?;
     let (name, id) = inner[..end].split_once(':')?;
     (!name.is_empty() && !id.is_empty() && id.chars().all(|char| char.is_ascii_digit()))
         .then_some((name, rest.len() - inner.len() + end + 1))

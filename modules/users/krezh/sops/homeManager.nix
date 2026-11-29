@@ -24,6 +24,7 @@
           "hetzner/accessSecret" = { };
           "opentodo/token" = { };
           "gotify/token" = { };
+          "proton/calendar" = { };
           "krezh/email" = { };
         };
       };

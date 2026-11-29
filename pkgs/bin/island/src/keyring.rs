@@ -43,10 +43,39 @@ fn random_key() -> Result<Vec<u8>, String> {
     Ok(key)
 }
 
-/// False when the user dismissed it.
-fn run_prompt(connection: &Connection, prompt: &OwnedObjectPath) -> Result<bool, String> {
+/// Why there is no key.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The keyring stayed locked: its prompt was dismissed or left unanswered, or it would have
+    /// had to ask and was told not to.
+    Refused(String),
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// False when the user dismissed it. With `ask` off, a prompt is dismissed unseen and counts as
+/// refused.
+fn run_prompt(
+    connection: &Connection,
+    prompt: &OwnedObjectPath,
+    ask: bool,
+) -> Result<bool, Failure> {
     if none(prompt) {
         return Ok(true);
+    }
+    if !ask {
+        let _ = block_on(async {
+            uncached(connection, SECRETS, prompt.as_str(), PROMPT)
+                .await?
+                .call::<_, _, ()>("Dismiss", &())
+                .await
+        });
+        return Ok(false);
     }
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
@@ -82,7 +111,9 @@ fn run_prompt(connection: &Connection, prompt: &OwnedObjectPath) -> Result<bool,
     });
     match done.recv_timeout(PROMPT_TIMEOUT) {
         Ok(dismissed) => Ok(!dismissed),
-        Err(_) => Err("the keyring prompt was not answered".to_owned()),
+        Err(_) => Err(Failure::Refused(
+            "the keyring prompt was not answered".to_owned(),
+        )),
     }
 }
 
@@ -90,19 +121,20 @@ fn unlock(
     connection: &Connection,
     service: &Proxy<'_>,
     paths: Vec<OwnedObjectPath>,
-) -> Result<(), String> {
+    ask: bool,
+) -> Result<(), Failure> {
     let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
         block_on(service.call("Unlock", &(paths,)))
             .map_err(|error| format!("cannot unlock the keyring: {error}"))?;
-    if run_prompt(connection, &prompt)? {
+    if run_prompt(connection, &prompt, ask)? {
         Ok(())
     } else {
-        Err("the keyring stayed locked".to_owned())
+        Err(Failure::Refused("the keyring stayed locked".to_owned()))
     }
 }
 
-/// Made and stored the first time.
-pub fn database_key() -> Result<Vec<u8>, String> {
+/// Made and stored the first time. With `ask` off, a locked keyring is not asked to unlock.
+pub fn database_key(ask: bool) -> Result<Vec<u8>, Failure> {
     let connection =
         block_on(Connection::session()).map_err(|error| format!("no session bus: {error}"))?;
     let (service, session): (Proxy<'_>, OwnedObjectPath) = block_on(async {
@@ -120,7 +152,7 @@ pub fn database_key() -> Result<Vec<u8>, String> {
     let item = match (unlocked.into_iter().next(), locked.into_iter().next()) {
         (Some(item), _) => Some(item),
         (None, Some(item)) => {
-            unlock(&connection, &service, vec![item.clone()])?;
+            unlock(&connection, &service, vec![item.clone()], ask)?;
             Some(item)
         }
         (None, None) => None,
@@ -139,9 +171,11 @@ pub fn database_key() -> Result<Vec<u8>, String> {
     let collection: OwnedObjectPath = block_on(service.call("ReadAlias", &("default",)))
         .map_err(|error| format!("cannot find the keyring: {error}"))?;
     if none(&collection) {
-        return Err("the keyring has no default collection".to_owned());
+        return Err(Failure::Other(
+            "the keyring has no default collection".to_owned(),
+        ));
     }
-    unlock(&connection, &service, vec![collection.clone()])?;
+    unlock(&connection, &service, vec![collection.clone()], ask)?;
     let key = random_key()?;
     let properties: HashMap<&str, Variant> = HashMap::from([
         (
@@ -166,8 +200,10 @@ pub fn database_key() -> Result<Vec<u8>, String> {
             .await
     })
     .map_err(|error| format!("cannot store the database key: {error}"))?;
-    if !run_prompt(&connection, &prompt)? {
-        return Err("storing the database key was refused".to_owned());
+    if !run_prompt(&connection, &prompt, ask)? {
+        return Err(Failure::Refused(
+            "storing the database key was refused".to_owned(),
+        ));
     }
     info!("made a new database key and stored it in the keyring");
     Ok(key)

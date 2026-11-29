@@ -1,11 +1,12 @@
 use super::{
-    mpris::{self, Control, Player, Track},
-    spectrum,
+    mpris::{self, Control, Player, Players},
+    spectrum::{self, Shown},
 };
-use crate::features::Feed;
+use crate::{features::Feed, sync::Watching};
 
 pub struct Media {
     player: Option<Player>,
+    spectrum: Shown,
 }
 
 impl Media {
@@ -15,12 +16,22 @@ impl Media {
         }
     }
 
-    pub(super) fn start(feed: Feed<Option<Track>>) -> Self {
-        if feed.wants_live() {
-            spectrum::start(feed.clone());
-        }
+    /// The panel's spectrum now.
+    pub(super) fn levels(&self) -> Vec<f32> {
+        self.spectrum.levels()
+    }
+
+    /// Measures the panel's spectrum until dropped.
+    pub(super) fn watch(&self) -> Watching {
+        self.spectrum.watch()
+    }
+
+    pub(super) fn start(feed: Feed<Players>) -> Self {
+        let shown = Shown::default();
+        spectrum::start(feed.clone(), shown.clone());
         Self {
             player: mpris::start(feed),
+            spectrum: shown,
         }
     }
 }

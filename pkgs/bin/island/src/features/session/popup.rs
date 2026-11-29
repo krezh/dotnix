@@ -141,6 +141,7 @@ impl Session {
             on_change: None,
             label: None,
             thin: true,
+            bars: None,
         });
         let failed = matches!(leaving.phase, Phase::Failed(_));
         let cancel = IconButton::text("Cancel", false, p.call::<Self>(Self::cancel));
