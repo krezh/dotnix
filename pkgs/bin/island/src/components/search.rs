@@ -18,6 +18,8 @@ use crate::{
 };
 
 pub const SELECTION_SPRING: SpringConfig = SpringConfig::new(560.0, 47.3, 1.0);
+/// Critically damped and quicker, so a selection the pointer moves keeps up with it.
+pub const POINTED_SPRING: SpringConfig = SpringConfig::new(1100.0, 66.4, 1.0);
 
 /// A group label takes half a row's place, so two take one row's.
 pub const SECTION_SHARE: f32 = 0.5;
@@ -115,6 +117,8 @@ pub struct SearchView {
     /// line up however many are in view.
     pub pictures: bool,
     pub on_scroll: Scroll,
+    /// The pointer, not the keys, moved the selection last, so it follows quicker.
+    pub pointed: bool,
     pub preview: Option<SearchPreview>,
     /// As wide as what holds it, such as a card beside what is picked in it.
     pub fill: bool,

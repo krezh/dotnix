@@ -29,7 +29,7 @@ impl Default for Settings {
     }
 }
 
-const DEFAULT_SYNC_SECONDS: u64 = 30;
+const DEFAULT_SYNC_SECONDS: u64 = 120;
 
 impl Settings {
     pub fn sync_interval(&self) -> Option<Duration> {

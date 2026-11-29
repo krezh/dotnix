@@ -17,8 +17,8 @@ const SPECTRUM_H: f32 = 16.0;
 pub(super) const MEDIA: &str = "media";
 pub(super) const VISUALIZER: &str = "visualizer";
 
-fn playing(state: &Option<Track>) -> bool {
-    state.as_ref().is_some_and(|track| track.playing)
+fn playing(track: Option<&Track>) -> bool {
+    track.is_some_and(|track| track.playing)
 }
 
 fn tip(track: &Track) -> String {
@@ -67,10 +67,10 @@ impl Media {
     }
 }
 
-pub(super) fn present(widget: &str, state: &Option<Track>) -> bool {
+pub(super) fn present(widget: &str, track: Option<&Track>) -> bool {
     match widget {
-        VISUALIZER => playing(state),
-        _ => state.is_some(),
+        VISUALIZER => playing(track),
+        _ => track.is_some(),
     }
 }
 
@@ -81,13 +81,13 @@ pub(super) fn rest_width(widget: &str, spacing: f32) -> f32 {
     }
 }
 
-pub(super) fn widget(widget: &str, state: &Option<Track>, w: &WidgetCx<'_>) -> Option<BarWidget> {
+pub(super) fn widget(widget: &str, track: Option<&Track>, w: &WidgetCx<'_>) -> Option<BarWidget> {
     match widget {
-        VISUALIZER => playing(state).then(|| Media::spectrum(w)),
-        _ => Some(Media::now_playing(state.as_ref(), w)),
+        VISUALIZER => playing(track).then(|| Media::spectrum(w)),
+        _ => Some(Media::now_playing(track, w)),
     }
 }
 
-pub(super) fn glow<'a>(state: &'a Option<Track>, live: &'a [f32]) -> Option<&'a [f32]> {
-    playing(state).then_some(live)
+pub(super) fn glow<'a>(track: Option<&Track>, live: &'a [f32]) -> Option<&'a [f32]> {
+    playing(track).then_some(live)
 }

@@ -1,4 +1,5 @@
-//! How a feature's worker reaches the islands: its state, live levels, events and settings.
+//! How a feature's worker reaches the islands: its state, live levels, events, panel readings and
+//! settings.
 
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
@@ -16,6 +17,7 @@ pub struct Feed<S, E = ()> {
     pub(super) sender: UnboundedSender<S>,
     pub(super) live: Option<UnboundedSender<Vec<f32>>>,
     pub(super) events: Option<UnboundedSender<E>>,
+    pub(super) moved: Option<UnboundedSender<()>>,
     pub(super) settings: Option<toml::Value>,
 }
 
@@ -26,6 +28,7 @@ impl<S, E> Clone for Feed<S, E> {
             sender: self.sender.clone(),
             live: self.live.clone(),
             events: self.events.clone(),
+            moved: self.moved.clone(),
             settings: self.settings.clone(),
         }
     }
@@ -60,6 +63,7 @@ impl<S: Send + 'static, E: Send + 'static> Feed<S, E> {
             sender,
             live: None,
             events: None,
+            moved: None,
             settings: None,
         }
     }
@@ -89,6 +93,14 @@ impl<S: Send + 'static, E: Send + 'static> Feed<S, E> {
         self.live
             .as_ref()
             .is_some_and(|live| live.unbounded_send(levels).is_ok())
+    }
+
+    /// What its panel shows moved without new state, such as levels measured only for the panel,
+    /// so the panel is drawn again as each reading arrives rather than on a timer of its own.
+    pub fn panel_moved(&self) -> bool {
+        self.moved
+            .as_ref()
+            .is_some_and(|moved| moved.unbounded_send(()).is_ok())
     }
 
     pub fn supervise(self, mut run: impl FnMut(&Feed<S, E>) -> Ended + Send + 'static) {

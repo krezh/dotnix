@@ -46,7 +46,7 @@ fn the_newest_recent_notification_is_offered() {
         arrived("GitHub", "Build failed", now - Duration::from_secs(60)),
         arrived("Mail", "Older", now - Duration::from_secs(120)),
     ]);
-    let offered = newest(&state, now).unwrap();
+    let offered = newest(&state, now, |_| false).unwrap();
     assert_eq!(offered.from, "Notification · GitHub");
     assert_eq!(offered.question, "What does this mean: “Build failed”");
 }
@@ -54,13 +54,24 @@ fn the_newest_recent_notification_is_offered() {
 #[test]
 fn old_private_or_empty_ones_are_not() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
-    let old = with(vec![arrived("GitHub", "Build failed", now - Duration::from_secs(3_600))]);
-    assert!(newest(&old, now).is_none());
+    let old = with(vec![arrived(
+        "GitHub",
+        "Build failed",
+        now - Duration::from_secs(3_600),
+    )]);
+    assert!(newest(&old, now, |_| false).is_none());
     let empty = with(vec![arrived("GitHub", " ", now)]);
-    assert!(newest(&empty, now).is_none());
+    assert!(newest(&empty, now, |_| false).is_none());
     let private = State {
         private: true,
         ..with(vec![arrived("GitHub", "Build failed", now)])
     };
-    assert!(newest(&private, now).is_none());
+    assert!(newest(&private, now, |_| false).is_none());
+}
+
+#[test]
+fn a_private_app_is_not_offered() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+    let state = with(vec![arrived("Signal", "Hi", now - Duration::from_secs(60))]);
+    assert!(newest(&state, now, |notification| notification.app == "Signal").is_none());
 }

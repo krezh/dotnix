@@ -26,6 +26,8 @@
     {
       homeModules.island.features.ai.claudeCode.statusLine =
         "${pkgs.claude-usage-bar}/bin/claude-usage-bar";
+      # The wrapper fetches MCP secrets from Infisical first, which can hang in island's service.
+      homeModules.island.features.ai.renewCommand = lib.getExe llm-agents-nix.claude-code;
 
       programs.claude-code = {
         enable = true;

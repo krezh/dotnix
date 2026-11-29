@@ -8,6 +8,7 @@ use std::{
 
 use libpulse_binding::{
     context::{Context, introspect::Introspector},
+    sample::Spec,
     volume::{ChannelVolumes, Volume},
 };
 
@@ -77,11 +78,21 @@ impl Drop for Watch {
     }
 }
 
-pub fn volumes(channels: u8, value: f32) -> ChannelVolumes {
-    let mut volume = ChannelVolumes::default();
+/// `levels` scaled so the loudest channel is at `value`, keeping the balance between them.
+pub fn volumes(levels: &[u32], value: f32) -> ChannelVolumes {
     let raw = (value.clamp(0.0, 1.0) * Volume::NORMAL.0 as f32).round() as u32;
-    volume.set(channels.max(1), Volume(raw));
+    let count = levels.len().clamp(1, Spec::CHANNELS_MAX.into()) as u8;
+    let mut volume = ChannelVolumes::default();
+    volume.set(count, Volume::MUTED);
+    for (channel, level) in volume.get_mut().iter_mut().zip(levels) {
+        *channel = Volume(*level);
+    }
+    volume.scale(Volume(raw));
     volume
+}
+
+pub fn raw_levels(volume: &ChannelVolumes) -> Vec<u32> {
+    volume.get().iter().map(|level| level.0).collect()
 }
 
 pub fn stepped(current: f32, delta: f32) -> f32 {
@@ -168,7 +179,8 @@ fn set_volume(
     };
     device.volume = value.clamp(0.0, 1.0);
     intents.remember(device.name.clone()).volume = Some(device.volume);
-    let volume = volumes(device.channels, device.volume);
+    let volume = volumes(&device.levels, device.volume);
+    device.levels = raw_levels(&volume);
     match target {
         Target::Output => drop(introspect.set_sink_volume_by_name(&device.name, &volume, None)),
         Target::Input => drop(introspect.set_source_volume_by_name(&device.name, &volume, None)),
@@ -224,7 +236,9 @@ pub fn apply(
             };
             app.volume = value.clamp(0.0, 1.0);
             intents.remember(app_key(index)).volume = Some(app.volume);
-            drop(introspect.set_sink_input_volume(index, &volumes(app.channels, app.volume), None));
+            let volume = volumes(&app.levels, app.volume);
+            app.levels = raw_levels(&volume);
+            drop(introspect.set_sink_input_volume(index, &volume, None));
         }
         Request::ToggleAppMute(index) => {
             let Some(app) = state.playing.iter_mut().find(|app| app.index == index) else {

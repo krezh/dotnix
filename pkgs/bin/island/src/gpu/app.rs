@@ -171,6 +171,13 @@ impl Dispatch<WpPresentationFeedback, wl_surface::WlSurface> for Scales {
         } = event
         {
             let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+            tracing::trace!(
+                target: "island::frames",
+                surface = surface.id().protocol_id(),
+                at_ns = seconds * 1_000_000_000 + u64::from(tv_nsec),
+                refresh,
+                "on screen"
+            );
             state.shown.push((
                 surface.clone(),
                 Shown {
@@ -390,6 +397,7 @@ impl App {
     }
 
     /// Keeps the pointer's look to what it is over.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn sync_cursor(&mut self) {
         let Some((serial, shown)) = self.cursor_at else {
             return;
@@ -417,6 +425,7 @@ impl App {
         self.cursor_at = Some((serial, Some(wanted)));
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn sync_covers(&mut self, qh: &QueueHandle<Self>) {
         let held = self.grabbed.as_ref().map(|(held, _)| held.clone());
         let grabbing: Vec<(wl_output::WlOutput, Grab)> = self
@@ -469,6 +478,7 @@ impl App {
 
     /// Gives each island the whole of its screen while it stands off the bar, keeping the room it
     /// keeps clear at the top, and its own room across the top again once it is back.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn sync_screens(&mut self) {
         for island in &mut self.islands {
             let wanted = island.stand.wants_screen();
@@ -536,6 +546,7 @@ impl App {
         Ok(report::opened(name, view, island.stage.output(), open).into())
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn answer(&mut self, asked: Asked) {
         let Asked { control, answer } = asked;
         let reply: Result<Reply, String> = match control {
@@ -575,6 +586,7 @@ impl App {
         }
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn set_workspaces(&mut self, snapshot: Snapshot) {
         self.workspaces = Some(snapshot.clone());
         for island in &mut self.islands {
@@ -614,6 +626,12 @@ impl Frontend for App {
     fn live(&mut self, name: &'static str) {
         for island in &mut self.islands {
             island.feature_live(name);
+        }
+    }
+
+    fn panel_moved(&mut self, name: &'static str) {
+        for island in &mut self.islands {
+            island.panel_moved(name);
         }
     }
 }
@@ -662,6 +680,11 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        tracing::trace!(
+            target: "island::frames",
+            surface = surface.id().protocol_id(),
+            "frame callback"
+        );
         if let Some(island) = self.island_of(surface) {
             island.turn.answered();
         }
@@ -1162,7 +1185,12 @@ pub fn run(
 
     let layout = config.layout.clone();
     let (started, mut arrivals): (Features, Arrivals) = features::start(
-        |name| layout.widgets().any(|widget| widget.0 == name),
+        |name| {
+            layout
+                .widgets()
+                .chain(layout.rim)
+                .any(|widget| widget.0 == name)
+        },
         config.glow > 0.0,
         &config.features,
     );
@@ -1218,6 +1246,7 @@ pub fn run(
     let mut glyphs_pending = true;
 
     loop {
+        let turn = tracing::trace_span!("turn").entered();
         queue
             .dispatch_pending(&mut app)
             .map_err(|error| format!("the Wayland connection failed: {error}"))?;
@@ -1292,15 +1321,17 @@ pub fn run(
             island.poll_menu(&mut cx);
             island.tick(now);
         }
-        if app.painter.reclaim(now) {
+        if app.painter.reclaim(now, app.gpu.as_mut()) {
             for island in &mut app.islands {
                 island.forget_atlas();
             }
         }
         laps.lap("before");
+        let mut drew = false;
         if let Some(gpu) = &app.gpu {
             for island in &mut app.islands {
                 if island.wants_frame() {
+                    drew = true;
                     let surface = island.layer.wl_surface();
                     if island.turn.start() {
                         surface.frame(&qh, FrameCallbackData(surface.clone()));
@@ -1312,7 +1343,26 @@ pub fn run(
                 }
             }
         }
+        if drew {
+            crate::tracy::frame();
+        } else if let Some(gpu) = &app.gpu {
+            for island in &mut app.islands {
+                if island.warm_next(&app.glyphs, &mut app.painter, gpu) {
+                    break;
+                }
+            }
+        }
         laps.lap("draw");
+        if app.gpu.as_ref().is_some_and(Gpu::lost) {
+            warn!("opening the graphics device again");
+            for island in &mut app.islands {
+                island.surface = None;
+                island.forget_atlas();
+            }
+            app.painter.empty();
+            app.gpu = None;
+            continue;
+        }
         app.sync_screens();
         app.sync_covers(&qh);
         app.sync_cursor();
@@ -1338,6 +1388,7 @@ pub fn run(
             .chain(app.repeat.as_ref().map(|repeat| repeat.at))
             .chain(app.painter.reclaim_at())
             .min();
+        drop(turn);
         wait(
             (&mut queue, &mut app),
             (&mut scale_queue, &mut scales),

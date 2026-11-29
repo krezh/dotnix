@@ -101,13 +101,37 @@ impl Device {
     }
 }
 
-/// A device asking island about pairing, through the agent.
+/// A device asking island something, through the agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asking {
     pub id: u64,
     pub device: String,
-    pub code: String,
-    /// The code shows on the device as well, and pairing waits for it to be confirmed here;
-    /// otherwise it is typed on the device.
-    pub confirm: bool,
+    pub question: Question,
+}
+
+/// What a device asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// A code to type on the device.
+    Type(String),
+    /// A code the device shows as well, which pairing waits on being confirmed here.
+    Compare(String),
+    /// To pair, with no code to compare.
+    Pair,
+    /// A device not trusted asking to use a service, such as "Input".
+    Service(String),
+}
+
+impl Question {
+    /// Whether it waits for an answer here, rather than only showing something.
+    pub fn waits(&self) -> bool {
+        !matches!(self, Question::Type(_))
+    }
+
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            Question::Type(code) | Question::Compare(code) => Some(code),
+            Question::Pair | Question::Service(_) => None,
+        }
+    }
 }

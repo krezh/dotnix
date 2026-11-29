@@ -99,7 +99,7 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
                     clipboard.request(Request::Select { id, paste: true });
                     ui.collapse();
                 }),
-                on_hover: p.on_local::<Clipboard>(move |_, picker| picker.select(position, layout)),
+                on_hover: p.on_local::<Clipboard>(move |_, picker| picker.point(position, layout)),
             }
         })
         .collect();
@@ -112,6 +112,7 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
                 label: filter.label().into(),
                 glyph: None,
                 count: Some(count.to_string().into()),
+                dot: None,
             })
             .collect(),
         selected: FILTERS
@@ -157,6 +158,7 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
             on_scroll: p.on_local_with::<Clipboard, i32>(move |_, picker, rows| {
                 picker.scroll(rows, layout);
             }),
+            pointed: picker.selection.pointed,
             preview: Some(preview),
             fill: false,
             compact: false,

@@ -20,6 +20,7 @@ use crate::{
     control::{Reply, Row},
     key::{Key, Modifier},
     panel::{Mark, PanelView},
+    rim::Rim,
 };
 
 /// Something a feature sent, ready for the frontend to apply.
@@ -61,6 +62,10 @@ impl<F: Surface> Instance<F> {
         frontend.live(F::NAME);
     }
 
+    fn panel_moved(&self, (): (), frontend: &mut dyn Frontend) {
+        frontend.panel_moved(F::NAME);
+    }
+
     fn event(&self, event: F::Event, frontend: &mut dyn Frontend) {
         self.feature
             .event(event, &mut Islands::new(F::NAME, frontend));
@@ -81,8 +86,11 @@ pub trait AnyFeature {
     fn rest_width(&self, widget: &str, spacing: f32) -> f32;
     fn widget(&self, widget: &str, snapshot: &dyn Any, w: &mut WidgetCx<'_>) -> Option<BarWidget>;
     fn glow(&self) -> Option<Vec<f32>>;
+    fn rim(&self, local: &dyn AnyLocal) -> Option<Rim>;
+    fn rim_scrolled(&self, delta: f32);
     fn panel<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
     fn panel_opened(&self) -> Option<Box<dyn Any>>;
+    fn local_opened(&self, local: &mut dyn AnyLocal);
     fn dashboard_opened(&self) -> Option<Box<dyn Any>>;
     fn popup<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
     fn elapse(&self, local: &mut dyn AnyLocal, hovered: bool);
@@ -138,6 +146,15 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
         F::glow(&self.state.borrow(), &self.live.borrow()).map(<[f32]>::to_vec)
     }
 
+    fn rim(&self, local: &dyn AnyLocal) -> Option<Rim> {
+        let local = local.as_any().downcast_ref::<F::Local>()?;
+        F::rim(&self.state.borrow(), local)
+    }
+
+    fn rim_scrolled(&self, delta: f32) {
+        self.feature.rim_scrolled(delta);
+    }
+
     fn panel<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView> {
         F::PANEL?;
         p.instance = Some(self.clone());
@@ -146,6 +163,12 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
 
     fn panel_opened(&self) -> Option<Box<dyn Any>> {
         self.feature.panel_opened()
+    }
+
+    fn local_opened(&self, local: &mut dyn AnyLocal) {
+        if let Some(local) = local.as_any_mut().downcast_mut::<F::Local>() {
+            F::local_opened(&self.state.borrow(), local);
+        }
     }
 
     fn dashboard_opened(&self) -> Option<Box<dyn Any>> {
@@ -314,7 +337,9 @@ pub(super) fn start_one<F: Surface>(
     let (sender, states) = unbounded();
     let (events, arrived) = unbounded();
     let mut feed = Feed::new(F::NAME, sender);
+    let (moved, moves) = unbounded();
     feed.events = Some(events);
+    feed.moved = Some(moved);
     feed.settings = settings;
     let levels = live.then(|| {
         let (sender, levels) = unbounded();
@@ -327,6 +352,7 @@ pub(super) fn start_one<F: Surface>(
     }
     arrivals.push(arriving(&instance, states, Instance::set_state));
     arrivals.push(arriving(&instance, arrived, Instance::event));
+    arrivals.push(arriving(&instance, moves, Instance::panel_moved));
     debug!(feature = F::NAME, "feature started");
     Rc::new(instance)
 }

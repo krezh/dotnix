@@ -111,10 +111,7 @@
           opts =
             (optional (mount.nfsVersion != null) "vers=${mount.nfsVersion}")
             ++ [
-              "rsize=8192"
-              "wsize=8192"
               "hard"
-              "timeo=10"
               "retrans=2"
               "noatime"
               "async"

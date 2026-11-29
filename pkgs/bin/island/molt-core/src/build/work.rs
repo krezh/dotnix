@@ -152,7 +152,12 @@ impl WorkPlan {
                 path,
                 WorkItem {
                     state,
-                    detail: activity.detail.clone().unwrap_or_default(),
+                    detail: activity
+                        .detail
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned(),
                     started: activity.started,
                     took: None,
                     bytes: (activity.done, activity.expected),
@@ -259,6 +264,23 @@ impl WorkPlan {
         self.items
             .iter()
             .filter(|(_, item)| item.state == WorkState::Building)
+            .map(|(path, _)| path.as_str())
+    }
+
+    /// Derivations built here, not fetched.
+    pub fn built(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|(path, item)| item.state == WorkState::Done && path.ends_with(".drv"))
+            .count()
+    }
+
+    /// The build that started last of those in flight.
+    pub fn newest_building(&self) -> Option<&str> {
+        self.items
+            .iter()
+            .filter(|(_, item)| item.state == WorkState::Building)
+            .max_by_key(|(path, item)| (item.started, path.as_str()))
             .map(|(path, _)| path.as_str())
     }
 

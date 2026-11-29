@@ -1,7 +1,13 @@
 //! What the kernel says about the network without asking for privileges: byte counters, the
 //! wireless link, sockets, listening ports and routes.
 
-use std::{collections::HashMap, fs, net::Ipv4Addr, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    net::Ipv4Addr,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use super::state::{Port, Route, Sockets};
 use crate::sys::read_u64;
@@ -223,6 +229,29 @@ fn services() -> HashMap<(u16, &'static str), String> {
     names
 }
 
+/// Which app holds each socket, by inode, kept between readings: every process's descriptors are
+/// read again only for a socket not yet known, and at most every [`OWNERS_EVERY`].
+#[derive(Default)]
+pub struct Owners {
+    known: HashMap<u64, String>,
+    scanned: Option<Instant>,
+}
+
+const OWNERS_EVERY: Duration = Duration::from_secs(30);
+
+impl Owners {
+    fn of(&mut self, inodes: &HashSet<u64>) -> &HashMap<u64, String> {
+        let unknown = inodes.iter().any(|inode| !self.known.contains_key(inode));
+        let due = self.scanned.is_none_or(|at| at.elapsed() >= OWNERS_EVERY);
+        if unknown && due {
+            self.known = owners();
+            self.scanned = Some(Instant::now());
+        }
+        self.known.retain(|inode, _| inodes.contains(inode));
+        &self.known
+    }
+}
+
 /// Which app holds each socket, by inode, for the processes island may look into.
 fn owners() -> HashMap<u64, String> {
     let mut owners = HashMap::new();
@@ -262,10 +291,16 @@ fn owners() -> HashMap<u64, String> {
     owners
 }
 
-pub fn sockets_and_ports() -> (Sockets, Vec<Port>) {
+pub fn sockets_and_ports(owners: &mut Owners) -> (Sockets, Vec<Port>) {
     let tcp = read_sockets(&["tcp", "tcp6"]);
     let udp = read_sockets(&["udp", "udp6"]);
-    let owners = owners();
+    let wanted: HashSet<u64> = tcp
+        .iter()
+        .filter(|socket| matches!(socket.state, ESTABLISHED | LISTEN))
+        .chain(udp.iter().filter(|socket| socket.state == UDP_OPEN))
+        .map(|socket| socket.inode)
+        .collect();
+    let owners = owners.of(&wanted);
     let services = services();
     let app = |inode: u64, port: u16, protocol: &'static str| {
         owners

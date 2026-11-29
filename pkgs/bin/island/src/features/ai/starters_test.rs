@@ -2,7 +2,10 @@ use super::{shown, *};
 use crate::features::ai::settings::{Chat, OwnStarter};
 
 fn labels(starters: &[Starter]) -> Vec<&str> {
-    starters.iter().map(|starter| starter.label.as_str()).collect()
+    starters
+        .iter()
+        .map(|starter| starter.label.as_str())
+        .collect()
 }
 
 fn own(label: &str, apps: &[&str]) -> OwnStarter {

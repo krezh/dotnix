@@ -1135,7 +1135,6 @@
         "steam-config-nix": "steam-config-nix",
         "treefmt-nix": "treefmt-nix_3",
         "umbriel": "umbriel",
-        "undo": "undo",
         "xilo": "xilo",
         "zen-browser": "zen-browser"
       }
@@ -1453,26 +1452,6 @@
       "original": {
         "owner": "noctalia-dev",
         "repo": "umbriel",
-        "type": "github"
-      }
-    },
-    "undo": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1786355935,
-        "narHash": "sha256-I/lR05R1sx+VyQ6uVyx6BIRcF8K6T1WPOBI1Zo1dCNs=",
-        "owner": "edaywalid",
-        "repo": "undo",
-        "rev": "513536e2a4218b9f7ad22f16ceb88ab6c2e89292",
-        "type": "github"
-      },
-      "original": {
-        "owner": "edaywalid",
-        "repo": "undo",
         "type": "github"
       }
     },

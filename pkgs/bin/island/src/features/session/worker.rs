@@ -1,5 +1,6 @@
-//! Leaving the session on a thread of its own: finding the open apps, closing them as Hyprland and
-//! their processes say they have gone, then, after the island has switched off, the action.
+//! Leaving the session on a thread of its own: asking logind whether the action is allowed now,
+//! finding the open apps, closing them as Hyprland and their processes say they have gone, then,
+//! after the island has switched off, the action.
 
 use std::{
     collections::HashMap,
@@ -140,7 +141,13 @@ fn run(
         });
     });
     info!(action = action.word(), rehearsal, "leaving the session");
-    let ended = match Apps::find() {
+    let asks_logind = settings.commands.of(action).is_empty() && action != Action::Logout;
+    let allowed = if asks_logind && !rehearsal {
+        logind::allowed(action)
+    } else {
+        Ok(())
+    };
+    let ended = match allowed.and_then(|()| Apps::find()) {
         Ok(apps) => {
             let rows: Vec<App> = apps
                 .open()

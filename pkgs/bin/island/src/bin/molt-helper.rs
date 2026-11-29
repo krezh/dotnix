@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use molt_core::command::{self, OutputLimits};
@@ -168,6 +168,10 @@ fn activate_request(
         ));
     }
     eprintln!("molt-helper: prior_profile_target={}", prior.display());
+    if cancellation.flag.load(Ordering::Relaxed) {
+        return Err(command::CANCELLED.to_owned());
+    }
+    let committed = AtomicBool::new(false);
     let deadline = Instant::now() + ACTIVATION_TIMEOUT;
 
     set_profile(
@@ -176,7 +180,7 @@ fn activate_request(
         &closure,
         "setting the requested system profile",
         deadline.saturating_duration_since(Instant::now()),
-        &cancellation.flag,
+        &committed,
     )?;
     let mut activation = Command::new(closure.join("bin/switch-to-configuration"));
     activation.arg(mode.action());
@@ -184,7 +188,7 @@ fn activate_request(
         &mut activation,
         "activation",
         deadline.saturating_duration_since(Instant::now()),
-        &cancellation.flag,
+        &committed,
     ) {
         eprintln!(
             "molt-helper: activation mode={} outcome=failure error={activation_error}",
@@ -196,7 +200,7 @@ fn activate_request(
             &prior,
             "restoring the prior system profile",
             ROLLBACK_TIMEOUT,
-            &AtomicBool::new(false),
+            &committed,
         ) {
             Ok(()) => {
                 eprintln!(
@@ -655,6 +659,39 @@ mod tests {
         let error = fixture.activate().unwrap_err();
         assert!(error.contains("rollback to"));
         assert!(error.contains("failed"));
+        assert_eq!(
+            fs::canonicalize(&fixture.paths.profile).unwrap(),
+            fixture.requested
+        );
+    }
+
+    #[test]
+    fn cancelled_before_activation_leaves_the_profile() {
+        let fixture = ActivationFixture::new(true, true);
+        cancellation::cancel("f1a-1", &fixture.paths.cancellation_directory).unwrap();
+        let error = fixture.activate().unwrap_err();
+        assert_eq!(error, command::CANCELLED);
+        assert!(!fixture.root.join("activation-arguments").exists());
+        assert_eq!(
+            fs::canonicalize(&fixture.paths.profile).unwrap(),
+            fixture.prior
+        );
+    }
+
+    #[test]
+    fn cancel_during_activation_lets_it_finish() {
+        let fixture = ActivationFixture::new(true, true);
+        let marker = fixture.paths.cancellation_directory.join("f1a-1");
+        write_executable_script(
+            &fixture.requested.join("bin/switch-to-configuration"),
+            &format!(
+                "printf '%s\\n' \"$*\" > \"{}\"\n: > \"{}\"\nsleep 0.3\nexit 0",
+                fixture.root.join("activation-arguments").display(),
+                marker.display()
+            ),
+        );
+        fixture.activate().unwrap();
+        assert_eq!(fixture.activation_arguments(), "switch");
         assert_eq!(
             fs::canonicalize(&fixture.paths.profile).unwrap(),
             fixture.requested

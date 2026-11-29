@@ -217,31 +217,55 @@ fn security(flags: u32, wpa: u32, rsn: u32) -> Security {
     }
 }
 
-type Properties = HashMap<String, OwnedValue>;
+pub type Properties = HashMap<String, OwnedValue>;
 
-/// Every object NetworkManager exports, with each interface's properties, as one call gives them.
-struct Tree(HashMap<OwnedObjectPath, HashMap<String, Properties>>);
+/// Every object NetworkManager exports, by path, with each interface's properties, as one call
+/// gives them.
+struct Tree(HashMap<String, HashMap<String, Properties>>);
 
 impl Tree {
     async fn read(connection: &Connection) -> zbus::Result<Self> {
-        uncached(connection, NM, TREE_PATH, OBJECT_MANAGER)
-            .await?
-            .call("GetManagedObjects", &())
-            .await
-            .map(Self)
+        let objects: HashMap<OwnedObjectPath, HashMap<String, Properties>> =
+            uncached(connection, NM, TREE_PATH, OBJECT_MANAGER)
+                .await?
+                .call("GetManagedObjects", &())
+                .await?;
+        Ok(Self(
+            objects
+                .into_iter()
+                .map(|(path, interfaces)| (path.as_str().to_owned(), interfaces))
+                .collect(),
+        ))
     }
 
     fn properties(&self, path: &str, interface: &str) -> Option<&Properties> {
-        self.0
-            .iter()
-            .find(|(at, _)| at.as_str() == path)?
-            .1
-            .get(interface)
+        self.0.get(path)?.get(interface)
     }
 
     fn get<T: TryFrom<OwnedValue>>(&self, path: &str, interface: &str, name: &str) -> Option<T> {
         owned(self.properties(path, interface)?.get(name))
     }
+}
+
+/// What an access point's change said, when it is only how strong it is or when it was last
+/// seen, which island follows without reading everything again.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Seen {
+    Strength(u8),
+    Nothing,
+}
+
+/// From a `PropertiesChanged` signal's interface, changed and invalidated properties.
+pub fn seen(interface: &str, changed: &Properties, invalidated: &[String]) -> Option<Seen> {
+    let quiet = interface == ACCESS_POINT
+        && invalidated.is_empty()
+        && changed
+            .keys()
+            .all(|name| matches!(name.as_str(), "Strength" | "LastSeen"));
+    if !quiet {
+        return None;
+    }
+    Some(owned(changed.get("Strength")).map_or(Seen::Nothing, Seen::Strength))
 }
 
 fn access_point(tree: &Tree, path: &str) -> Option<AccessPoint> {

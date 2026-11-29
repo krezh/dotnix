@@ -35,6 +35,7 @@ struct Login {
 }
 
 pub(super) fn fetch(
+    program: &str,
     publish_cached: impl FnOnce(Option<String>, Option<Provider>),
 ) -> Result<SourceReport, Failure> {
     let now = time::now_ms();
@@ -63,7 +64,7 @@ pub(super) fn fetch(
         });
     publish_cached(identity, snapshot);
     if login.check_expiry(now).is_err() {
-        login = renew(now)?;
+        login = renew(program, now)?;
         // Account identity must survive token refreshes, including environment-token logins.
         identify(&AGENT, &mut login)?;
     }
@@ -142,9 +143,9 @@ impl Login {
 }
 
 /// Has Claude Code renew an expired login: checking its auth status refreshes the OAuth token and
-/// rewrites the credentials file, which is then read again.
-fn renew(now: i64) -> Result<Login, String> {
-    match run::output("claude", &["auth", "status", "--json"], TIMEOUT) {
+/// rewrites the credentials file, which is then read again. `program` is that Claude Code.
+fn renew(program: &str, now: i64) -> Result<Login, String> {
+    match run::output(program, &["auth", "status", "--json"], TIMEOUT) {
         Ok(output) if output.success => {}
         Ok(output) => tracing::warn!(
             "cannot renew Claude login: claude auth status failed: {}",
@@ -295,7 +296,10 @@ fn apply_profile(login: &mut Login, profile: &Value) {
         .to_owned();
     if login.plan.is_empty() {
         let tier = text(organization, "rate_limit_tier").unwrap_or("");
-        login.plan = tier.strip_prefix("default_claude_").unwrap_or(tier).to_owned();
+        login.plan = tier
+            .strip_prefix("default_claude_")
+            .unwrap_or(tier)
+            .to_owned();
     }
 }
 
@@ -363,7 +367,9 @@ fn user_agent() -> String {
         })
         .map_or_else(
             |error| {
-                tracing::warn!("cannot read Claude Code version; saved resets stay hidden: {error}");
+                tracing::warn!(
+                    "cannot read Claude Code version; saved resets stay hidden: {error}"
+                );
                 own.to_owned()
             },
             |version| format!("claude-cli/{version} (external, cli)"),
@@ -677,13 +683,13 @@ fn request_id() -> String {
     format!("island-{nanos:x}-{:x}-{count:x}", std::process::id())
 }
 
-/// Spends `grant`, saying why not when Claude refuses it.
-pub(in crate::features::ai) fn redeem(grant: &Grant) -> Result<(), String> {
+/// Spends `grant`, saying why not when Claude refuses it. `program` renews an expired login.
+pub(in crate::features::ai) fn redeem(grant: &Grant, program: &str) -> Result<(), String> {
     let now = time::now_ms();
     let mut login = discover()?;
     identify(&AGENT, &mut login).map_err(|failure| failure.message)?;
     if login.check_expiry(now).is_err() {
-        login = renew(now)?;
+        login = renew(program, now)?;
         identify(&AGENT, &mut login).map_err(|failure| failure.message)?;
     }
     if !valid_id(&login.organization_id, 128) {

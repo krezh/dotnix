@@ -20,15 +20,15 @@ use crate::{
     components::{
         card::{self, Look as FrameLook},
         item::{self, Item, Lead, Tint, Trail, TrailButton},
-        stack::{self, Card as StackCard, Note, Peeks, Scroll, Stack},
+        stack::{self, Card as StackCard, Empty, Note, Peeks, Scroll, Stack},
         text,
     },
     features::PanelCx,
     markdown,
     panel::SharedString,
     panel::{
-        self, Block, ButtonRow, Countdown, FrameView, Handler, IconButton, Mark, Text, TextStyle,
-        Tone,
+        self, Block, ButtonRow, Countdown, EmptyView, FrameView, Handler, IconButton, Mark, Text,
+        TextStyle, Tone,
     },
     spring::SpringConfig,
     theme::{CRITICAL, PEACH, SAPPHIRE, SUBTEXT1, app_color},
@@ -453,15 +453,15 @@ fn head(app: &str, count: usize, via: Option<&str>, open: bool, look: HeadLook) 
 /// `looks` is in the order of `rows.rows()`. States its own size from the cards' known heights
 /// rather than being measured, and scrolls past the most it shows. Cards folded behind another
 /// are drawn first, the furthest back first, so the front one covers them.
-pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: &'static str) -> Block {
+pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block {
     let empty = rows.is_empty().then(|| {
         let outgoing = rows
             .rows()
             .iter()
             .map(|row| row.fold.value().clamp(0.0, 1.0))
             .fold(0.0, f32::max);
-        Note {
-            text: empty.into(),
+        Empty {
+            view: empty,
             opacity: 1.0 - outgoing,
         }
     });
@@ -538,15 +538,15 @@ fn day_label(day: chrono::NaiveDate) -> String {
 
 /// `looks` is in the order of `list.rows()`, `None` for a day's heading. One dismissed slides out
 /// and fades before those below rise into its place.
-pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>) -> Block {
+pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyView) -> Block {
     let empty = list.is_empty().then(|| {
         let outgoing = list
             .rows()
             .iter()
             .map(|row| 1.0 - row.out())
             .fold(0.0, f32::max);
-        Note {
-            text: "Nothing earlier".into(),
+        Empty {
+            view: empty,
             opacity: 1.0 - outgoing,
         }
     });

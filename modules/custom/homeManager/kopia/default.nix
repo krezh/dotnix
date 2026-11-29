@@ -234,6 +234,7 @@
         home.packages = [
           pkgs.kopia
           pkgs.kopia-manager
+          pkgs.jq
         ]
         ++ lib.optionals cfg.gui.enable [ pkgs.kopia-ui ];
 
@@ -243,7 +244,8 @@
           kopia-init = {
             Unit = {
               Description = "Initialize Kopia repository";
-              After = [ "graphical-session.target" ];
+              After = [ "graphical-session.target" ] ++ lib.optional (config ? sops) "sops-nix.service";
+              Wants = lib.optional (config ? sops) "sops-nix.service";
             };
             Service = {
               Type = "oneshot";

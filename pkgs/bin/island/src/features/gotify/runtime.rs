@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use tracing::{debug, info, warn};
@@ -22,6 +22,8 @@ use crate::{
 };
 
 const MOST_POSTED: usize = 50;
+/// Opening the notifications asks the server again only this long after it was last asked.
+const LOOKED_AGAIN: Duration = Duration::from_secs(15);
 
 pub enum Request {
     Refresh,
@@ -160,6 +162,7 @@ struct Server {
     apps: HashMap<u64, String>,
     /// Each message on the server, by id, with where clicking it goes.
     messages: HashMap<u64, Option<String>>,
+    synced: Option<Instant>,
 }
 
 impl Server {
@@ -169,49 +172,58 @@ impl Server {
             .unwrap_or_else(|_| self.token.clone())
     }
 
-    fn fetch(&self, token: &str) -> Result<Vec<Entry>, String> {
-        client::fetch_messages(&self.api, &self.endpoint, token, &self.apps)
+    fn fetch(&self, token: &str, all: bool) -> Result<client::Fetched, String> {
+        client::fetch_messages(&self.api, &self.endpoint, token, &self.apps, all)
     }
 
     /// Those on the server wait with what was missed; those gone from it leave island too. Only
-    /// what is new is posted, so a check that finds nothing changed changes nothing.
-    fn sync(&mut self, state: &mut State) {
+    /// what is new is posted, so a check that finds nothing changed changes nothing. Unless `all`,
+    /// only the newest page is read: those older than it are taken as still there.
+    fn sync(&mut self, state: &mut State, all: bool) {
         let token = self.token();
-        let mut entries = self.fetch(&token);
+        let mut fetched = self.fetch(&token, all);
         let unnamed = |entries: &[Entry], apps: &HashMap<u64, String>| {
             entries
                 .iter()
                 .any(|entry| entry.app_id != 0 && !apps.contains_key(&entry.app_id))
         };
-        if let Ok(fetched) = &entries
-            && (self.apps.is_empty() || unnamed(fetched, &self.apps))
+        if let Ok(read) = &fetched
+            && (self.apps.is_empty() || unnamed(&read.entries, &self.apps))
             && let Ok(apps) = client::fetch_applications(&self.api, &self.endpoint, &token)
         {
             self.apps = apps;
-            entries = self.fetch(&token);
+            fetched = self.fetch(&token, all);
         }
-        let entries = match entries {
-            Ok(entries) => entries,
+        let fetched = match fetched {
+            Ok(fetched) => fetched,
             Err(error) => {
                 state.error = Some(error.clone());
                 trouble(Some(("unreachable", error)));
                 return;
             }
         };
-        let entries: Vec<Entry> = entries
+        self.synced = Some(Instant::now());
+        let entries: Vec<Entry> = fetched
+            .entries
             .into_iter()
             .filter(|entry| entry.priority >= self.settings.min_priority)
             .collect();
         if state.error.take().is_some() && state.connected {
             trouble(None);
         }
-        let known = std::mem::replace(
-            &mut self.messages,
-            entries
+        let older: Vec<(u64, Option<String>)> = fetched.from.map_or_else(Vec::new, |from| {
+            self.messages
                 .iter()
-                .map(|entry| (entry.id, entry.url.clone()))
-                .collect(),
-        );
+                .filter(|(id, _)| **id < from)
+                .map(|(id, url)| (*id, url.clone()))
+                .collect()
+        });
+        let mut messages: HashMap<u64, Option<String>> = entries
+            .iter()
+            .map(|entry| (entry.id, entry.url.clone()))
+            .collect();
+        messages.extend(older);
+        let known = std::mem::replace(&mut self.messages, messages);
         state.messages = self.messages.len();
         let gone = known.keys().any(|id| !self.messages.contains_key(id));
         for entry in newest_unknown(&entries, &known) {
@@ -220,7 +232,7 @@ impl Server {
         if gone {
             notice::post(Post::Keep {
                 feature: Gotify::NAME.to_owned(),
-                keys: entries.iter().map(Entry::key).collect(),
+                keys: self.messages.keys().map(u64::to_string).collect(),
             });
         }
     }
@@ -287,7 +299,11 @@ impl Server {
                 }
             }
             Reply::Action(..) | Reply::Retry => {}
-            Reply::Looked => self.sync(state),
+            Reply::Looked => {
+                if self.synced.is_none_or(|at| at.elapsed() >= LOOKED_AGAIN) {
+                    self.sync(state, false);
+                }
+            }
         }
     }
 
@@ -331,12 +347,13 @@ fn run(
         token,
         apps: HashMap::new(),
         messages: HashMap::new(),
+        synced: None,
     };
     let mut state = State {
         server: Some(endpoint.display_url()),
         ..State::default()
     };
-    server.sync(&mut state);
+    server.sync(&mut state, true);
 
     let mut pace = Reconnect::default();
     let mut stream = Stream::default();
@@ -361,14 +378,14 @@ fn run(
                 let before = state.clone();
                 if reconnect_at.is_some_and(|at| at <= now) {
                     reconnect_at = None;
-                    server.sync(&mut state);
+                    server.sync(&mut state, true);
                     stream.start(&endpoint, server.token(), sender);
                 }
                 // Gotify's stream does not say when a message is deleted, so the server is asked
                 // again now and then.
                 if next_sync.is_some_and(|at| at <= now) {
                     next_sync = every.map(|every| now + every);
-                    server.sync(&mut state);
+                    server.sync(&mut state, false);
                 }
                 if state != before && !feed.publish(state.clone()) {
                     stream.stop();
@@ -380,7 +397,7 @@ fn run(
         };
         match event {
             WorkerEvent::Request(Request::Refresh) => {
-                server.sync(&mut state);
+                server.sync(&mut state, true);
                 if !state.connected && !stream.connecting {
                     reconnect_at = None;
                     stream.stop();

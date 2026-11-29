@@ -56,7 +56,10 @@
         zowie-batt.enable = true;
       };
 
-      catppuccin.sddm.enable = false;
+      catppuccin = {
+        sddm.enable = false;
+        plymouth.enable = false;
+      };
 
       # Display manager
       services = {
@@ -99,7 +102,10 @@
 
       # Boot configuration
       boot = {
-        plymouth.enable = false;
+        plymouth = {
+          enable = true;
+          theme = "bgrt";
+        };
         kernelPackages = pkgs.linuxPackagesFor (
           pkgs.cachyosKernels.linux-cachyos.override {
             cpusched = "eevdf";

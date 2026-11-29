@@ -77,7 +77,10 @@ fn every_tool_is_named_in_words() {
     assert_eq!(super::activity("WebSearch"), "searching the web");
     assert_eq!(super::activity("web_fetch"), "reading a page");
     assert_eq!(super::activity("TodoWrite"), "using todo write");
-    assert_eq!(super::activity("mcp__island__media_play"), "using media play");
+    assert_eq!(
+        super::activity("mcp__island__media_play"),
+        "using media play"
+    );
     assert_eq!(super::activity("__"), "using a tool");
 }
 

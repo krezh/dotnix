@@ -48,7 +48,9 @@ impl Feature for Notifications {
     }
 
     fn suggestion(&self, state: &State) -> Option<Suggestion> {
-        suggest::newest(state, SystemTime::now())
+        suggest::newest(state, SystemTime::now(), |notification| {
+            self.hidden(state, notification)
+        })
     }
 }
 
@@ -70,6 +72,8 @@ impl Surface for Notifications {
         ("notifications-close", &["x"]),
         ("notifications-offline", &["cloud-off"]),
         ("notifications-dnd", &["bell-off"]),
+        ("notifications-empty", &["bell"]),
+        ("notifications-earlier", &["history"]),
     ];
 
     type Local = Cards;

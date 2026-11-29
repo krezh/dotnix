@@ -1,0 +1,107 @@
+[
+  {
+    "name": "ImGui",
+    "owner": "ocornut",
+    "repo": "imgui",
+    "rev": "v1.93.0-docking",
+    "hash": "sha256-NCD0li4ECPSFhhU0egSWMiYNBKSJDoB80rSOUiRAQ6c="
+  },
+  {
+    "name": "PPQSort",
+    "owner": "GabTux",
+    "repo": "PPQSort",
+    "rev": "v1.0.6",
+    "hash": "sha256-HgM+p2QGd9C8A8l/VaEB+cLFDrY2HU6mmXyTNh7xd0A="
+  },
+  {
+    "name": "PackageProject.cmake",
+    "owner": "TheLartians",
+    "repo": "PackageProject.cmake",
+    "rev": "v1.11.1",
+    "hash": "sha256-E7WZSYDlss5bidbiWL1uX41Oh6JxBRtfhYsFU19kzIw="
+  },
+  {
+    "name": "base64",
+    "owner": "aklomp",
+    "repo": "base64",
+    "rev": "v0.5.2",
+    "hash": "sha256-dIaNfQ/znpAdg0/vhVNTfoaG7c8eFrdDTI0QDHcghXU="
+  },
+  {
+    "name": "capstone",
+    "owner": "capstone-engine",
+    "repo": "capstone",
+    "rev": "6.0.0-Alpha11",
+    "hash": "sha256-ShiRgCDhzJB3/t/jeiWWa1IQgj254S7/8MGXjD+TUiM="
+  },
+  {
+    "name": "freetype",
+    "owner": "freetype",
+    "repo": "freetype",
+    "rev": "VER-2-15-0",
+    "hash": "sha256-Mcmb67mYYs6c8yQv39iIq5gxUGBZmWQXkMGSOw6jt14="
+  },
+  {
+    "name": "glfw",
+    "owner": "glfw",
+    "repo": "glfw",
+    "rev": "3.5.1",
+    "hash": "sha256-Vwi7MbzrQmcsENez987/Ju7H0pz0tSV6YC0DqwGeQ+w="
+  },
+  {
+    "name": "json",
+    "owner": "nlohmann",
+    "repo": "json",
+    "rev": "v3.12.0",
+    "hash": "sha256-cECvDOLxgX7Q9R3IE86Hj9JJUxraDQvhoyPDF03B2CY="
+  },
+  {
+    "name": "libcurl",
+    "owner": "curl",
+    "repo": "curl",
+    "rev": "curl-8_23_0",
+    "hash": "sha256-jRaJNMd/q0ae2XGhuNkGWe+VxoVSi77gB4dAAkDgENQ="
+  },
+  {
+    "name": "md4c",
+    "owner": "mity",
+    "repo": "md4c",
+    "rev": "60e8065cfccd5d7ac561115f9a9bfbdf811f5cc9",
+    "hash": "sha256-rYZQlk25Gken1Ba2m0l50UEXEdQKIZ93Bb8L2FV4tzU="
+  },
+  {
+    "name": "nfd",
+    "owner": "btzy",
+    "repo": "nativefiledialog-extended",
+    "rev": "v1.4.1",
+    "hash": "sha256-9OcVjlOhTtZfrSdSee9aA/k+0i0JlMkjLVwspUK1KxY="
+  },
+  {
+    "name": "pugixml",
+    "owner": "zeux",
+    "repo": "pugixml",
+    "rev": "v1.16",
+    "hash": "sha256-gdfVktqG4Adcq1QvLyvx7EFV336gnNWXL+X/NOFJ0gs="
+  },
+  {
+    "name": "tidy",
+    "owner": "htacg",
+    "repo": "tidy-html5",
+    "rev": "5.8.0",
+    "hash": "sha256-vzVWQodwzi3GvC9IcSQniYBsbkJV20iZanF33A0Gpe0="
+  },
+  {
+    "name": "usearch",
+    "owner": "unum-cloud",
+    "repo": "usearch",
+    "rev": "v2.26.4",
+    "hash": "sha256-6WMtfSH5FYRYfM2wQ1XudK5h0CDZmikQOJ+91cF0d3M="
+  },
+  {
+    "name": "zstd",
+    "owner": "facebook",
+    "repo": "zstd",
+    "rev": "v1.5.7",
+    "hash": "sha256-tNFWIT9ydfozB8dWcmTMuZLCQmQudTFJIkSr0aG7S44="
+  }
+]

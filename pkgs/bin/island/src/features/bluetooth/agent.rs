@@ -1,13 +1,17 @@
-//! island as BlueZ's pairing agent: a code to confirm waits for an answer from the panel, a code to
-//! type on the device is shown until pairing ends, and anything island cannot answer is refused.
+//! island as BlueZ's pairing agent: a code to confirm, a device asking to pair and an untrusted
+//! device asking to use a service all wait for an answer from the panel; a code to type on the
+//! device is shown until pairing ends; anything island cannot answer is refused.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use futures::channel::{mpsc::UnboundedSender, oneshot};
 use tracing::info;
 use zbus::{OwnedObjectPath, fdo, interface};
 
-use super::runtime::Request;
+use super::{bluez, runtime::Request, state::Question};
 use crate::sync::lock;
 
 pub const PATH: &str = "/io/github/krezh/Island/Bluetooth/Agent";
@@ -24,24 +28,22 @@ pub struct Asked {
 pub struct Ask {
     pub id: u64,
     pub device: String,
-    pub code: String,
-    pub confirm: bool,
+    pub question: Question,
 }
 
 impl Asked {
-    fn ask(&mut self, device: &OwnedObjectPath, code: String, confirm: bool) -> u64 {
+    fn ask(&mut self, device: &OwnedObjectPath, question: Question) -> u64 {
         self.next += 1;
         self.current = Some(Ask {
             id: self.next,
             device: device.as_str().to_owned(),
-            code,
-            confirm,
+            question,
         });
         self.reply = None;
         self.next
     }
 
-    /// Answers the confirmation `id`, if it is still the one asked.
+    /// Answers the question `id`, if it is still the one asked.
     pub fn answer(&mut self, id: u64, yes: bool) {
         if self.current.as_ref().is_some_and(|ask| ask.id == id) {
             self.current = None;
@@ -61,8 +63,10 @@ pub struct Agent {
     pub asked: Arc<Mutex<Asked>>,
     /// Wakes the worker, so the panel shows what is asked at once.
     pub poke: Mutex<UnboundedSender<Request>>,
-    /// Whether thor is visible, which is when it lets devices pair with it unasked.
+    /// Whether the adapter is visible, which is the only time a device may ask to pair.
     pub visible: Arc<Mutex<bool>>,
+    /// The paths of the devices marked trusted, which use their services unasked.
+    pub trusted: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Agent {
@@ -72,6 +76,20 @@ impl Agent {
 
     fn poke(&self) {
         let _ = lock(&self.poke).unbounded_send(Request::Refresh);
+    }
+
+    /// Asks `question` about `device` in the panel and waits for the answer; no answer is no.
+    async fn wait(&self, device: &OwnedObjectPath, question: Question) -> bool {
+        let (reply, answer) = oneshot::channel();
+        {
+            let mut asked = self.lock();
+            asked.ask(device, question);
+            asked.reply = Some(reply);
+        }
+        self.poke();
+        let yes = answer.await.unwrap_or(false);
+        self.poke();
+        yes
     }
 }
 
@@ -100,12 +118,13 @@ impl Agent {
     }
 
     async fn display_pin_code(&self, device: OwnedObjectPath, pincode: String) {
-        self.lock().ask(&device, pincode, false);
+        self.lock().ask(&device, Question::Type(pincode));
         self.poke();
     }
 
     async fn display_passkey(&self, device: OwnedObjectPath, passkey_value: u32, _entered: u16) {
-        self.lock().ask(&device, passkey(passkey_value), false);
+        self.lock()
+            .ask(&device, Question::Type(passkey(passkey_value)));
         self.poke();
     }
 
@@ -114,16 +133,10 @@ impl Agent {
         device: OwnedObjectPath,
         passkey_value: u32,
     ) -> fdo::Result<()> {
-        let (reply, answer) = oneshot::channel();
+        if self
+            .wait(&device, Question::Compare(passkey(passkey_value)))
+            .await
         {
-            let mut asked = self.lock();
-            asked.ask(&device, passkey(passkey_value), true);
-            asked.reply = Some(reply);
-        }
-        self.poke();
-        let yes = answer.await.unwrap_or(false);
-        self.poke();
-        if yes {
             Ok(())
         } else {
             Err(refused("was told not to pair"))
@@ -131,17 +144,31 @@ impl Agent {
     }
 
     async fn request_authorization(&self, device: OwnedObjectPath) -> fdo::Result<()> {
-        let visible = *lock(&self.visible);
-        if visible {
-            info!(device = device.as_str(), "let a device pair while visible");
+        if !*lock(&self.visible) {
+            return Err(refused("is not visible to pair with"));
+        }
+        if self.wait(&device, Question::Pair).await {
+            info!(device = device.as_str(), "let a device pair");
             Ok(())
         } else {
-            Err(refused("is not visible to pair with"))
+            Err(refused("was told not to pair"))
         }
     }
 
-    async fn authorize_service(&self, _device: OwnedObjectPath, _uuid: String) -> fdo::Result<()> {
-        Ok(())
+    async fn authorize_service(&self, device: OwnedObjectPath, uuid: String) -> fdo::Result<()> {
+        if lock(&self.trusted).contains(device.as_str()) {
+            return Ok(());
+        }
+        let service = match bluez::service(std::slice::from_ref(&uuid)) {
+            "" => "a service".to_owned(),
+            known => known.to_owned(),
+        };
+        if self.wait(&device, Question::Service(service)).await {
+            info!(device = device.as_str(), uuid, "let a device use a service");
+            Ok(())
+        } else {
+            Err(refused("was told not to let the device in"))
+        }
     }
 
     async fn cancel(&self) {

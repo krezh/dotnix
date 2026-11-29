@@ -2,7 +2,7 @@
 //! `island ctl` volume commands.
 
 use crate::bar_widget::BarWidget;
-use std::{any::Any, cell::Cell, time::Duration};
+use std::{any::Any, cell::Cell};
 
 use super::{
     commands, glyphs, overview, panel, popup, pulse, runtime::Audio, state::AudioState, widget,
@@ -15,9 +15,6 @@ use crate::{
     },
     panel::PanelView,
 };
-
-/// The meters move this often while the panel is open.
-const REFRESH: Duration = Duration::from_millis(33);
 
 impl Feature for Audio {
     const NAME: &'static str = "audio";
@@ -63,8 +60,6 @@ impl Surface for Audio {
     const DASHBOARD_TAB: Option<(&'static str, u8)> = Some(("Sound", 1));
 
     const DASHBOARD_ORDER: u8 = 30;
-
-    const PANEL_REFRESH: Option<Duration> = Some(REFRESH);
 
     type Local = Shown;
 

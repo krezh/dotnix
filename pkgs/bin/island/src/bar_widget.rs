@@ -8,8 +8,10 @@ use std::{
 
 use crate::{
     drawing::Drawing,
+    menu::MenuIcon,
     panel::{SharedString, Ui},
     picture::Picture,
+    tooltip::Tooltip,
 };
 
 /// Where the pointer is across the island's surface.
@@ -39,12 +41,8 @@ pub enum Emphasis {
 pub enum Frame {
     /// Clickable as a whole, showing the hover behind everything.
     Control,
-    /// Several clickable parts that each show the hover themselves.
-    Bare,
     /// Only lays out what is in it.
     Row,
-    /// One clickable part of a [`Frame::Bare`], whose hover is a pill `tint` high.
-    Spot { tint: f32 },
 }
 
 pub struct Gauge<'a> {
@@ -55,23 +53,9 @@ pub struct Gauge<'a> {
     pub level_color: u32,
 }
 
-/// What a finished [`Part::Ring`] shows inside it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RingMark {
-    Done,
-    Failed,
-}
-
 pub enum Part {
     Glyph(PathBuf, u32),
     Picture(Picture, f32),
-    /// How far something has come, as a ring that sweeps on to each new share rather than jumping
-    /// to it; with no share it spins. Its mark fades in once the ring has come round.
-    Ring {
-        share: Option<f32>,
-        color: u32,
-        mark: Option<RingMark>,
-    },
     Meter {
         level: Option<f32>,
         color: u32,
@@ -119,6 +103,29 @@ pub enum Part {
     },
     Widget(BarWidget),
     Drawing(Drawing),
+    /// A glimpse of what is folded away: the last two of `pictures` small and overlapped, the
+    /// last in front. Each is named by its key, as a [`BarWidget::mark`] is. `swell` grows them
+    /// from their middle; `glow` lights the widget's glass, from 0 to 1.
+    Peek {
+        pictures: Vec<(String, Picture)>,
+        swell: f32,
+        glow: f32,
+    },
+}
+
+/// A drop of the bar's glass hanging below a widget's middle, carrying a picture, that blends into
+/// the bar as it comes near it.
+#[derive(Clone)]
+pub struct Drip {
+    /// Its middle below the bar's middle.
+    pub below: f32,
+    pub radius: f32,
+    /// How softly it blends into the bar.
+    pub blend: f32,
+    pub picture: Option<Picture>,
+    /// How big its picture is.
+    pub side: f32,
+    pub opacity: f32,
 }
 
 impl Part {
@@ -156,7 +163,7 @@ impl Part {
 pub struct BarWidget {
     pub frame: Frame,
     pub parts: Vec<Part>,
-    pub tip: Option<SharedString>,
+    pub tip: Option<Tooltip>,
     pub gap: Option<f32>,
     /// Short, strong text.
     pub small: bool,
@@ -175,6 +182,12 @@ pub struct BarWidget {
     pub holds_press: bool,
     /// Shown in a droplet of its own split off the bar, rather than in the bar.
     pub droplet: bool,
+    /// Names its picture, so the island carries it across when the same key shows somewhere
+    /// else, such as in a menu's row of icons.
+    pub mark: Option<String>,
+    /// The icons a menu it hangs shows across its top, with the menu's source.
+    pub icons: Option<(String, Vec<MenuIcon>)>,
+    pub drip: Option<Drip>,
 }
 
 impl BarWidget {
@@ -197,7 +210,25 @@ impl BarWidget {
             on_scroll: None,
             holds_press: false,
             droplet: false,
+            mark: None,
+            icons: None,
+            drip: None,
         }
+    }
+
+    pub fn mark(mut self, key: impl Into<String>) -> Self {
+        self.mark = Some(key.into());
+        self
+    }
+
+    pub fn icons(mut self, source: impl Into<String>, icons: Vec<MenuIcon>) -> Self {
+        self.icons = Some((source.into(), icons));
+        self
+    }
+
+    pub fn drip(mut self, drip: Drip) -> Self {
+        self.drip = Some(drip);
+        self
     }
 
     pub fn part(mut self, part: Part) -> Self {
@@ -216,7 +247,12 @@ impl BarWidget {
     }
 
     pub fn tip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tip = Some(text.into());
+        self.tip = Some(Tooltip::text(text));
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: Tooltip) -> Self {
+        self.tip = Some(tooltip);
         self
     }
 

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use serde_json::Value;
+
 use super::{
     Ai, format, harness, mascot,
     session::{Answer, Ask, Request},
@@ -53,6 +55,54 @@ fn title(request: &Request, picks_step: usize) -> String {
     }
 }
 
+/// Where a permission update is written, as the card says it.
+fn reach(update: &Value) -> &'static str {
+    match update.get("destination").and_then(Value::as_str) {
+        Some("session") => "for this session",
+        Some("localSettings") => "in this project, for you",
+        Some("projectSettings") => "in this project, for everyone",
+        Some("userSettings") => "in every project",
+        _ => "from now on",
+    }
+}
+
+/// What "Always allow" grants, in words, when it is something the card can say plainly: allow
+/// rules, working folders, or accepting edits. Anything else, such as a wider permission mode or
+/// rules replaced or removed, is left to the terminal and the card offers no "Always allow".
+pub(super) fn always(update: &Value) -> Option<String> {
+    let list = |key: &str, each: &dyn Fn(&Value) -> Option<String>| -> Option<String> {
+        let items: Vec<String> = update
+            .get(key)?
+            .as_array()?
+            .iter()
+            .map(each)
+            .collect::<Option<_>>()?;
+        (!items.is_empty()).then(|| items.join(", "))
+    };
+    let what = match update.get("type").and_then(Value::as_str)? {
+        "addRules" if update.get("behavior").and_then(Value::as_str) == Some("allow") => {
+            list("rules", &|rule| {
+                let tool = rule.get("toolName")?.as_str()?;
+                Some(match rule.get("ruleContent").and_then(Value::as_str) {
+                    Some(content) => format!("{tool}({content})"),
+                    None => format!("every {tool} call"),
+                })
+            })?
+        }
+        "addDirectories" => format!(
+            "work in {}",
+            list("directories", &|directory| directory
+                .as_str()
+                .map(str::to_owned))?
+        ),
+        "setMode" if update.get("mode").and_then(Value::as_str) == Some("acceptEdits") => {
+            "every file edit".to_owned()
+        }
+        _ => return None,
+    };
+    Some(format!("Always allow {what} {}", reach(update)))
+}
+
 fn buttons(buttons: Vec<IconButton>, lead: f32) -> Block {
     Block::Buttons(ButtonRow {
         lead: None,
@@ -78,8 +128,9 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
     };
     let id = request.id;
     let answer = |answer: Answer| p.call::<Ai>(move |ai| ai.answer(id, answer.clone()));
+    let always = suggestion.as_ref().and_then(always);
     let mut row = vec![IconButton::text("Deny", false, answer(Answer::Deny))];
-    if suggestion.is_some() {
+    if always.is_some() {
         row.push(IconButton::text(
             "Always allow",
             false,
@@ -99,6 +150,12 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
         min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
         ..Text::new(Tone::Caption(OVERLAY2), reason.clone())
     }));
+    if let Some(always) = always {
+        under.push(Block::Text(Text {
+            min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
+            ..Text::new(Tone::Caption(OVERLAY2), always)
+        }));
+    }
     vec![
         Block::Item(item_for(request, at, 0, view), under),
         buttons(row, lead(view)),

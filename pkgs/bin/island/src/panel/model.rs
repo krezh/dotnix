@@ -13,9 +13,9 @@ use std::{
 use smol_str::SmolStr as SharedString;
 
 use super::{
-    Actions, CalendarView, Chip, Code, Dropdown, FrameView, GalleryView, InputView, Item, Lead,
-    Line, Mark, Meter, MeterShape, Piece, PlayerView, PromptView, Route, SearchView, Series,
-    Slider, Stop, TabLabel, Text, Tone, Transcript, Turn, Ui,
+    Actions, CalendarView, Chip, Code, Dropdown, EmptyView, FrameView, GalleryView, InputView,
+    Item, Lead, Mark, Meter, MeterShape, Piece, PlayerView, PromptView, SearchView, Series, Slider,
+    Stop, TabLabel, Text, Tone, Transcript, Turn, Ui,
 };
 use crate::components::{
     card,
@@ -85,7 +85,6 @@ impl Button {
 
 pub enum Header {
     Tabs,
-    Title(SharedString, Vec<Button>),
     /// A title after the fainter ones leading to it, such as a menu inside other menus.
     Path(Vec<SharedString>),
     Views(Views),
@@ -128,12 +127,12 @@ pub struct Views {
     pub back: Option<Handler>,
     /// Words before the buttons saying how the view stands, such as what it is busy with.
     pub status: Option<HeaderStatus>,
-    /// The steps of what the view follows, drawn across, such as a build's.
-    pub route: Option<Vec<Stop>>,
 }
 
 pub struct HeaderStatus {
     pub text: SharedString,
+    /// After the words, brighter, such as how long it has run.
+    pub figure: Option<SharedString>,
     pub color: u32,
     /// A pulse before the words while what they say is under way.
     pub busy: bool,
@@ -352,9 +351,6 @@ pub enum Block {
     Calendar(CalendarView),
     Meter(Meter),
     Player(PlayerView),
-    /// Two-line entries, such as commits, newest first.
-    Lines(Vec<Line>),
-    Routes(Vec<Route>),
     /// Columns of tiles.
     Board(Vec<Vec<Tile>>),
     Buttons(ButtonRow),
@@ -370,6 +366,8 @@ pub enum Block {
     Hero(Hero),
     /// Lanes along one stretch of time from now.
     Timeline(Timeline),
+    /// The steps of what the view follows, as cards across, such as a build's.
+    Route(Vec<Stop>),
     Ledger(Ledger),
     Table(Table),
     /// A small card over the whole panel asking for something, wherever it is in the blocks.
@@ -384,6 +382,8 @@ pub enum Block {
     /// This many to a row; rings take as many as fit.
     Meters(usize, Vec<Meter>),
     Chart(ChartView),
+    /// What a space shows while it has nothing in it.
+    Empty(EmptyView),
 }
 
 pub struct PanelView {
@@ -421,6 +421,21 @@ impl Block {
 
     pub fn note(text: impl Into<SharedString>) -> Self {
         Block::Text(Text::new(Tone::Note, text))
+    }
+
+    /// A space with nothing in it, without a button and as tall as what it shows.
+    pub fn empty(
+        glyph: Option<PathBuf>,
+        title: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
+        Block::Empty(EmptyView {
+            glyph,
+            title: title.into(),
+            text: text.into(),
+            action: None,
+            height: None,
+        })
     }
 
     pub fn heading(text: impl Into<SharedString>) -> Self {
@@ -478,6 +493,7 @@ impl Block {
                 .to_bits()
                 .hash(hasher),
             Block::Meter(meter) => (meter.level.is_some(), discriminant(&meter.shape)).hash(hasher),
+            Block::Route(stops) => stops.len().hash(hasher),
             Block::Tiles(tiles) => tiles.len().hash(hasher),
             Block::Item(item, blocks) => {
                 (
@@ -514,16 +530,10 @@ impl Block {
                     block.hash_shape(hasher);
                 }
             }
-            // Which column each card goes in decides the height as much as the cards do.
+            // Which column each card goes in follows from which cards there are, in order.
             Block::Columns(Split::Balanced, blocks) => {
-                let keys: Vec<SharedString> = blocks
-                    .iter()
-                    .enumerate()
-                    .map(|(index, block)| block.balanced_key(index))
-                    .collect();
-                card::balance(&keys).hash(hasher);
-                for (key, block) in keys.iter().zip(blocks) {
-                    key.hash(hasher);
+                for (index, block) in blocks.iter().enumerate() {
+                    block.balanced_key(index).hash(hasher);
                     block.hash_shape(hasher);
                 }
             }
@@ -543,15 +553,6 @@ impl Block {
                 width.to_bits().hash(hasher);
                 for block in blocks {
                     block.hash_shape(hasher);
-                }
-            }
-            Block::Lines(lines) => lines.len().hash(hasher),
-            Block::Routes(routes) => {
-                for route in routes {
-                    route.done.is_some().hash(hasher);
-                    for stop in &route.stops {
-                        (&stop.label, &stop.state).hash(hasher);
-                    }
                 }
             }
             Block::Board(columns) => {
@@ -617,7 +618,7 @@ impl Block {
                 for turn in &transcript.turns {
                     match turn {
                         Turn::Mine { text, actions, .. } => {
-                            text.text.hash(hasher);
+                            text.text.len().hash(hasher);
                             actions.len().hash(hasher);
                         }
                         Turn::Theirs {
@@ -630,20 +631,27 @@ impl Block {
                         } => {
                             (streaming, actions.len(), sources.len(), detail.is_some())
                                 .hash(hasher);
+                            let words = |text: &str, hasher: &mut DefaultHasher| {
+                                if *streaming {
+                                    text.hash(hasher);
+                                } else {
+                                    text.len().hash(hasher);
+                                }
+                            };
                             if let Some(detail) = detail {
-                                for (words, _) in &detail.parts {
-                                    words.hash(hasher);
+                                for (part, _) in &detail.parts {
+                                    words(part, hasher);
                                 }
                             }
                             for piece in pieces {
                                 match piece {
                                     Piece::Text(text) | Piece::Quote(text) => {
-                                        text.text.hash(hasher)
+                                        words(&text.text, hasher);
                                     }
                                     Piece::List(entries) => {
                                         for entry in entries {
                                             (entry.depth, entry.number).hash(hasher);
-                                            entry.text.text.hash(hasher);
+                                            words(&entry.text.text, hasher);
                                         }
                                     }
                                     Piece::Table(table) => {
@@ -652,7 +660,7 @@ impl Block {
                                             if let TableRow::Line(line) = row {
                                                 for cell in &line.cells {
                                                     if let TableCell::Text { text, .. } = cell {
-                                                        text.hash(hasher);
+                                                        words(text, hasher);
                                                     }
                                                 }
                                             }
@@ -666,7 +674,11 @@ impl Block {
                     }
                 }
             }
-            Block::Player(view) => (view.art.is_some(), view.length.is_some()).hash(hasher),
+            // Folding changes its height, so the panel is measured again as it folds.
+            Block::Player(view) => {
+                (view.stopped.len(), (view.fold.clamp(0.0, 1.0) * 64.0).round() as u8)
+                    .hash(hasher)
+            }
             Block::Card(title, size, blocks) => {
                 (title.is_some(), size).hash(hasher);
                 for block in blocks {
@@ -690,6 +702,14 @@ impl Block {
                 }
             }
             Block::Chart(view) => view.height.to_bits().hash(hasher),
+            // Its words wrap, so they decide how many lines it takes.
+            Block::Empty(view) => (
+                view.height.map(f32::to_bits),
+                &view.text,
+                view.action.is_some(),
+                view.glyph.is_some(),
+            )
+                .hash(hasher),
         }
     }
 }
@@ -700,10 +720,6 @@ impl PanelView {
         discriminant(&self.header).hash(&mut hasher);
         self.scroll.hash(&mut hasher);
         match &self.header {
-            Header::Title(title, buttons) => {
-                title.hash(&mut hasher);
-                buttons.len().hash(&mut hasher);
-            }
             Header::Path(path) => path.hash(&mut hasher),
             Header::Views(views) => {
                 views.tabs.len().hash(&mut hasher);

@@ -45,7 +45,8 @@ pub(super) fn start(feed: Feed<State>) -> Clipboard {
     let (requests, incoming) = mpsc::channel();
     let wake = match wake::pair() {
         Ok((waker, woken)) => {
-            feed.supervise(move |feed| watch::run(feed, &incoming, &woken, &settings));
+            let own = waker.clone();
+            feed.supervise(move |feed| watch::run(feed, &incoming, (&woken, &own), &settings));
             Some(waker)
         }
         Err(error) => {

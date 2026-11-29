@@ -204,7 +204,10 @@ fn detail(steps: &Steps, p: &PanelCx<'_>) -> Option<Detail> {
 fn overline(line: &Line, streaming: bool, activity: Option<&str>) -> (String, Option<String>) {
     let model = format!("{} · {}", model_name(line.model), effort_name(line.effort));
     match (streaming, line.stopped, line.took_ms) {
-        (true, _, _) => (format!("{model} · {}…", activity.unwrap_or("writing")), None),
+        (true, _, _) => (
+            format!("{model} · {}…", activity.unwrap_or("writing")),
+            None,
+        ),
         (false, true, _) => (format!("{model} ·"), Some("stopped".to_owned())),
         (false, false, Some(took)) => (format!("{model} · {:.1}s", took as f64 / 1000.0), None),
         (false, false, None) => (model, None),
@@ -227,9 +230,7 @@ fn mine(chat: &Chat, view: &View, index: usize, line: &Line, p: &PanelCx<'_>) ->
     Turn::Mine {
         text: Text::new(Tone::Reading, line.text.clone()),
         actions,
-        shown: !chat.busy
-            && view.editing.is_none()
-            && (last || view.hovered_mine == Some(index)),
+        shown: !chat.busy && view.editing.is_none() && (last || view.hovered_mine == Some(index)),
         on_hover: Some(p.on_local::<Ai>(move |_, view| view.hovered_mine = Some(index))),
     }
 }
@@ -395,7 +396,7 @@ fn welcome(ai: &Ai, chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
         .filter(|offer| !offer.open && !chat.worded.contains_key(&offer.about))
         .map(|offer| offer.about.clone())
         .collect();
-    if !unworded.is_empty() {
+    if settings.word_suggestions && !unworded.is_empty() {
         ai.chat_word(unworded);
     }
     let focused = window
@@ -469,6 +470,7 @@ fn choices(names: impl Iterator<Item = &'static str>) -> Vec<Choice> {
             label: name.into(),
             glyph: None,
             detail: None,
+            swatch: None,
         })
         .collect()
 }

@@ -13,8 +13,16 @@ use super::{
     notification::{Action, Expire, Lent, Notification, Signal, claim_id},
 };
 use crate::{
-    activation::Activation, components::icon::Picture, dbus, features::Feed, icons,
-    supervisor::Ended, uri,
+    activation::Activation,
+    components::icon::Picture,
+    dbus,
+    features::{
+        Feed,
+        notice::{BODY_MOST, TITLE_MOST, bounded},
+    },
+    icons,
+    supervisor::Ended,
+    uri,
 };
 
 const NAME: &str = "org.freedesktop.Notifications";
@@ -165,9 +173,9 @@ impl Server {
             }),
             transient: hint_bool(&hints, "transient"),
             resident: hint_bool(&hints, "resident"),
-            app,
-            summary,
-            body,
+            app: bounded(app, TITLE_MOST),
+            summary: bounded(summary, TITLE_MOST),
+            body: bounded(body, BODY_MOST),
             critical: urgency(&hints) >= 2,
             expire,
             actions: actions

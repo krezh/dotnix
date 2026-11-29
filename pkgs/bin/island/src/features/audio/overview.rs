@@ -50,6 +50,7 @@ fn level(state: &AudioState, target: Target, p: &PanelCx<'_>) -> Option<Block> {
     };
     Some(Block::Slider(Slider {
         thin: false,
+        bars: None,
         value: if channel.muted { 0.0 } else { channel.volume },
         color: if channel.muted { OVERLAY2 } else { color },
         signal: None,
@@ -87,6 +88,7 @@ fn picker(audio: &Audio, state: &AudioState, target: Target, p: &PanelCx<'_>) ->
                 label: device.description.clone().into(),
                 glyph: p.glyph(glyphs::device(device, headset.as_deref())),
                 detail: None,
+                swatch: None,
             })
             .collect(),
         selected: devices
@@ -173,6 +175,7 @@ fn playing_card(state: &AudioState, p: &PanelCx<'_>) -> Option<Block> {
             };
             let slider = Block::Slider(Slider {
                 thin: false,
+                bars: None,
                 value: if app.muted { 0.0 } else { app.volume },
                 color: MAUVE,
                 signal: None,

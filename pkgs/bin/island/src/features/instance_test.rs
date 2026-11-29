@@ -94,6 +94,10 @@ impl Frontend for Fake {
     fn live(&mut self, _name: &'static str) {
         self.told.push("live");
     }
+
+    fn panel_moved(&mut self, _name: &'static str) {
+        self.told.push("panel moved");
+    }
 }
 
 #[test]

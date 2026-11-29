@@ -3,6 +3,7 @@
 use super::{
     icons::{self, Icons},
     runtime::Tray,
+    settings,
     sni::TrayItem,
 };
 use crate::bar_widget::BarWidget;
@@ -17,6 +18,10 @@ impl Feature for Tray {
 
     fn start(feed: Feed<Vec<TrayItem>>) -> Self {
         Self::start(feed)
+    }
+
+    fn check_settings(settings: &toml::Value) -> Result<(), String> {
+        settings::check(settings)
     }
 }
 

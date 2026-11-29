@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::activation::activate;
 use crate::build::Target;
+use crate::build::present::Step;
 use crate::home::system::system_status;
 use crate::protocol::ActivationMode;
 use crate::report::{ChangeStatus, Report};
@@ -41,6 +42,8 @@ pub struct Review {
     pub activation: Option<Activation>,
     /// Modes that succeeded, whose buttons then stay done.
     pub done: Vec<ActivationMode>,
+    /// The build's steps as they ended.
+    pub steps: Vec<Step>,
     version: u64,
 }
 
@@ -97,7 +100,7 @@ pub fn requires_host_switch_confirmation(
 }
 
 impl Review {
-    pub fn open(report: Report) -> Self {
+    pub fn open(report: Report, steps: Vec<Step>) -> Self {
         let cross_host = requires_host_switch_confirmation(
             report.target,
             &report.flake,
@@ -113,6 +116,7 @@ impl Review {
             confirming: None,
             activation: None,
             done: Vec::new(),
+            steps,
             version: 0,
         }
     }

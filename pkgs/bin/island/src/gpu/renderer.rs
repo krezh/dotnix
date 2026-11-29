@@ -1,6 +1,14 @@
 //! Draws lists of sprites with wgpu: every shape, picture and glyph is one instance of one pipeline.
 
-use std::{cell::RefCell, ffi::c_void, ptr::NonNull};
+use std::{
+    cell::RefCell,
+    ffi::c_void,
+    ptr::NonNull,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+};
 
 use crate::merge::{MAX_DROPS, Merge, Split};
 
@@ -8,15 +16,77 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
     WaylandDisplayHandle, WaylandWindowHandle,
 };
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
-pub const ATLAS: u32 = 2048;
+/// The atlas's side when the device opens; it grows once, to [`MOST_ATLAS`], before it is ever
+/// emptied to make room.
+const FIRST_ATLAS: u32 = 2048;
+const MOST_ATLAS: u32 = 4096;
+static ATLAS_SIDE: AtomicU32 = AtomicU32::new(FIRST_ATLAS);
+
+/// How many pixels the atlas is across and down, now.
+pub fn atlas_side() -> u32 {
+    ATLAS_SIDE.load(Ordering::Relaxed)
+}
+
+fn atlas(device: &wgpu::Device, side: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let atlas = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+    (atlas, view)
+}
+
+fn bind_group(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    screen: &wgpu::Buffer,
+    atlas_view: &wgpu::TextureView,
+    (sampler, smooth): (&wgpu::Sampler, &wgpu::Sampler),
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: screen.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(atlas_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(smooth),
+            },
+        ],
+    })
+}
 const FIRST_ROOM: usize = 8192;
 
 const SHADER: &str = r#"
 // `chain` holds the droplets splitting off the bar, two to each: left, width, waist and thread,
-// then where it parts, the edge it is cut at and whether it is.
-struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 8> }
+// then where it parts, the edge it is cut at and whether it is. Its last row is the drop of glass
+// below a widget: its middle, radius and how softly it blends, with none at radius 0.
+struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 9> }
 const GAMMA_1_8 = vec4<f32>(0.14805, -0.89459, 1.47591, -0.32467);
 
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -45,6 +115,11 @@ struct Out {
     @location(7) @interpolate(flat) edges: vec4<f32>,
 }
 
+// The bar, the menu hanging from it and the droplets splitting off it, drawn as one surface.
+fn is_merged(kind: f32) -> bool {
+    return kind > 9.5 && kind < 14.5;
+}
+
 @vertex fn vs(v: In) -> Out {
     let at = vec2<f32>(f32(v.index & 1u), f32(v.index >> 1u));
     var rect = v.rect;
@@ -53,7 +128,7 @@ struct Out {
         rect = vec4<f32>(ceil(v.rect.xy * pixel - 0.5) / pixel, v.rect.zw);
     }
     var quad = rect;
-    if (v.params.y > 9.5) {
+    if (is_merged(v.params.y)) {
         var reach = v.clip.y + 2.0;
         if (v.params.y > 12.5 && v.params.y < 13.5) {
             reach = reach + 3.0 * v.clip.z + v.clip.w;
@@ -67,10 +142,15 @@ struct Out {
                 high.x = max(high.x, drop.x + drop.y + reach);
             }
         }
+        let drip = screen.chain[8];
+        if (drip.z > 0.01) {
+            low = min(low, drip.xy - drip.z - reach);
+            high = max(high, drip.xy + drip.z + reach);
+        }
         quad = vec4<f32>(low, high - low);
     }
     var pos = quad.xy + at * quad.zw;
-    if (v.params.w != 0.0 && v.params.y < 9.5) {
+    if (v.params.w != 0.0 && !is_merged(v.params.y)) {
         let middle = v.rect.xy + v.rect.zw * 0.5;
         let arm = pos - middle;
         let s = sin(v.params.w);
@@ -163,20 +243,29 @@ fn with_chain(at: vec2<f32>, bar: f32, body: vec4<f32>, radius: f32, power: f32)
     return d;
 }
 
-// As `merge::distance` and `merge::with_chain`: the bar `body`, the menu `hang` from it and the
-// droplets splitting off it as one blended surface.
+// The drop of glass in `screen.chain`'s last row blended into `d`, while there is one.
+fn with_drip(at: vec2<f32>, d: f32) -> f32 {
+    let drip = screen.chain[8];
+    if (drip.z <= 0.01) {
+        return d;
+    }
+    return smooth_min(d, length(at - drip.xy) - drip.z, drip.w);
+}
+
+// As `merge::distance` and `merge::with_chain`: the bar `body`, the menu `hang` from it, the
+// droplets splitting off it and a drop below it as one blended surface.
 fn merged(at: vec2<f32>, body: vec4<f32>, radius: f32, power: f32, hang: vec4<f32>, rounding: f32, blend: f32) -> f32 {
     let bar = corner_distance(at, body.xy + body.zw * 0.5, body.zw * 0.5, radius, power);
     if (hang.w < 0.5 || hang.z < 1.0) {
-        return with_chain(at, bar, body, radius, power);
+        return with_drip(at, with_chain(at, bar, body, radius, power));
     }
     let top = body.y + body.w * 0.5;
     let extent = vec2<f32>(hang.z * 0.5, (hang.y + hang.w - top) * 0.5);
     let menu = corner_distance(at, vec2<f32>(hang.x + extent.x, top + extent.y), extent, rounding, 2.0);
     if (at.y < top) {
-        return with_chain(at, min(bar, menu), body, radius, power);
+        return with_drip(at, with_chain(at, min(bar, menu), body, radius, power));
     }
-    return with_chain(at, smooth_min(bar, menu, min(blend, 2.0 * hang.w)), body, radius, power);
+    return with_drip(at, with_chain(at, smooth_min(bar, menu, min(blend, 2.0 * hang.w)), body, radius, power));
 }
 
 // How much of a line `width` wide (1 when 0) just inside an edge `d` away covers.
@@ -197,8 +286,59 @@ fn ink(coverage: f32, color: vec4<f32>) -> f32 {
 // How far in from a scrolling area's edge what passes under it fades out.
 const EDGE_DEPTH: f32 = 44.0;
 
+// How far the light under the pointer reaches, as a share of the glass's longer side, and how
+// much of that it takes to fade to the glass's own tint.
+const GLASS_REACH: f32 = 0.9;
+const GLASS_FALL: f32 = 0.75;
+const GLASS_SHINE: f32 = 0.10;
+
+// How strong the glass's tint is round its light, where it has faded, and its rim: under the
+// pointer, and over what is chosen.
+const POINTER_GLASS: vec3<f32> = vec3<f32>(0.26, 0.10, 0.30);
+const CHOSEN_GLASS: vec3<f32> = vec3<f32>(0.20, 0.09, 0.22);
+// A card's glass: its tint at the top, at the bottom, and its rim.
+const CARD_GLASS: vec3<f32> = vec3<f32>(0.075, 0.02, 0.09);
+// A control's glass at rest, and its shine; a list grown out of one eases to the second, `uv.z`.
+const RAISED_GLASS: vec3<f32> = vec3<f32>(0.16, 0.08, 0.13);
+const SHEET_GLASS: vec3<f32> = vec3<f32>(0.13, 0.06, 0.13);
+const RAISED_SHINE: f32 = 0.12;
+
+// Lit glass, `color` premultiplied by how far it has come in: a tint brightest round the light
+// `uv.xy` from its top left, a line just inside its edge and a shine along its top, all stronger
+// as the press `uv.z` goes to 1. With `uv.w` at 1 it is what is chosen rather than the pointer;
+// at 2 it is a card, its tint fading from top to bottom, and at 3 a control at rest, likewise.
+fn glass(v: Out, center: vec2<f32>, radius: f32, power: f32, pixel: f32) -> vec4<f32> {
+    let shown = v.color.a;
+    if (shown <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let tint = v.color.rgb / shown;
+    let card = v.uv.w > 1.5;
+    let press = select(v.uv.z, 0.0, card);
+    let d = corner_distance(v.local, center, v.rect.zw * 0.5, radius, power);
+    let inside = clamp(0.5 - d * pixel, 0.0, 1.0);
+    let reach = max(v.rect.z, v.rect.w) * GLASS_REACH * GLASS_FALL;
+    let fall = select(
+        clamp(length(v.local - v.rect.xy - v.uv.xy) / reach, 0.0, 1.0),
+        clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0),
+        card,
+    );
+    let raised_glass = v.uv.w > 2.5;
+    let strength = select(
+        select(mix(POINTER_GLASS, CHOSEN_GLASS, v.uv.w), CARD_GLASS, card),
+        mix(RAISED_GLASS, SHEET_GLASS, v.uv.z),
+        raised_glass,
+    );
+    let lit = mix(strength.x + 0.12 * press, strength.y + 0.05 * press, fall) * inside;
+    let raised = corner_distance(v.local - vec2<f32>(0.0, 1.0), center, v.rect.zw * 0.5, radius, power);
+    let shine = select(GLASS_SHINE, RAISED_SHINE, raised_glass) * inside * clamp(0.5 + raised * pixel, 0.0, 1.0);
+    let rim = (strength.z + 0.20 * press) * inside_line(d, 1.0, pixel);
+    let body = vec4<f32>(shine) + vec4<f32>(tint * lit, lit) * (1.0 - shine);
+    return (vec4<f32>(tint * rim, rim) + body * (1.0 - rim)) * shown;
+}
+
 @fragment fn fs(v: Out) -> @location(0) vec4<f32> {
-    if (v.params.y > 9.5) {
+    if (is_merged(v.params.y)) {
         return shade(v);
     }
     let top = v.edges.y * clamp(1.0 - (v.local.y - v.edges.x) / EDGE_DEPTH, 0.0, 1.0);
@@ -212,7 +352,7 @@ fn soft_erf(t: vec2<f32>) -> vec2<f32> {
 }
 
 fn shade(v: Out) -> vec4<f32> {
-    if (v.params.y < 9.5 && (v.local.x < v.clip.x || v.local.y < v.clip.y || v.local.x > v.clip.z || v.local.y > v.clip.w)) {
+    if (!is_merged(v.params.y) && (v.local.x < v.clip.x || v.local.y < v.clip.y || v.local.x > v.clip.z || v.local.y > v.clip.w)) {
         discard;
     }
     let center = v.rect.xy + v.rect.zw * 0.5;
@@ -221,7 +361,8 @@ fn shade(v: Out) -> vec4<f32> {
     let power = v.params.z;
     let pixel = screen.pad.x;
     if (kind < 0.5) {
-        return v.color * clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
+        let fade = 1.0 - v.uv.x * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
+        return v.color * fade * clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
     } else if (kind < 1.5) {
         let sampled = textureSampleLevel(atlas, nearest, v.texel, 0.0);
         if (power < 0.5) {
@@ -232,13 +373,23 @@ fn shade(v: Out) -> vec4<f32> {
         }
         return sampled * v.color;
     } else if (kind < 2.5) {
+        if (v.uv.z > 2.5) {
+            let half = v.rect.zw * 0.5;
+            let inside = clamp(0.5 - corner_distance(v.local, center, half, radius, power) * pixel, 0.0, 1.0);
+            let moved = corner_distance(v.local - vec2<f32>(0.0, v.uv.y), center, half, radius, power);
+            let t = clamp(moved / (v.uv.x * 1.41421356), -4.0, 4.0);
+            let spread = tanh(1.1283792 * t + 0.1009 * t * t * t);
+            return v.color * (0.5 + 0.5 * spread) * inside;
+        }
         if (v.uv.z > 1.5) {
             let sigma = v.uv.x;
             let shape_half = v.rect.zw * 0.5 - 3.0 * sigma;
             let p = v.local - center;
             let s = sigma * 1.41421356;
             let across = soft_erf((p + shape_half) / s) - soft_erf((p - shape_half) / s);
-            return v.color * 0.25 * across.x * across.y;
+            let held = (v.clip.zw - v.clip.xy) * 0.5;
+            let within = clamp(0.5 - corner_distance(v.local, v.clip.xy + held, held, radius, power) * pixel, 0.0, 1.0);
+            return v.color * 0.25 * across.x * across.y * within;
         }
         if (v.uv.z > 0.5) {
             let sigma = v.uv.x;
@@ -264,6 +415,9 @@ fn shade(v: Out) -> vec4<f32> {
         let ab = v.rect.xy + v.uv.zw - a;
         let t = clamp(dot(v.local - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
         return v.color * clamp(0.5 + (radius - length(v.local - a - ab * t)) * pixel, 0.0, 1.0);
+    }
+    if (kind > 14.5) {
+        return glass(v, center, radius, power, pixel);
     }
     if (kind > 9.5) {
         let d = merged(v.local, v.rect, radius, power, v.uv, v.clip.x, v.clip.y);
@@ -357,10 +511,11 @@ impl View {
 }
 
 /// The droplets splitting off the bar as the shader takes them: two rows to each, its left edge,
-/// width, waist and thread, then where it parts, the edge it is cut at and whether it is.
-pub type Chain = [[f32; 4]; 2 * MAX_DROPS];
+/// width, waist and thread, then where it parts, the edge it is cut at and whether it is. The last
+/// row is a drop of glass below a widget: its middle, radius and how softly it blends.
+pub type Chain = [[f32; 4]; 2 * MAX_DROPS + 1];
 
-pub const NO_CHAIN: Chain = [[0.0; 4]; 2 * MAX_DROPS];
+pub const NO_CHAIN: Chain = [[0.0; 4]; 2 * MAX_DROPS + 1];
 
 /// `chain` as the shader takes it; past [`MAX_DROPS`] are left out.
 pub fn chain_of(chain: &[Split]) -> Chain {
@@ -411,6 +566,10 @@ pub struct Sprite {
 /// For a sprite that fades under no edge.
 pub const NO_EDGES: [f32; 4] = [0.0; 4];
 
+/// Frames that may be on their way at once: with two, a frame often waits for the compositor to
+/// hand a buffer back and misses its refresh.
+const FRAME_LATENCY: u32 = 3;
+
 pub const SHAPE: f32 = 0.0;
 pub const IMAGE: f32 = 1.0;
 const SHADOW: f32 = 2.0;
@@ -431,6 +590,12 @@ pub const MERGED_RIM: f32 = 11.0;
 pub const MERGED_OUTLINE: f32 = 12.0;
 const MERGED_SHADOW: f32 = 13.0;
 const MERGED_GLOW: f32 = 14.0;
+/// Glass lit from under the pointer, the hover.
+const GLASS: f32 = 15.0;
+/// Glass's `uv.w` for a card, lit evenly from above rather than from a point.
+const CARD_GLASS: f32 = 2.0;
+/// Glass's `uv.w` for a control at rest, lit as a card is but stronger.
+const RAISED_GLASS: f32 = 3.0;
 
 impl Sprite {
     pub fn shape(rect: [f32; 4], color: [f32; 4], radius: f32, power: f32) -> Self {
@@ -442,6 +607,12 @@ impl Sprite {
             clip: NO_CLIP,
             edges: NO_EDGES,
         }
+    }
+
+    /// This shape's color fading down it, to `1 - by` of itself at its foot.
+    pub fn fading_down(mut self, by: f32) -> Self {
+        self.uv[0] = by;
+        self
     }
 
     pub fn ring(rect: [f32; 4], color: [f32; 4], radius: f32, power: f32) -> Self {
@@ -507,8 +678,44 @@ impl Sprite {
         }
     }
 
+    /// Drawn over `shape` instead, a drop shadow keeping its reach and drop past it.
+    pub fn reshaped(self, shape: [f32; 4]) -> Self {
+        if self.params[1] == SHADOW && self.uv[2] == 1.0 {
+            Self {
+                clip: self.clip,
+                edges: self.edges,
+                ..Self::drop_shadow(shape, self.color, self.params[0], self.uv[0], self.uv[1])
+            }
+        } else {
+            Self {
+                rect: shape,
+                ..self
+            }
+        }
+    }
+
+    /// Raised glass this far grown, from 0 at the control to 1 at the list grown out of it, its
+    /// tint easing to the list's.
+    pub fn grown(mut self, at: f32) -> Self {
+        self.uv[2] = at.clamp(0.0, 1.0);
+        self
+    }
+
+    /// The shadow cast into `shape` by its own edge, blurred as a Gaussian of `sigma` and falling
+    /// `drop` down from its top, so it lies along its top inside edge.
+    pub fn inner_shadow(shape: [f32; 4], color: [f32; 4], radius: f32, sigma: f32, drop: f32) -> Self {
+        Self {
+            rect: shape,
+            uv: [sigma, drop, 3.0, 0.0],
+            color,
+            params: [radius, SHADOW, 2.0, 0.0],
+            clip: NO_CLIP,
+            edges: NO_EDGES,
+        }
+    }
+
     /// `shape`, square cornered, blurred as a Gaussian of `sigma`, under it as well as round it, as
-    /// GPUI draws a box shadow. `radius` is ignored.
+    /// GPUI draws a box shadow. What cuts it off has corners `radius` round.
     pub fn blurred(shape: [f32; 4], color: [f32; 4], radius: f32, sigma: f32) -> Self {
         let mut sprite = Self::drop_shadow(shape, color, radius, sigma, 0.0);
         sprite.uv[2] = 2.0;
@@ -578,6 +785,30 @@ impl Sprite {
             clip: NO_CLIP,
             edges: NO_EDGES,
         }
+    }
+
+    /// This shape as lit glass in `color`, premultiplied by how far it has come in, its light
+    /// `light` from its top left and pressed by `press`, from 0 to 1, `chosen` as what is chosen
+    /// rather than the pointer. What cuts it off stays.
+    pub fn glassed(mut self, color: [f32; 4], light: [f32; 2], press: f32, chosen: bool) -> Self {
+        self.color = color;
+        self.uv = [light[0], light[1], press, f32::from(u8::from(chosen))];
+        self.params[1] = GLASS;
+        self
+    }
+
+    /// This shape as a card's glass in `color`: a tint fading down it, its rim and its shine, or
+    /// with `raised`, a control's, stronger.
+    pub fn carded(mut self, color: [f32; 4], raised: bool) -> Self {
+        self.color = color;
+        self.uv = [
+            0.0,
+            0.0,
+            0.0,
+            if raised { RAISED_GLASS } else { CARD_GLASS },
+        ];
+        self.params[1] = GLASS;
+        self
     }
 
     /// `part` of the bar `body`, its corners `corner`, and `merge` hanging from it as one surface.
@@ -927,11 +1158,14 @@ pub struct Gpu {
     bind_group: wgpu::BindGroup,
     pub atlas: wgpu::Texture,
     atlas_view: wgpu::TextureView,
+    samplers: (wgpu::Sampler, wgpu::Sampler),
     scaler: Scaler,
     items: RefCell<wgpu::Buffer>,
     format: wgpu::TextureFormat,
     alpha_mode: wgpu::CompositeAlphaMode,
     present_mode: wgpu::PresentMode,
+    /// Set once the driver lost the device, such as after a GPU reset.
+    lost: Arc<AtomicBool>,
 }
 
 fn surface(
@@ -977,6 +1211,17 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|error| format!("cannot open the graphics device: {error}"))?;
+        device.on_uncaptured_error(Arc::new(|fault| {
+            error!("the graphics device refused something: {fault}");
+        }));
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            if matches!(reason, wgpu::DeviceLostReason::Unknown) {
+                error!("lost the graphics device: {message}");
+                flag.store(true, Ordering::Relaxed);
+            }
+        });
         super::export::Images::offer(&device, &queue);
         let caps = first.get_capabilities(&adapter);
         let format = caps
@@ -1004,23 +1249,14 @@ impl Gpu {
             );
             wgpu::PresentMode::Fifo
         };
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: ATLAS,
-                height: ATLAS,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let atlas_view = atlas.create_view(&wgpu::TextureViewDescriptor::default());
+        #[cfg(feature = "tracy")]
+        let present_mode = if crate::tracy::fifo() {
+            wgpu::PresentMode::Fifo
+        } else {
+            present_mode
+        };
+        ATLAS_SIDE.store(FIRST_ATLAS, Ordering::Relaxed);
+        let (atlas, atlas_view) = atlas(&device, FIRST_ATLAS);
         let scaler = Scaler::new(&device);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1093,28 +1329,13 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: screen.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&smooth),
-                },
-            ],
-        });
+        let bind_group = bind_group(
+            &device,
+            &pipeline,
+            &screen,
+            &atlas_view,
+            (&sampler, &smooth),
+        );
         Ok((
             Self {
                 screen,
@@ -1128,14 +1349,41 @@ impl Gpu {
                 bind_group,
                 atlas,
                 atlas_view,
+                samplers: (sampler, smooth),
                 scaler,
                 items,
                 format,
                 alpha_mode,
                 present_mode,
+                lost,
             },
             first,
         ))
+    }
+
+    /// A bigger atlas in place of the full one, empty; whether there was room to grow it.
+    pub fn grow_atlas(&mut self) -> bool {
+        let side = atlas_side() * 2;
+        if side > MOST_ATLAS || side > self.device.limits().max_texture_dimension_2d {
+            return false;
+        }
+        let (atlas, view) = atlas(&self.device, side);
+        self.bind_group = bind_group(
+            &self.device,
+            &self.pipeline,
+            &self.screen,
+            &view,
+            (&self.samplers.0, &self.samplers.1),
+        );
+        self.atlas = atlas;
+        self.atlas_view = view;
+        ATLAS_SIDE.store(side, Ordering::Relaxed);
+        true
+    }
+
+    /// Whether the device is gone, and everything made on it has to be made again on a new one.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
     }
 
     /// Where [`Self::scale_into`] records, to [`Self::submit`] once for all of them.
@@ -1188,7 +1436,10 @@ impl Gpu {
                 width,
                 height,
                 present_mode: self.present_mode,
-                desired_maximum_frame_latency: 2,
+                #[cfg(not(feature = "tracy"))]
+                desired_maximum_frame_latency: FRAME_LATENCY,
+                #[cfg(feature = "tracy")]
+                desired_maximum_frame_latency: crate::tracy::latency().unwrap_or(FRAME_LATENCY),
                 alpha_mode: self.alpha_mode,
                 color_space: wgpu::SurfaceColorSpace::Auto,
                 view_formats: vec![],
@@ -1209,6 +1460,15 @@ impl Gpu {
         scale: f32,
         view: View,
     ) -> Presented {
+        let upload = tracing::trace_span!("upload").entered();
+        #[cfg(feature = "tracy")]
+        let kept: Vec<Sprite> = sprites
+            .iter()
+            .filter(|sprite| !crate::tracy::skipped(sprite.params[1]))
+            .copied()
+            .collect();
+        #[cfg(feature = "tracy")]
+        let sprites = &kept[..];
         let mut items = self.items.borrow_mut();
         if items.size() < size_of_val(sprites) as u64 {
             *items = sprite_room(&self.device, sprites.len().next_power_of_two());
@@ -1223,7 +1483,11 @@ impl Gpu {
         self.queue
             .write_buffer(&self.screen, 32, bytes(&view.chain));
         self.queue.write_buffer(&items, 0, bytes(sprites));
-        let frame = match surface.get_current_texture() {
+        drop(upload);
+        let acquire = tracing::trace_span!("acquire").entered();
+        let current = surface.get_current_texture();
+        drop(acquire);
+        let frame = match current {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated => return Presented::Outdated,
@@ -1260,8 +1524,21 @@ impl Gpu {
             pass.set_vertex_buffer(0, items.slice(..));
             pass.draw(0..4, 0..sprites.len() as u32);
         }
-        self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
+        tracing::trace_span!("submit").in_scope(|| self.queue.submit([encoder.finish()]));
+        #[cfg(feature = "tracy")]
+        if crate::tracy::gpu_wait() {
+            tracing::trace_span!("gpu").in_scope(|| {
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            });
+        }
+        tracing::trace_span!("present").in_scope(|| self.queue.present(frame));
+        tracing::trace!(
+            target: "island::frames",
+            width,
+            height,
+            sprites = sprites.len(),
+            "presented"
+        );
         Presented::Shown
     }
 }

@@ -1,12 +1,12 @@
 //! The Bluetooth tab: icon buttons, every connected device side by side, then what is paired and
-//! what is nearby, with a card over the panel while a device asks about a pairing code.
+//! what is nearby, with a card over the panel while a device asks to pair or to connect.
 
 use std::time::Duration;
 
 use super::{
     Bluetooth, glyphs,
     runtime::Request,
-    state::{Busy, Device, State},
+    state::{Busy, Device, Question, State},
     view::View,
 };
 use crate::{
@@ -203,11 +203,11 @@ fn paired(state: &State, p: &PanelCx<'_>) -> Block {
     let any_paired = state.devices.iter().any(|device| device.paired);
     let detail = if rows.is_empty() { "" } else { "not connected" };
     let blocks = if rows.is_empty() {
-        vec![Block::note(if any_paired {
-            "Everything paired is connected"
+        vec![if any_paired {
+            Block::empty(None, "All connected", "Everything paired is connected.")
         } else {
-            "Nothing paired yet"
-        })]
+            Block::empty(None, "Nothing paired yet", "Devices you pair show here.")
+        }]
     } else {
         rows
     };
@@ -243,11 +243,15 @@ fn nearby(state: &State, p: &PanelCx<'_>) -> Block {
         format!("{} found", rows.len())
     };
     let blocks = if rows.is_empty() {
-        vec![Block::note(if state.discovering {
-            "Looking for devices…"
+        vec![if state.discovering {
+            Block::empty(None, "Looking for devices…", "")
         } else {
-            "Scan to find devices ready to pair"
-        })]
+            Block::empty(
+                None,
+                "Nothing nearby",
+                "Scan to find devices ready to pair.",
+            )
+        }]
     } else {
         rows
     };
@@ -321,25 +325,43 @@ fn buttons(state: &State, now: i64, subsec: Duration, p: &PanelCx<'_>) -> Vec<Ic
 fn prompt(state: &State, p: &PanelCx<'_>) -> Option<Block> {
     let asking = state.asking.as_ref()?;
     let id = asking.id;
-    Some(Block::Prompt(PromptView {
-        title: format!("Pair {}", asking.device).into(),
-        detail: if asking.confirm {
+    let device = &asking.device;
+    let (title, detail, confirm) = match &asking.question {
+        Question::Type(_) => (
+            format!("Pair {device}"),
+            format!("Type this code on {device} and press Enter on it."),
+            "Confirm",
+        ),
+        Question::Compare(_) => (
+            format!("Pair {device}"),
+            format!("Check that {device} shows the same code, then confirm."),
+            "Confirm",
+        ),
+        Question::Pair => (
+            format!("Pair {device}"),
+            format!("{device} asks to pair. Allow it only if you started pairing on it."),
+            "Pair",
+        ),
+        Question::Service(service) => (
+            format!("Let {device} in"),
             format!(
-                "Check that {} shows the same code, then confirm.",
-                asking.device
-            )
-        } else {
-            format!("Type this code on {} and press Enter on it.", asking.device)
-        }
-        .into(),
+                "{device} is not trusted and asks to connect for {}.",
+                service.to_lowercase()
+            ),
+            "Allow",
+        ),
+    };
+    Some(Block::Prompt(PromptView {
+        title: title.into(),
+        detail: detail.into(),
         changes: Vec::new(),
         busy: false,
         field: None,
         reveal: None,
-        code: Some(asking.code.clone().into()),
-        confirm: asking.confirm.then(|| {
+        code: asking.question.code().map(Into::into),
+        confirm: asking.question.waits().then(|| {
             (
-                SharedString::from("Confirm"),
+                SharedString::from(confirm),
                 p.call(move |bluetooth: &Bluetooth| bluetooth.send(Request::Answer(id, true))),
             )
         }),
@@ -357,7 +379,11 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
         blocks.push(Block::Card(
             None,
             card::Size::Wide,
-            vec![Block::note("No Bluetooth adapter, or BlueZ is not running")],
+            vec![Block::empty(
+                p.glyph("bt-off"),
+                "No Bluetooth adapter",
+                "Plug one in, or start BlueZ if it is not running.",
+            )],
         ));
         return PanelView {
             scroll: false,
@@ -380,10 +406,14 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
         blocks.push(Block::Card(
             None,
             card::Size::Wide,
-            vec![Block::note(format!(
-                "Bluetooth is off. {} will reconnect when it is on.",
-                plural(paired, "paired device", "paired devices")
-            ))],
+            vec![Block::empty(
+                p.glyph("bt-off"),
+                "Bluetooth is off",
+                format!(
+                    "{} will reconnect when it is on.",
+                    plural(paired, "paired device", "paired devices")
+                ),
+            )],
         ));
     } else {
         let menu = p.local::<View>().and_then(|view| view.menu.clone());
@@ -407,14 +437,18 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
         };
         blocks.push(if cards.is_empty() {
             let next = if state.devices.iter().any(|device| device.paired) {
-                "Nothing connected. Click a paired device below to connect it."
+                "Click a paired device below to connect it."
             } else {
-                "Nothing connected. Scan, then pick a device nearby to pair it."
+                "Scan, then pick a device nearby to pair it."
             };
             Block::Card(
                 Some("Connected".into()),
                 card::Size::Wide,
-                vec![Block::note(next)],
+                vec![Block::empty(
+                    p.glyph("bt-device"),
+                    "Nothing connected",
+                    next,
+                )],
             )
         } else {
             Block::Grid(columns, cards)

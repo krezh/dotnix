@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::runtime::Gotify;
 use crate::features::{
     Feature,
-    notice::{Notice, NoticeAction, Origin},
+    notice::{BODY_MOST, Notice, NoticeAction, Origin, TITLE_MOST, bounded},
 };
 
 const CRITICAL_PRIORITY: i64 = 8;
@@ -209,8 +209,8 @@ impl Entry {
             id: raw.id,
             app_id: raw.appid,
             app,
-            title,
-            body: raw.message,
+            title: bounded(title, TITLE_MOST),
+            body: bounded(raw.message, BODY_MOST),
             priority: raw.priority,
             timestamp,
             url,

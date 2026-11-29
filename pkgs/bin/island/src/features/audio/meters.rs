@@ -134,14 +134,20 @@ pub struct Meters {
 
 impl Meters {
     /// Opens what the panel shows and closes the rest, or closes all once it stops reading.
-    pub fn update(&mut self, context: &mut Context, state: &AudioState, levels: &Mutex<Levels>) {
+    /// Whether any meter moved.
+    pub fn update(
+        &mut self,
+        context: &mut Context,
+        state: &AudioState,
+        levels: &Mutex<Levels>,
+    ) -> bool {
         if levels.lock().is_ok_and(|levels| levels.watched()) {
             self.sync(context, wanted(state));
         } else if !self.open.is_empty() {
             debug!("level meters stopped");
             self.open.clear();
         }
-        self.measure(&mut sync::lock(levels));
+        self.measure(&mut sync::lock(levels))
     }
 
     fn sync(&mut self, context: &mut Context, wanted: Vec<Want>) {
@@ -157,18 +163,24 @@ impl Meters {
         }
     }
 
-    fn measure(&mut self, levels: &mut Levels) {
+    /// Whether any peak changed.
+    fn measure(&mut self, levels: &mut Levels) -> bool {
+        let before = levels.peaks.len();
         levels
             .peaks
             .retain(|probe, _| self.open.iter().any(|((open, _, _), _)| open == probe));
+        let mut moved = levels.peaks.len() != before;
         for ((probe, _, _), stream) in &mut self.open {
             let Some(peak) = loudest(stream) else {
                 continue;
             };
             let entry = levels.peaks.entry(*probe).or_default();
+            let was = *entry;
             entry.level = loudness(peak).max(entry.level - FALL);
             entry.hold = entry.level.max(entry.hold - HOLD_FALL);
+            moved |= *entry != was;
         }
+        moved
     }
 }
 

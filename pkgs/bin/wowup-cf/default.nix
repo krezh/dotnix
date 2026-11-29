@@ -22,6 +22,10 @@ pkgs.appimageTools.wrapType2 {
       --replace-fail 'Exec=AppRun' 'Exec=${pname}'
     echo 'MimeType=x-scheme-handler/curseforge;x-scheme-handler/wowup;' >> $out/share/applications/${pname}.desktop
     cp -r ${appimageContents}/usr/share/icons $out/share
+    chmod -R u+w $out/share/icons
+    rm -r $out/share/icons/hicolor/128x128
+    install -Dm444 ${appimageContents}/resources/bundle/assets/wowup_logo_purple.png \
+      $out/share/icons/hicolor/512x512/apps/${pname}.png
   '';
 
   meta = {

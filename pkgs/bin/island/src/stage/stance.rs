@@ -14,9 +14,6 @@ pub enum Stance {
     Center {
         busy: Option<u32>,
     },
-    /// In the bar on a screen without the pop-ups, holding the whole screen so it can go black
-    /// with them.
-    Backdrop,
     /// Switched off like an old screen where it stands, in the middle or in the bar: it folds into
     /// a line, then a dot that flares and goes, and the screen goes black, taking `SWITCH_OFF`.
     Off,
@@ -32,9 +29,8 @@ impl Stance {
     pub fn over(self, other: Stance) -> Stance {
         let rank = |stance: Stance| match stance {
             Stance::Bar => 0,
-            Stance::Backdrop => 1,
-            Stance::Center { .. } => 2,
-            Stance::Off => 3,
+            Stance::Center { .. } => 1,
+            Stance::Off => 2,
         };
         if rank(other) > rank(self) {
             other

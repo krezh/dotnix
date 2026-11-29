@@ -24,6 +24,7 @@ pub fn cards(levels: &Levels, p: &PanelCx<'_>) -> Vec<Block> {
             };
             Some(Block::Slider(Slider {
                 thin: false,
+                bars: None,
                 value: level,
                 color: YELLOW,
                 signal: None,

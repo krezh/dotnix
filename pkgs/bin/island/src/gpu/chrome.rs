@@ -1,32 +1,41 @@
 //! The tabs and the close button along a panel's top.
 
 use super::{
-    blocks::ROW_RADIUS,
+    blocks::{PILL_BASE_ALPHA, ROW_RADIUS},
+    depth::{self, Depth},
+    glass::{Glass, Tone},
     node::SEMIBOLD,
     paint::Painter,
-    panel::mixed,
     renderer::{Gpu, Sprite, inside},
     widget::tinted,
 };
 use crate::{
     bar::{
-        DIVIDER_ALPHA, DIVIDER_GAP, DIVIDER_H, GLYPH_X, LABEL_GAP, LABEL_SIZE, PICKED_ALPHA,
-        TAB_GAP, TAB_GLYPH, TabStrip, VIEWS_ALPHA, VIEWS_BORDER_ALPHA, tab_list,
+        DIVIDER_ALPHA, DIVIDER_GAP, DIVIDER_H, GLYPH_X, LABEL_GAP, LABEL_SIZE, TAB_GAP, TAB_GLYPH,
+        TabStrip, VIEWS_ALPHA, VIEWS_BORDER_ALPHA, tab_list,
     },
     glyphs::Glyphs,
     math::color,
     stage::Panel,
-    theme::{ACCENT, HOVER_ALPHA, ON_ACCENT, OVERLAY2, SUBTEXT1, TINT},
+    theme::{ACCENT, CRUST, OVERLAY2, SUBTEXT1, SURFACE1, TEXT},
     ui::{CONTROL_RADIUS, HEADER_H, STRIP_PAD},
 };
-
-const STRIP_ALPHA: u8 = 0x0d;
-const STRIP_BORDER_ALPHA: u8 = 0x10;
 
 #[derive(Clone, Copy)]
 pub enum Action {
     Open(Panel),
     Close,
+}
+
+/// What a hover along the top covers: a tab, the close button, or the tabs as the list it slides
+/// along.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pane {
+    Tab(Panel),
+    Close,
+    Tabs,
+    /// The picked tab's glass.
+    Picked,
 }
 
 pub struct Hit {
@@ -42,6 +51,9 @@ pub struct Chrome<'a> {
     pub gpu: &'a Gpu,
     pub scale: f32,
     pub pointer: Option<(f32, f32)>,
+    pub glass: &'a mut Glass<Pane>,
+    /// A press holds what the pointer is on.
+    pub held: bool,
 }
 
 impl Chrome<'_> {
@@ -52,6 +64,7 @@ impl Chrome<'_> {
     /// With the strip's left at `x` and top at `y`, and the close button ending at `right`.
     pub fn draw(&mut self, x: f32, y: f32, right: f32, out: &mut Vec<Sprite>) -> Vec<Hit> {
         let mut hits = Vec::new();
+        self.glass.begin(self.pointer);
         let (places, width) = self.strip.places();
         let fan = self.strip.fan();
         let tabs = tab_list();
@@ -62,13 +75,14 @@ impl Chrome<'_> {
             HEADER_H + 2.0 * STRIP_PAD,
         ];
         let radius = ROW_RADIUS + STRIP_PAD;
-        out.push(Sprite::shape(strip, tinted(TINT, STRIP_ALPHA), radius, 2.0));
-        out.push(Sprite::ring(
+        out.extend(Depth::Sunken.under(strip, radius));
+        out.push(Sprite::shape(
             strip,
-            tinted(TINT, STRIP_BORDER_ALPHA),
+            tinted(CRUST, depth::TRACK_ALPHA),
             radius,
             2.0,
         ));
+        out.extend(Depth::Sunken.over(strip, radius));
         let mut views = tabs
             .iter()
             .zip(&places)
@@ -98,14 +112,20 @@ impl Chrome<'_> {
                 .faded(fan),
             );
         }
-        let picked = mixed(tinted(ACCENT, PICKED_ALPHA), color(ACCENT), fan);
         let (pill_x, pill_w) = self.strip.pill();
-        out.push(Sprite::shape(
+        let pill = Sprite::shape(
             [x + pill_x, y, pill_w.max(0.0), HEADER_H],
-            picked,
+            [0.0; 4],
             ROW_RADIUS,
             2.0,
-        ));
+        );
+        let glazed = self
+            .glass
+            .glazed(Pane::Picked, pill, self.held, Tone::Chosen);
+        let raised = Depth::Raised(tinted(SURFACE1, PILL_BASE_ALPHA));
+        out.extend(raised.under(glazed.rect, ROW_RADIUS));
+        out.push(glazed);
+        out.extend(raised.over(glazed.rect, ROW_RADIUS));
         let in_views = tabs
             .iter()
             .find(|tab| tab.panel == self.strip.picked())
@@ -123,17 +143,15 @@ impl Chrome<'_> {
             let rect = [x + at, y, w, HEADER_H];
             let clip = [rect[0], rect[1], rect[0] + w, rect[1] + HEADER_H];
             let first = out.len();
-            if !selected && self.hovered(rect) {
-                out.push(Sprite::shape(
-                    rect,
-                    tinted(ACCENT, HOVER_ALPHA),
-                    ROW_RADIUS,
-                    2.0,
-                ));
-            }
+            let over = !selected && self.hovered(rect);
+            let shape = Sprite::shape(rect, [0.0; 4], ROW_RADIUS, 2.0);
+            let pane = Pane::Tab(tab.panel);
+            let glass = self
+                .glass
+                .lit(pane, Some(Pane::Tabs), shape, over, self.held);
             let tint = match (selected, tab.view) {
-                (true, true) => ON_ACCENT,
-                (true, false) => ACCENT,
+                (true, true) => ACCENT,
+                (true, false) => TEXT,
                 (false, _) => OVERLAY2,
             };
             let key = format!("tab-{}", tab.panel.name());
@@ -176,6 +194,9 @@ impl Chrome<'_> {
             for sprite in &mut out[first..] {
                 *sprite = sprite.within(clip).faded(shown);
             }
+            if let Some(glass) = glass {
+                out.insert(first, glass.faded(shown));
+            }
             let target = if tab.panel == Panel::Dashboard && !in_views {
                 self.strip.last_view()
             } else {
@@ -189,14 +210,8 @@ impl Chrome<'_> {
         }
         let close = [right - HEADER_H, y, HEADER_H, HEADER_H];
         let hovered = self.hovered(close);
-        if hovered {
-            out.push(Sprite::shape(
-                close,
-                tinted(ACCENT, HOVER_ALPHA),
-                CONTROL_RADIUS,
-                2.0,
-            ));
-        }
+        let shape = Sprite::shape(close, [0.0; 4], CONTROL_RADIUS, 2.0);
+        out.extend(self.glass.lit(Pane::Close, None, shape, hovered, self.held));
         let line = self.painter.line("✕", 14.0, 500, self.scale);
         self.painter.text(
             self.gpu,
@@ -218,6 +233,7 @@ impl Chrome<'_> {
             action: Action::Close,
             tip: "",
         });
+        self.glass.finish();
         hits
     }
 }

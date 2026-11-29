@@ -10,7 +10,7 @@ use molt_core::{
 };
 
 use super::{
-    build::{header, stops},
+    build::{header, route, status},
     format::IslandUnits,
     inputs::{body_h, row},
     parts::{frame, hue},
@@ -20,15 +20,16 @@ use super::{
 use crate::{
     components::{
         card::{RAISED_GAP, RAISED_PAD},
+        route::ROUTE_H,
         table::Line,
     },
     features::PanelCx,
     panel::{
-        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, Field, Filters, IconButton, Item,
-        Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
+        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
+        IconButton, Item, Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
     },
     theme::{ACCENT, CRITICAL, GREEN, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
-    ui::{DISPLAY_SIZE, TITLE_SIZE},
+    ui::{BLOCK_GAP, DISPLAY_SIZE, TITLE_SIZE},
 };
 
 const SIDE_W: f32 = 380.0;
@@ -57,6 +58,7 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
                 label: (*name).into(),
                 glyph: None,
                 count: Some(count.to_string().into()),
+                dot: None,
             })
             .collect(),
         selected: shown.tab,
@@ -177,7 +179,13 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
         }));
     }
     let listed = match shown.empty {
-        Some(empty) => vec![Block::note(empty)],
+        Some(empty) => vec![Block::Empty(EmptyView {
+            glyph: None,
+            title: empty.into(),
+            text: "".into(),
+            action: None,
+            height: Some(room.max(0.0)),
+        })],
         None => {
             let [name, version, change] = shown.columns;
             vec![Block::Table(Table {
@@ -461,12 +469,8 @@ pub(super) fn review(
         !review.activating(),
         p,
     );
-    head.route = Some(stops(&[
-        ("Evaluate", molt_core::build::present::StepState::Done),
-        ("Build", molt_core::build::present::StepState::Done),
-        ("Compare", molt_core::build::present::StepState::Done),
-    ]));
-    let body = body_h();
+    head.status = Some(status(&shown.status));
+    let body = body_h() - ROUTE_H - BLOCK_GAP;
     let (width, _) = screen.size();
     let list_w = width - 2.0 * crate::ui::INSET - crate::components::card::GAP - SIDE_W;
     let mut buttons: Vec<IconButton> = Vec::new();
@@ -479,13 +483,14 @@ pub(super) fn review(
             badge: None,
             enabled: true,
             busy: false,
-            on_click: on(|ui| ui.collapse()),
+            on_click: super::parts::minimize(p),
         });
     }
     buttons.extend(shown.buttons.iter().map(|each| button(each, p)));
     (
         head,
         vec![
+            route(&shown.steps, None, p),
             Block::Columns(
                 Split::Lead {
                     width: list_w,

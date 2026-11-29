@@ -749,3 +749,22 @@ fn adding_reset_tokens_notifies_and_spending_them_is_silent() {
     );
     assert_eq!(notices[0].body, "2 reset tokens available");
 }
+
+#[test]
+fn a_status_line_reading_its_bar_shows_as_full_is_used_up() {
+    let mut state = State::default();
+    state.providers = Arc::new(report(Source::Claude, 90.0).providers);
+    let resets = Some(NOW + 3_600_000);
+
+    let full = status_line(&state, &[reading("five_hour", 99.6, resets)], NOW).unwrap();
+    let limit = &full.providers[0].limits[0];
+    assert_eq!(limit.used, 100.0);
+    assert_eq!(limit.severity, Severity::Exhausted);
+
+    let short = status_line(&state, &[reading("five_hour", 99.4, resets)], NOW).unwrap();
+    assert_eq!(short.providers[0].limits[0].severity, Severity::Ok);
+
+    let mut fetched = report(Source::Claude, 100.0);
+    keep_live(&mut fetched, &[reading("five_hour", 99.6, resets)]);
+    assert_eq!(fetched.providers[0].limits[0].used, 100.0);
+}

@@ -38,8 +38,26 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Use the whole Catppuccin Mocha palette, not mostly blue: give different things different colors.
 - `ACCENT` means active or interactive; `CRITICAL` means something is wrong.
 - Severity runs green, then yellow, then `CRITICAL`.
-- Everything that reacts to the pointer hovers in `ui::hover_fill`, the same accent blue.
+- Everything that reacts to the pointer hovers as lit glass in the accent blue (`gpu/glass.rs`):
+  it fades in, carries a soft light under the pointer, a fine rim and a shine along its top, and
+  draws in a little and brightens while pressed. Nothing draws its own hover.
+- Along a list (rows, tabs, menu and dropdown rows, search results, a gallery) the glass glides
+  from one thing to the next instead, its leading edge ahead of its trailing one: mark the list
+  `glides()`. Buttons, tiles and bar widgets light where they are. What is chosen in a list the
+  pointer and the keys both move through is glass that always shows (`glass()`).
 - What is currently selected uses `ui::selected_fill`, the gray. It marks a choice, not the pointer.
+- A strip's picked tab is the same glass in that gray (`chosen_glass()`), its glyph or label white;
+  on the top strip, while the dashboard's views are out, the picked view's glyph is accent blue. It
+  glides to a new tab edge by edge, its leading edge ahead of its trailing one.
+- A card (`card_surface()`, and a switch tile) is glass at rest on a darker fill, through `.card()`:
+  a light tint fading down it, a fine rim and a shine along its top, over a crust layer, lifted off
+  the panel by one even shadow its own size. No outline outside it.
+- A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is the same glass,
+  stronger, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active, it
+  takes the accent's tint instead.
+- A dropdown's chip ends in a chevron. Its list grows out of the chip as the chip's own glass, easing
+  to a slightly lighter tint over the panel's surface, with a deeper shadow. The chosen row is still
+  gray glass (`chosen()`) with white words and a check; the pointer's blue glass glides over the rest.
 - Something standing for an app takes `theme::app_color`, so it keeps its color everywhere.
 
 ## Type
@@ -58,6 +76,16 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Layouts must still work with many items, not just the few in a mockup.
 - No visible scrollbars. Scrolling regions use soft edge fades (`components::edges`) instead.
 
+## Depth
+
+- A strip's track is sunk into the panel, and what is picked in it stands up from the track. Both
+  draw through `gpu::depth::Depth`: `Sunken` for a track, `Raised` for the picked pill on it, and
+  `Proud` for a button standing beside a strip. Nothing draws its own shadows or light lines
+  for this.
+- A raised pill is chosen glass on a solid base, so the groove does not show through it. Its light
+  along the top is the glass's own shine; it draws no second line.
+- Dividers in a track are cut into it: a dark line with a light one beside it.
+
 ## Motion
 
 - Every state change animates.
@@ -66,7 +94,11 @@ Always format through `units.rs`, so a value reads the same everywhere.
   value. Only fixed labels may be plain text.
 - Continuity over crossfades: keep what persists and move it. Never fade a whole view out to empty
   and back, never let content blink to nothing, and never show two copies of the same text at once.
-- Springs do not overshoot.
+- Springs do not overshoot, except a drop of the bar's glass popping out or knocking into the bar,
+  which rings once as liquid does.
 - Motion matches the island's own morph: it grows evenly from its source, with content held in
   place and uncovered.
+- Something that shows in more than one place, such as a tray app's icon in the bar, the fold's
+  peek and the row hanging from it, is carried between them as one thing: it flies from where it
+  was to where it goes on the shape spring, and never shows in both.
 - Something busy shows the energy border.

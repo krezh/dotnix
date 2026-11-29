@@ -28,7 +28,12 @@ pub(super) fn key(ai: &Ai, state: &State, view: &mut View, keystroke: &Key) -> O
     let chat = &state.chat;
     view.typing = None;
     if keystroke.name == "up" && view.draft.is_empty() && !chat.busy && view.editing.is_none() {
-        if let Some((index, line)) = chat.lines.iter().enumerate().rev().find(|(_, line)| line.mine)
+        if let Some((index, line)) = chat
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, line)| line.mine)
         {
             view.edit(index, line.text.clone());
         }

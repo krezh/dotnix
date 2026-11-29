@@ -4,8 +4,8 @@
 use std::{f32::consts::FRAC_PI_2, rc::Rc};
 
 use super::{
-    blocks::{BADGE_RADIUS, ROW_RADIUS, card_fill, control, input, mark, surface_fill, text_block},
-    node::{self, MEDIUM, Node, SEMIBOLD, div, glyph, moving, text},
+    blocks::{BADGE_RADIUS, ROW_RADIUS, card_fill, control, input, mark, resting, text_block},
+    node::{self, MEDIUM, Node, Rest, SEMIBOLD, div, glyph, moving, text},
     panel::{Easing, PulseKind},
     widget::tinted,
 };
@@ -68,7 +68,7 @@ fn code_line(line: CodeLine, numbered: bool, wrap: bool) -> Node {
 }
 
 fn chip_face(label: impl Into<SharedString>) -> Node {
-    control(Some(surface_fill(false)), BADGE_RADIUS)
+    control(Some(Rest::Raised), BADGE_RADIUS)
         .flex_none()
         .h(24.0)
         .px(8.0)
@@ -327,7 +327,7 @@ fn chip_rule() -> Node {
 }
 
 fn source_chip(number: usize, source: Source, tint: u32) -> Node {
-    control(Some(surface_fill(false)), BADGE_RADIUS)
+    control(Some(Rest::Raised), BADGE_RADIUS)
         .flex_none()
         .h(24.0)
         .pl(5.0)
@@ -1124,7 +1124,7 @@ fn entry_row(
         })
         .child(left.when(!single, |cell| cell.pt(2.0)))
         .child(div().flex_1().min_w(0.0).col().gap(3.0).children(lines));
-    let rest = (accent == Some(RED)).then(|| tinted(RED, ROW_TINT_ALPHA));
+    let rest = (accent == Some(RED)).then(|| Rest::Fill(tinted(RED, ROW_TINT_ALPHA)));
     let body = match on_toggle.filter(|_| whole) {
         Some(handler) => control(rest, ROW_RADIUS)
             .w_full()
@@ -1133,7 +1133,7 @@ fn entry_row(
             .on_click(handler),
         None => div()
             .w_full()
-            .when_some(rest, |row, fill| row.bg(fill, 10.0))
+            .when_some(rest, |row, rest| row.rest(rest, 10.0))
             .child(inner),
     };
     div()
@@ -1396,38 +1396,58 @@ fn table_line(columns: &[Column], line: Line) -> Node {
         on_click,
     } = line;
     let two = under.is_some();
-    let mut under = under;
+    let strong = under.as_ref().map(|(at, _)| *at);
     let cells = columns
         .iter()
         .zip(cells)
         .enumerate()
         .map(|(index, (column, cell))| {
             let cell = table_cell(cell);
-            let cell = match under.take_if(|(at, _)| *at == index) {
-                Some((_, words)) => div()
-                    .min_w(0.0)
-                    .col()
-                    .gap(1.0)
-                    .child(cell.weight(SEMIBOLD))
-                    .child(
-                        div()
-                            .min_w(0.0)
-                            .mono()
-                            .text_size(SMALL_SIZE)
-                            .color(OVERLAY2)
-                            .child(moving(words)),
-                    ),
-                None => cell,
+            let cell = if strong == Some(index) {
+                cell.weight(SEMIBOLD)
+            } else {
+                cell
             };
             table_column(column, cell)
         });
-    let row = div()
+    let cells = div()
         .flex()
         .items_center()
-        .py(TABLE_ROW_PAD)
         .gap(TABLE_GAP)
         .text_size(TEXT_SIZE)
         .children(cells);
+    // The second line runs from its column's start to the row's end, past the cells beside it,
+    // leaving only the end-aligned columns at the row's tail clear.
+    let under = under.map(|(at, words)| {
+        let at = at.min(columns.len());
+        let tail = columns
+            .iter()
+            .rev()
+            .take_while(|column| column.end)
+            .count()
+            .min(columns.len().saturating_sub(at + 1));
+        let blank = |column: &Column| table_column(column, div());
+        div()
+            .flex()
+            .gap(TABLE_GAP)
+            .children(columns[..at].iter().map(blank))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(0.0)
+                    .mono()
+                    .text_size(SMALL_SIZE)
+                    .color(OVERLAY2)
+                    .child(moving(words)),
+            )
+            .children(columns[columns.len() - tail..].iter().map(blank))
+    });
+    let row = div()
+        .col()
+        .gap(1.0)
+        .py(TABLE_ROW_PAD)
+        .child(cells)
+        .children(under);
     let height = if two { TABLE_TWO_H } else { TABLE_ROW_H };
     let held = match on_click {
         Some(handler) => control(None, ROW_RADIUS)
@@ -1471,7 +1491,7 @@ const CHANGE_VALUE_W: f32 = 34.0;
 
 fn prompt_button(label: impl Into<SharedString>, lit: bool, busy: bool, handler: Handler) -> Node {
     let tint = if lit { ACCENT } else { TEXT };
-    control(Some(surface_fill(lit)), CONTROL_RADIUS)
+    control(Some(resting(lit)), CONTROL_RADIUS)
         .flex_none()
         .h(CONTROL_H)
         .px(12.0)
@@ -1539,7 +1559,7 @@ pub fn prompt(view: PromptView, size: (f32, f32)) -> Node {
     let cancel = view.on_cancel.clone();
     let eye = view.reveal.map(|reveal| {
         let tint = if reveal.shown { ACCENT } else { SUBTEXT1 };
-        control(Some(surface_fill(reveal.shown)), CONTROL_RADIUS)
+        control(Some(resting(reveal.shown)), CONTROL_RADIUS)
             .flex_none()
             .size(PROMPT_ICON)
             .children(reveal.glyph.map(|path| glyph(path, PROMPT_GLYPH, tint)))

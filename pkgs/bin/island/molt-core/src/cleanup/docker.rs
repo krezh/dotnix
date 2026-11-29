@@ -19,15 +19,16 @@ const OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 const API_VERSION: &str = "v1.52";
 const DEFAULT_SOCKET: &str = "/var/run/docker.sock";
 
+/// What a named volume no container uses is listed as, so cleaning removes only those shown.
+const UNUSED_VOLUME: &str = "Unused local volume";
+
 /// Prune steps in the order the CLI's `system prune --all --volumes` runs them, plus build cache.
+/// Volumes are pruned without `all`, so only anonymous ones go; named ones go one by one, and only
+/// those the scan showed.
 const PRUNE_STEPS: [(&str, &str); 5] = [
     ("containers/prune", "Docker container cleanup"),
     ("networks/prune", "Docker network cleanup"),
-    // filters={"all":["true"]}: include named volumes, not only anonymous ones.
-    (
-        "volumes/prune?filters=%7B%22all%22%3A%5B%22true%22%5D%7D",
-        "Docker volume cleanup",
-    ),
+    ("volumes/prune", "Docker volume cleanup"),
     // filters={"dangling":["false"]}: remove every unused image, not only dangling ones.
     (
         "images/prune?filters=%7B%22dangling%22%3A%5B%22false%22%5D%7D",
@@ -43,8 +44,14 @@ pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
     }
 }
 
-pub fn clean(cancellation: &AtomicBool) -> Result<u64, String> {
-    clean_at(&endpoint()?, cancellation)
+pub fn clean(group: &CleanupGroup, cancellation: &AtomicBool) -> Result<u64, String> {
+    let shown: Vec<&str> = group
+        .items
+        .iter()
+        .filter(|item| item.detail == UNUSED_VOLUME)
+        .map(|item| item.label.as_str())
+        .collect();
+    clean_at(&endpoint()?, &shown, cancellation)
 }
 
 fn scan_at(socket: &Path, cancellation: &AtomicBool) -> CleanupGroup {
@@ -67,16 +74,67 @@ fn scan_at(socket: &Path, cancellation: &AtomicBool) -> CleanupGroup {
         reclaimable: usage.reclaimable(),
         items: usage.items(now_secs()),
         note: Some(
-            "Removes all unused Docker data, including named volumes. Volumes attached to any container are retained."
+            "Removes unused images, stopped containers, build cache and the volumes listed here. A volume any container uses, running or stopped, is kept."
                 .to_owned(),
         ),
         volumes: Vec::new(),
     }
 }
 
-fn clean_at(socket: &Path, cancellation: &AtomicBool) -> Result<u64, String> {
+/// The named volumes of `shown` that no container uses now, with their sizes, read before
+/// anything is removed: a stopped container's volume is in use until that container goes.
+fn still_unused(
+    socket: &Path,
+    shown: &[&str],
+    cancellation: &AtomicBool,
+) -> Result<Vec<(String, u64)>, String> {
+    if shown.is_empty() {
+        return Ok(Vec::new());
+    }
+    let usage: DiskUsage = request(
+        socket,
+        "GET",
+        "system/df?verbose=1",
+        cancellation,
+        SCAN_TIMEOUT,
+    )
+    .and_then(|body| decode(&body, "Docker storage scan"))?;
+    Ok(usage
+        .volume_usage
+        .items
+        .into_iter()
+        .filter(|volume| volume.usage_data.ref_count == 0 && shown.contains(&volume.name.as_str()))
+        .map(|volume| {
+            let size = u64::try_from(volume.usage_data.size).unwrap_or(0);
+            (volume.name, size)
+        })
+        .collect())
+}
+
+/// `name` as one segment of a request path.
+fn path_segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn clean_at(socket: &Path, shown: &[&str], cancellation: &AtomicBool) -> Result<u64, String> {
     let mut reclaimed = 0_u64;
     let mut errors = Vec::new();
+
+    for (volume, size) in still_unused(socket, shown, cancellation)? {
+        let path = format!("volumes/{}", path_segment(&volume));
+        match request(socket, "DELETE", &path, cancellation, TIMEOUT) {
+            Ok(_) => reclaimed = reclaimed.saturating_add(size),
+            Err(error) if error == crate::command::CANCELLED => return Err(error),
+            Err(error) => errors.push(format!("Docker volume {volume} cleanup failed: {error}")),
+        }
+    }
 
     for (path, name) in PRUNE_STEPS {
         match request(socket, "POST", path, cancellation, TIMEOUT)
@@ -419,7 +477,7 @@ impl DiskUsage {
             .map(|volume| {
                 item(
                     volume.name,
-                    "Unused local volume".to_owned(),
+                    UNUSED_VOLUME.to_owned(),
                     volume.usage_data.size,
                 )
             });
@@ -578,7 +636,7 @@ mod tests {
             chunked(r#"{"CachesDeleted":["c"],"SpaceReclaimed":4000}"#),
         ]);
 
-        let reclaimed = clean_at(&socket, &AtomicBool::new(false)).unwrap();
+        let reclaimed = clean_at(&socket, &[], &AtomicBool::new(false)).unwrap();
 
         assert_eq!(reclaimed, 4321);
         let requests: Vec<String> = server
@@ -592,11 +650,58 @@ mod tests {
             [
                 "POST /v1.52/containers/prune HTTP/1.1",
                 "POST /v1.52/networks/prune HTTP/1.1",
-                r#"POST /v1.52/volumes/prune?filters={"all":["true"]} HTTP/1.1"#,
+                "POST /v1.52/volumes/prune HTTP/1.1",
                 r#"POST /v1.52/images/prune?filters={"dangling":["false"]} HTTP/1.1"#,
                 "POST /v1.52/build/prune?all=true HTTP/1.1",
             ]
         );
+    }
+
+    /// A named volume only a stopped container uses is not shown, and must survive that
+    /// container being pruned.
+    #[test]
+    fn only_shown_volumes_still_unused_are_removed_by_name() {
+        let fixture = Fixture::new();
+        let usage = r#"{"VolumeUsage":{"Reclaimable":200,"Items":[
+            {"Name":"unused","UsageData":{"Size":200,"RefCount":0}},
+            {"Name":"since used","UsageData":{"Size":50,"RefCount":1}},
+            {"Name":"database","UsageData":{"Size":900,"RefCount":1}},
+            {"Name":"new","UsageData":{"Size":70,"RefCount":0}}]}}"#;
+        let (socket, server) = fixture.serve(vec![
+            plain("200 OK", usage),
+            plain("204 No Content", ""),
+            plain("200 OK", r#"{"SpaceReclaimed":1}"#),
+            plain("200 OK", r#"{}"#),
+            plain("200 OK", r#"{"SpaceReclaimed":2}"#),
+            plain("200 OK", r#"{"SpaceReclaimed":3}"#),
+            plain("200 OK", r#"{"SpaceReclaimed":4}"#),
+        ]);
+
+        let reclaimed =
+            clean_at(&socket, &["unused", "since used"], &AtomicBool::new(false)).unwrap();
+
+        assert_eq!(reclaimed, 210);
+        let requests: Vec<String> = server
+            .join()
+            .unwrap()
+            .iter()
+            .map(|line| percent_decode(line))
+            .collect();
+        assert_eq!(requests[0], "GET /v1.52/system/df?verbose=1 HTTP/1.1");
+        assert_eq!(requests[1], "DELETE /v1.52/volumes/unused HTTP/1.1");
+        assert_eq!(requests[2], "POST /v1.52/containers/prune HTTP/1.1");
+        assert!(!requests.iter().any(|line| line.contains("database")));
+        assert!(
+            !requests
+                .iter()
+                .any(|line| line.contains("filters={\"all\""))
+        );
+    }
+
+    #[test]
+    fn volume_names_are_one_path_segment() {
+        assert_eq!(path_segment("my_vol-1.2"), "my_vol-1.2");
+        assert_eq!(path_segment("a/b c"), "a%2Fb%20c");
     }
 
     #[test]
@@ -610,7 +715,7 @@ mod tests {
             plain("200 OK", r#"{"SpaceReclaimed":4}"#),
         ]);
 
-        let error = clean_at(&socket, &AtomicBool::new(false)).unwrap_err();
+        let error = clean_at(&socket, &[], &AtomicBool::new(false)).unwrap_err();
 
         assert_eq!(error, "Docker network cleanup failed: network busy");
         assert_eq!(server.join().unwrap().len(), 5);

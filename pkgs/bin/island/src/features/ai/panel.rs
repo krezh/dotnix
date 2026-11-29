@@ -71,6 +71,7 @@ pub(super) fn panel(ai: &Ai, state: &State, p: &PanelCx<'_>) -> Option<PanelView
                     label: tab.label().into(),
                     glyph: p.glyph(tab.glyph()),
                     count: None,
+                    dot: None,
                 })
                 .collect(),
             selected: tab_index(view.tab),
@@ -89,7 +90,6 @@ pub(super) fn panel(ai: &Ai, state: &State, p: &PanelCx<'_>) -> Option<PanelView
             passing,
             back: None,
             status: None,
-            route: None,
         }),
         blocks,
     })

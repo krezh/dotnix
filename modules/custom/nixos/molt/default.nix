@@ -33,12 +33,12 @@
           cleanup = {
             keepGenerations = mkOption {
               type = types.ints.between 0 100;
-              default = 0;
+              default = 3;
               description = "Number of recent generations retained for each Nix profile during cleanup.";
             };
             journalMaxAge = mkOption {
               type = types.str;
-              default = "0";
+              default = "14d";
               description = "Archived journal retention used as the cleanup-screen default; 0 keeps none.";
             };
           };

@@ -1,7 +1,7 @@
 //! island serves the StatusNotifierWatcher when no other app does.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
@@ -22,7 +22,7 @@ use zbus::{
 
 use tracing::{debug, info, warn};
 
-use super::raster;
+use super::{pins, raster, settings::Settings};
 use crate::{
     dbus::{claim_shared, follow, session_with_timeout, uncached},
     features::Feed,
@@ -46,11 +46,16 @@ type ToolTip = (String, Vec<(i32, i32, Vec<u8>)>, String, String);
 #[derive(Clone, PartialEq)]
 pub struct TrayItem {
     pub key: String,
+    /// What it is pinned and hidden by: its SNI Id, or its title when it has none. Unlike the
+    /// key, the same each time the app runs.
+    pub id: String,
     pub title: String,
     pub icon: Option<TrayIcon>,
     pub has_menu: bool,
     pub item_is_menu: bool,
     pub attention: bool,
+    /// Stays in the bar rather than folding away.
+    pub pinned: bool,
 }
 
 pub enum Command {
@@ -58,9 +63,16 @@ pub enum Command {
     Secondary(String),
     /// Asks an item without a menu of its own to show one itself, at a position on screen.
     ContextMenu(String, i32, i32),
+    /// Its menu, with island's own row to pin or unpin it after the app's own.
     Menu(String, oneshot::Sender<Option<MenuNode>>),
     Click(String, i32),
+    /// Pins it to the bar, or unpins it.
+    Pin(String),
 }
+
+/// The id of island's own row in an item's menu, which pins or unpins it. The app's own ids are
+/// never negative.
+pub const PIN_ROW: i32 = -1;
 
 enum Msg {
     Registered(String, Option<String>),
@@ -170,13 +182,35 @@ fn source_key(source: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// What the tray shows: every item that is not passive.
-fn visible(entries: &[Entry]) -> Vec<TrayItem> {
+/// What the tray shows: every item that is neither passive nor `hidden`, each knowing whether it
+/// is among the `pins`.
+fn visible(entries: &[Entry], pins: &[String], hidden: &Settings) -> Vec<TrayItem> {
     entries
         .iter()
-        .filter(|entry| !entry.passive)
-        .map(|entry| entry.item.clone())
+        .filter(|entry| !entry.passive && !hidden.hides(&entry.item.id, &entry.item.title))
+        .map(|entry| TrayItem {
+            pinned: pins.contains(&entry.item.id),
+            ..entry.item.clone()
+        })
         .collect()
+}
+
+/// `menu` with island's own row after the app's, which pins the item or unpins it.
+fn with_pin_row(mut menu: MenuNode, pinned: bool) -> MenuNode {
+    let row = |id: i32, label: &str, separator: bool| MenuNode {
+        id,
+        label: label.to_owned(),
+        enabled: true,
+        separator,
+        toggle: None,
+        children: Vec::new(),
+    };
+    if !menu.children.is_empty() {
+        menu.children.push(row(PIN_ROW - 1, "", true));
+    }
+    let label = if pinned { "Unpin from bar" } else { "Pin to bar" };
+    menu.children.push(row(PIN_ROW, label, false));
+    menu
 }
 
 async fn property<T: DeserializeOwned + zbus::Type>(proxy: &Proxy<'_>, name: &str) -> Option<T> {
@@ -233,16 +267,19 @@ async fn load(
         .get_property("Status")
         .await
         .map_err(|error| format!("cannot read its status: {error}"))?;
-    let owner = async {
-        DBusProxy::new(connection)
-            .await
-            .ok()?
-            .get_name_owner(bus.try_into().ok()?)
-            .await
-            .ok()
-    }
-    .await
-    .map_or_else(|| bus.to_owned(), |owner| owner.to_string());
+    let owner = match previous {
+        Some(previous) => previous.owner.clone(),
+        None => async {
+            DBusProxy::new(connection)
+                .await
+                .ok()?
+                .get_name_owner(bus.try_into().ok()?)
+                .await
+                .ok()
+        }
+        .await
+        .map_or_else(|| bus.to_owned(), |owner| owner.to_string()),
+    };
     if status == "Passive" {
         return Ok(Entry {
             bus: bus.to_owned(),
@@ -251,16 +288,19 @@ async fn load(
             menu: None,
             item: TrayItem {
                 key,
+                id: String::new(),
                 title: String::new(),
                 icon: None,
                 has_menu: false,
                 item_is_menu: false,
                 attention: false,
+                pinned: false,
             },
             icon_source: None,
             passive: true,
         });
     }
+    let id: String = property(&proxy, "Id").await.unwrap_or_default();
     // Electron leaves Title empty and names the item only in its tooltip; Id is a last resort,
     // as it is often internal (`vesktop_status_icon_1`).
     let title = match property::<String>(&proxy, "Title")
@@ -274,9 +314,10 @@ async fn load(
             .filter(|title| !title.is_empty())
         {
             Some(title) => title,
-            None => property(&proxy, "Id").await.unwrap_or_default(),
+            None => id.clone(),
         },
     };
+    let id = if id.is_empty() { title.clone() } else { id };
     let theme_path: String = property(&proxy, "IconThemePath").await.unwrap_or_default();
     let name_key = if status == "NeedsAttention" {
         "AttentionIconName"
@@ -299,7 +340,9 @@ async fn load(
     {
         Some(file) if icons::is_svg(&file) => (Some(TrayIcon::File(file)), None),
         Some(file) => {
-            let source = fs::read(&file).ok().map(|bytes| source_key(&bytes));
+            let source = fs::metadata(&file)
+                .ok()
+                .map(|metadata| source_key(&(&file, metadata.len(), metadata.modified().ok())));
             (kept(source).or_else(|| raster::file(&file)), source)
         }
         None => (None, None),
@@ -324,11 +367,13 @@ async fn load(
         path: path.to_owned(),
         item: TrayItem {
             key,
+            id,
             title,
             icon,
             has_menu: menu.is_some(),
             item_is_menu,
             attention: status == "NeedsAttention",
+            pinned: false,
         },
         menu,
         icon_source,
@@ -515,6 +560,10 @@ fn worker(
     restarted: bool,
 ) -> Ended {
     let mut entries: Vec<Entry> = Vec::new();
+    let mut pins = pins::load();
+    let shown = |entries: &[Entry], pins: &[String]| {
+        visible(entries, pins, &feed.settings::<Settings>())
+    };
     if restarted {
         for service in registered(connection, items, own_watcher) {
             let (bus, path) = split(&service, None);
@@ -523,9 +572,9 @@ fn worker(
                 Err(error) => warn!(item = service, "cannot read a tray item: {error}"),
             }
         }
-        if !feed.publish(visible(&entries)) {
-            return Ended::Unwanted;
-        }
+    }
+    if restarted && !feed.publish(shown(&entries, &pins)) {
+        return Ended::Unwanted;
     }
     let emit_unregistered = |key: &str| {
         if !own_watcher {
@@ -540,7 +589,12 @@ fn worker(
             &(key,),
         ));
     };
-    for msg in receiver {
+    let mut waiting: VecDeque<Msg> = VecDeque::new();
+    while let Some(msg) = waiting.pop_front().or_else(|| receiver.recv().ok()) {
+        if let Msg::Changed(owner, path) = &msg {
+            waiting.extend(receiver.try_iter());
+            waiting.retain(|later| !matches!(later, Msg::Changed(o, p) if o == owner && p == path));
+        }
         let changed = match msg {
             Msg::Registered(service, sender) => {
                 let (bus, path) = split(&service, sender.as_deref());
@@ -622,7 +676,10 @@ fn worker(
                                 .inspect_err(|error| {
                                     warn!(item = key, "cannot open the tray menu: {error}")
                                 })
-                                .ok(),
+                                .ok()
+                                .map(|menu| {
+                                    with_pin_row(menu, pins.contains(&entry.item.id))
+                                }),
                             None => {
                                 warn!(item = key, "cannot open the tray menu: the item is gone");
                                 None
@@ -635,11 +692,27 @@ fn worker(
                             click(connection, entry, id);
                         }
                     }
+                    Command::Pin(key) => {
+                        if let Some(entry) = find(&key) {
+                            let id = entry.item.id.clone();
+                            let pinned = !pins.contains(&id);
+                            debug!(item = key, id, pinned, "tray item pinned");
+                            if pinned {
+                                pins.push(id.clone());
+                            } else {
+                                pins.retain(|pin| *pin != id);
+                            }
+                            pins::save(&id, pinned);
+                            if !feed.publish(shown(&entries, &pins)) {
+                                return Ended::Unwanted;
+                            }
+                        }
+                    }
                 }
                 false
             }
         };
-        if changed && !feed.publish(visible(&entries)) {
+        if changed && !feed.publish(shown(&entries, &pins)) {
             return Ended::Unwanted;
         }
     }

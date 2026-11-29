@@ -16,12 +16,13 @@ use cosmic_text::{
     LayoutGlyph, Metrics, Shaping, Style as FontStyle, SwashCache, SwashContent, Weight,
 };
 use resvg::{tiny_skia, usvg};
-use tracing::warn;
+use tracing::{info, warn};
 
 use super::{
     decode::{Decoder, Key, Source},
     panel::Slot,
-    renderer::{ATLAS, Gpu, Sprite},
+    renderer::{Gpu, Sprite, atlas_side},
+    shapes::Shapes,
     wrap::{along, row_starts, shortened_line, shortened_rows},
 };
 use crate::{
@@ -77,7 +78,7 @@ impl Entry {
     }
 
     fn uv(self) -> [f32; 4] {
-        let scale = 1.0 / ATLAS as f32;
+        let scale = 1.0 / atlas_side() as f32;
         [
             self.x as f32 * scale,
             self.y as f32 * scale,
@@ -105,16 +106,18 @@ struct Shelves {
 impl Shelves {
     /// Whether something this big fits even in an empty atlas.
     fn fits(w: u32, h: u32) -> bool {
-        w < ATLAS && h < ATLAS
+        let side = atlas_side();
+        w < side && h < side
     }
 
     fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        if self.x + w + 1 > ATLAS {
+        let side = atlas_side();
+        if self.x + w + 1 > side {
             self.x = 0;
             self.y += self.row + 1;
             self.row = 0;
         }
-        if self.y + h >= ATLAS {
+        if self.y + h >= side {
             return None;
         }
         let spot = (self.x, self.y);
@@ -143,8 +146,8 @@ pub struct Painter {
     /// Each live picture's one place in the atlas, at a size, and which of its images is there.
     live: HashMap<(usize, u32, u32), LiveSlot>,
     drawings: HashMap<String, Entry>,
-    lines: HashMap<(String, &'static str, u32, u16, u32, bool), Rc<Line>>,
-    rich: HashMap<(String, u64, u32, u16, u32, u32), Rc<Rich>>,
+    lines: Shapes<(&'static str, u32, u16, u32, bool), Rc<Line>>,
+    rich: Shapes<(u64, u32, u16, u32, u32), Rc<Rich>>,
     reaches: HashMap<(&'static str, u32, u16), (f32, f32)>,
     /// Room kept for each island's glow.
     glows: Vec<(u32, u32)>,
@@ -430,9 +433,42 @@ fn symbol_coverage(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     Some(halved(pixmap.data(), side as usize))
 }
 
+/// `image` premultiplied and, when it is larger than it is framed at, first shrunk to that size
+/// with every source pixel counted, so its edges do not break into steps.
+fn premultiplied_fit(
+    image: &image::RgbaImage,
+    (width, height): (u32, u32),
+    framing: Framing,
+) -> image::RgbaImage {
+    let mut buffer = image.clone();
+    for pixel in buffer.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    let (from_w, from_h) = (image.width() as f32, image.height() as f32);
+    let ratio = fit_ratio(framing, (from_w, from_h), (width as f32, height as f32));
+    if ratio >= 1.0 || image.width() == 0 || image.height() == 0 {
+        return buffer;
+    }
+    let fit = |side: f32| ((side * ratio).round() as u32).max(1);
+    image::imageops::resize(
+        &buffer,
+        fit(from_w),
+        fit(from_h),
+        image::imageops::FilterType::Lanczos3,
+    )
+}
+
 /// `image` in a `width` by `height` box, read at each pixel's center between its four nearest
-/// source pixels, however much smaller the box is. Premultiplied.
+/// pixels once shrunk to the box. Premultiplied.
 fn framed(image: &image::RgbaImage, (width, height): (u32, u32), framing: Framing) -> Vec<u8> {
+    let mut out = vec![0; (width * height * 4) as usize];
+    if image.width() == 0 || image.height() == 0 || width == 0 || height == 0 {
+        return out;
+    }
+    let image = &premultiplied_fit(image, (width, height), framing);
     let (from_w, from_h) = (image.width() as f32, image.height() as f32);
     let (box_w, box_h) = (width as f32, height as f32);
     let ratio = fit_ratio(framing, (from_w, from_h), (box_w, box_h));
@@ -440,10 +476,6 @@ fn framed(image: &image::RgbaImage, (width, height): (u32, u32), framing: Framin
         (box_w - from_w * ratio) / 2.0,
         (box_h - from_h * ratio) / 2.0,
     );
-    let mut out = vec![0; (width * height * 4) as usize];
-    if image.width() == 0 || image.height() == 0 {
-        return out;
-    }
     let at = |x: i64, y: i64| {
         image
             .get_pixel(
@@ -476,11 +508,9 @@ fn framed(image: &image::RgbaImage, (width, height): (u32, u32), framing: Framin
             let lower = corners[2][channel] * (1.0 - across) + corners[3][channel] * across;
             upper * (1.0 - down) + lower * down
         });
-        let alpha = mixed[3] / 255.0;
-        for channel in 0..3 {
-            pixel[channel] = (mixed[channel] * alpha).round() as u8;
+        for channel in 0..4 {
+            pixel[channel] = mixed[channel].round() as u8;
         }
-        pixel[3] = mixed[3].round() as u8;
     }
     out
 }
@@ -524,8 +554,8 @@ impl Painter {
             decoder: Decoder::new(),
             live: HashMap::new(),
             drawings: HashMap::new(),
-            lines: HashMap::new(),
-            rich: HashMap::new(),
+            lines: Shapes::new(MOST_LINES),
+            rich: Shapes::new(MOST_LINES),
             reaches: HashMap::new(),
             glows: Vec::new(),
             addressed: Vec::new(),
@@ -544,6 +574,7 @@ impl Painter {
 
     /// Puts each live picture's newest image in its place, and lets go of those nothing else
     /// holds. Whether any changed, so what shows them is drawn again.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn refresh_live(&mut self, gpu: &Gpu) -> bool {
         self.live
             .retain(|_, slot| Arc::strong_count(&slot.live) > 1);
@@ -570,14 +601,27 @@ impl Painter {
         changed
     }
 
-    /// Empties the atlas if that has come due. Whether it did: what was laid out from it is then
-    /// no good, and has to be made again.
-    pub fn reclaim(&mut self, now: Instant) -> bool {
+    /// Makes room once the atlas is full, if that has come due: a bigger atlas while it can grow,
+    /// else the same one emptied. Whether it did: what was laid out from it is then no good, and
+    /// has to be made again.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub fn reclaim(&mut self, now: Instant, gpu: Option<&mut Gpu>) -> bool {
         let waited = self.reclaimed.is_none_or(|at| at + RECLAIM_EVERY <= now);
         if !self.full || !waited {
             return false;
         }
-        warn!("the atlas is full, emptying it");
+        if gpu.is_some_and(Gpu::grow_atlas) {
+            info!(side = atlas_side(), "the atlas is full, growing it");
+        } else {
+            warn!("the atlas is full, emptying it");
+        }
+        self.empty();
+        self.reclaimed = Some(now);
+        true
+    }
+
+    /// Forgets all that is in the atlas, as when it is full or its device was lost.
+    pub fn empty(&mut self) {
         self.shelves = Shelves::default();
         self.glyphs.clear();
         self.pictures.clear();
@@ -586,8 +630,6 @@ impl Painter {
         self.glows.clear();
         self.forget_dead_pixels();
         self.full = false;
-        self.reclaimed = Some(now);
-        true
     }
 
     /// Lets go of pixel pictures no one holds, whose places could now be taken by others.
@@ -621,6 +663,7 @@ impl Painter {
 
     /// Takes in the pictures made off the main thread. Whether any came, so what shows them is
     /// laid out again.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn receive(&mut self, cx: &mut Context<'_>) -> bool {
         let done = self.decoder.finished(cx);
         let any = !done.is_empty();
@@ -685,6 +728,7 @@ impl Painter {
     }
 
     /// Puts a `w` by `h` glow in its room; what to draw of it, past its one extra sample a side.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn glow(
         &mut self,
         gpu: &Gpu,
@@ -705,7 +749,7 @@ impl Painter {
             colored: false,
         };
         upload(gpu, entry, &rgba);
-        let atlas = ATLAS as f32;
+        let atlas = atlas_side() as f32;
         Some([
             (x as f32 + 1.5) / atlas,
             (y as f32 + 1.5) / atlas,
@@ -773,6 +817,7 @@ impl Painter {
         self.line_in(FONT, text, size, weight, scale)
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn line_in(
         &mut self,
         family: &'static str,
@@ -792,19 +837,9 @@ impl Painter {
         even_digits: bool,
         scale: f32,
     ) -> Rc<Line> {
-        let key = (
-            text.to_owned(),
-            family,
-            size.to_bits(),
-            weight,
-            scale.to_bits(),
-            even_digits,
-        );
-        if let Some(line) = self.lines.get(&key) {
-            return line.clone();
-        }
-        if self.lines.len() > MOST_LINES {
-            self.lines.clear();
+        let style = (family, size.to_bits(), weight, scale.to_bits(), even_digits);
+        if let Some(line) = self.lines.get(text, style) {
+            return line;
         }
         let mut attrs = Attrs::new()
             .family(Family::Name(family))
@@ -828,11 +863,12 @@ impl Painter {
             baseline,
             glyphs,
         });
-        self.lines.insert(key, line.clone());
+        self.lines.insert(text, style, line.clone());
         line
     }
 
     /// What is left of `text` once cut to `fit`, if it had to be.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn shortened(
         &mut self,
         family: &'static str,
@@ -888,6 +924,7 @@ impl Painter {
     }
 
     /// The rows `text` shows as, cut to `fit`.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn fitted(
         &mut self,
         family: &'static str,
@@ -902,6 +939,7 @@ impl Painter {
     }
 
     /// How many rows `text`, already cut to `fit`, takes.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn row_count(
         &mut self,
         family: &'static str,
@@ -915,6 +953,7 @@ impl Painter {
     }
 
     /// How wide the widest line of `text` is unbroken, to the end of any spaces.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn widest(
         &mut self,
         family: &'static str,
@@ -928,6 +967,7 @@ impl Painter {
     }
 
     /// How many lines `text` takes at `size` in `width`, measured as a feature measures it.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn wrapped_count(
         &mut self,
         family: &'static str,
@@ -963,6 +1003,7 @@ impl Painter {
 
     /// What `old` and `new` share at the start, the characters between, and what they share at
     /// the end, each laid out from nothing across and at `top` down.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn morph_parts(
         &mut self,
         gpu: &Gpu,
@@ -1039,6 +1080,7 @@ impl Painter {
 
     /// `text` in `styles`, wrapped to `width`. A row's marks name the style by its place in
     /// `styles`.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn rich(
         &mut self,
         text: &str,
@@ -1063,19 +1105,15 @@ impl Painter {
             )
                 .hash(&mut hasher);
         }
-        let key = (
-            text.to_owned(),
+        let style = (
             hasher.finish(),
             size.to_bits(),
             weight,
             width.unwrap_or(-1.0).to_bits(),
             scale.to_bits(),
         );
-        if let Some(rich) = self.rich.get(&key) {
-            return rich.clone();
-        }
-        if self.rich.len() > MOST_LINES {
-            self.rich.clear();
+        if let Some(rich) = self.rich.get(text, style) {
+            return rich;
         }
         let plain = Attrs::new()
             .family(Family::Name(FONT))
@@ -1142,11 +1180,12 @@ impl Painter {
             width: widest,
             rows,
         });
-        self.rich.insert(key, rich.clone());
+        self.rich.insert(text, style, rich.clone());
         rich
     }
 
     /// A row with its box's top left at `x` and `y`.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn rich_row(
         &mut self,
         gpu: &Gpu,
@@ -1192,6 +1231,7 @@ impl Painter {
     }
 
     /// With its box's top left at `x` and `y`, in `color`.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn text(
         &mut self,
         gpu: &Gpu,
@@ -1277,6 +1317,7 @@ impl Painter {
     }
 
     /// A symbolic icon in `color`, in the square at `rect`.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn glyph_icon(
         &mut self,
         gpu: &Gpu,
@@ -1307,6 +1348,7 @@ impl Painter {
         }
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn picture(
         &mut self,
         gpu: &Gpu,
@@ -1379,6 +1421,7 @@ impl Painter {
 
     /// Rasterized into `key`'s own part of the atlas, which it redraws each time. Circles stay
     /// sprites, so their whole pixels stay whole.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn drawing(
         &mut self,
         gpu: &Gpu,

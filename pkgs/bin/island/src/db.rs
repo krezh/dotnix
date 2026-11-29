@@ -1,7 +1,17 @@
 //! The `schema` table remembers how many of each owner's migrations have run, so owners change
 //! their own tables without knowing of each other.
 
-use std::{fmt::Display, fs, io::Read, path::Path, sync::Mutex, time::Duration};
+use std::{
+    fmt::Display,
+    fs,
+    io::Read,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use tracing::{info, warn};
@@ -12,6 +22,7 @@ const BUSY: Duration = Duration::from_secs(5);
 const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
 static KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static REFUSED: AtomicBool = AtomicBool::new(false);
 static OPENING: Mutex<()> = Mutex::new(());
 
 pub struct Owner {
@@ -78,14 +89,30 @@ pub fn memory(migrations: &[&str]) -> Connection {
     db
 }
 
+/// Asks the keyring to unlock once. Once its prompt is dismissed or left unanswered, the owners'
+/// retries only look whether it has been unlocked since, such as at the next login, so the prompt
+/// does not come back again and again.
 fn key() -> Result<Vec<u8>, String> {
     let mut cached = lock(&KEY);
     if let Some(key) = cached.as_ref() {
         return Ok(key.clone());
     }
-    let key = keyring::database_key()?;
-    *cached = Some(key.clone());
-    Ok(key)
+    let ask = !REFUSED.load(Ordering::Relaxed);
+    match keyring::database_key(ask) {
+        Ok(key) => {
+            REFUSED.store(false, Ordering::Relaxed);
+            *cached = Some(key.clone());
+            Ok(key)
+        }
+        Err(keyring::Failure::Refused(error)) => {
+            if ask {
+                warn!("{error}; island will not ask again until the keyring is unlocked");
+            }
+            REFUSED.store(true, Ordering::Relaxed);
+            Err(error)
+        }
+        Err(keyring::Failure::Other(error)) => Err(error),
+    }
 }
 
 fn unlock(path: &Path, key: &[u8]) -> rusqlite::Result<Connection> {

@@ -18,7 +18,7 @@ use super::{
     format, history,
     hook::{self, Hook, server::Call},
     model::{self, Notice, Tracker},
-    notify,
+    notify::Posted,
     requests::{self, Waiting},
     session::{Answer, Event},
     settings::Settings,
@@ -119,7 +119,9 @@ impl Ai {
     }
 
     pub(super) fn chat_edit(&self, index: usize, text: String) {
-        let _ = self.requests.send(Message::Chat(ChatMessage::Edit(index, text)));
+        let _ = self
+            .requests
+            .send(Message::Chat(ChatMessage::Edit(index, text)));
     }
 
     pub(super) fn chat_hand_off(&self) {
@@ -144,7 +146,9 @@ impl Ai {
     }
 
     pub(super) fn chat_effort(&self, effort: usize) {
-        let _ = self.requests.send(Message::Chat(ChatMessage::Effort(effort)));
+        let _ = self
+            .requests
+            .send(Message::Chat(ChatMessage::Effort(effort)));
     }
 
     pub(super) fn redeem(&self, provider: String) {
@@ -156,7 +160,7 @@ impl Ai {
     }
 }
 
-fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str) -> bool {
+fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str, renew: &str) -> bool {
     if state.redeem.busy {
         return false;
     }
@@ -171,10 +175,11 @@ fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str) -> bool {
     state.redeem.busy = true;
     state.redeem.failed = None;
     let replies = sender.clone();
+    let renew = renew.to_owned();
     if let Err(error) = thread::Builder::new()
         .name("ai-redeem".to_owned())
         .spawn(move || {
-            let _ = replies.send(Message::Redeemed(sources::redeem(&grant)));
+            let _ = replies.send(Message::Redeemed(sources::redeem(&grant, &renew)));
         })
     {
         state.redeem.busy = false;
@@ -275,15 +280,16 @@ fn chat(
     }
 }
 
-fn begin(state: &mut State, sources: &[Source], sender: &Sender<Message>) -> usize {
+fn begin(state: &mut State, sources: &[Source], renew: &str, sender: &Sender<Message>) -> usize {
     state.attempted_at = Some(time::now_ms());
     state.refreshing = !sources.is_empty();
     for &source in sources {
         let replies = sender.clone();
+        let renew = renew.to_owned();
         if let Err(error) = thread::Builder::new()
             .name(format!("ai-{}", source.name()))
             .spawn(move || {
-                let result = sources::fetch(source, |identity, snapshot| {
+                let result = sources::fetch(source, &renew, |identity, snapshot| {
                     let _ = replies.send(Message::Snapshot(identity, snapshot));
                 });
                 let _ = replies.send(Message::Read(source, result));
@@ -299,13 +305,13 @@ fn begin(state: &mut State, sources: &[Source], sender: &Sender<Message>) -> usi
 }
 
 /// Keeps what a new reading shows of each limit's window, and sends what it alerts to.
-fn settle(state: &mut State, notices: Vec<Notice>) {
+fn settle(state: &mut State, posted: &mut Posted, notices: Vec<Notice>) {
     for window in history::record(state) {
         if let Err(error) = cache::keep(&window) {
             warn!("{error}");
         }
     }
-    notify::send(notices);
+    posted.send(notices);
 }
 
 /// True when it changed what is waiting on you.
@@ -313,13 +319,14 @@ fn call(
     state: &mut State,
     waiting: &mut Waiting,
     alerts: &mut Alerts,
+    posted: &mut Posted,
     settings: &Settings,
     call: Call,
 ) -> bool {
     let at = time::now_ms();
     match call {
         Call::Tell(hook, told_at) => {
-            notify::send(alerts.tell(state, &hook, at).into_iter().collect());
+            posted.send(alerts.tell(state, &hook, at).into_iter().collect());
             let settled = requests::settle(state, waiting, &hook, told_at);
             hook::apply(Arc::make_mut(&mut state.sessions), &hook, at);
             settled
@@ -360,9 +367,15 @@ fn work(
     let mut tracker = Tracker::default();
     let mut waiting = Waiting::default();
     let mut alerts = Alerts::default();
+    let mut posted = Posted::default();
     let mut conversation = Conversation::default();
     let mut chatted = Instant::now();
-    let mut in_flight = begin(&mut state, &settings.sources, sender);
+    let mut in_flight = begin(
+        &mut state,
+        &settings.sources,
+        &settings.renew_command,
+        sender,
+    );
     let mut next_poll = Instant::now() + interval;
     let mut queued = false;
     // Refresh asked for by hand, which asks the usage API whenever it allows.
@@ -487,7 +500,7 @@ fn work(
                         );
                     }
                 }
-                settle(&mut state, notices);
+                settle(&mut state, &mut posted, notices);
                 in_flight = in_flight.saturating_sub(1);
                 state.refreshing = in_flight > 0;
                 changed = true;
@@ -504,12 +517,19 @@ fn work(
                         claude_live.push((claude_heard, reading.clone()));
                     }
                     let notices = tracker.apply(&mut state, Source::Claude, Ok(report), settings);
-                    settle(&mut state, notices);
+                    settle(&mut state, &mut posted, notices);
                     changed = true;
                 }
             }
             Ok(Message::Call(hook_call)) => {
-                asked = call(&mut state, &mut waiting, &mut alerts, settings, hook_call);
+                asked = call(
+                    &mut state,
+                    &mut waiting,
+                    &mut alerts,
+                    &mut posted,
+                    settings,
+                    hook_call,
+                );
                 changed = true;
             }
             Ok(Message::Answer(id, answer)) => {
@@ -524,7 +544,7 @@ fn work(
                 changed = chat(&mut state, &mut conversation, settings, sender, message);
             }
             Ok(Message::Redeem(provider)) => {
-                changed = redeem(&mut state, sender, &provider);
+                changed = redeem(&mut state, sender, &provider, &settings.renew_command);
             }
             Ok(Message::Redeemed(result)) => {
                 state.redeem.busy = false;
@@ -563,7 +583,7 @@ fn work(
             asked = true;
             changed = true;
         }
-        notify::send(alerts.due(&state, at));
+        posted.send(alerts.due(&state, at));
         let instant = Instant::now();
         let claude_allowed = claude_wait.is_none_or(|until| instant >= until);
         // A reset that has passed leaves the last reading out of date, and the status line
@@ -590,7 +610,7 @@ fn work(
                 claude_heard = instant;
                 claude_reset = reset.or(claude_reset);
             }
-            in_flight = begin(&mut state, &asking, sender);
+            in_flight = begin(&mut state, &asking, &settings.renew_command, sender);
             next_poll = instant + interval;
             queued = false;
             by_hand = false;
@@ -611,6 +631,7 @@ fn work(
             conversation.clear(Arc::make_mut(&mut state.chat));
             changed = true;
         }
+        posted.keep(&state);
         if changed && !feed.publish(state.clone()) {
             return Ended::Unwanted;
         }

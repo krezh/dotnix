@@ -34,6 +34,7 @@ fn reading(id: &'static str, title: &'static str, value: f32, color: u32) -> Blo
     };
     let slider = Slider {
         thin: false,
+        bars: None,
         value,
         color,
         signal: None,

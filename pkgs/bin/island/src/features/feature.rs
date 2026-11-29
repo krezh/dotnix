@@ -14,6 +14,7 @@ use crate::{
     control::{Command, Reply, Report, Row},
     key::{Key, Modifier},
     panel::{ActionTile, Block, Mark, PanelView, Warning},
+    rim::Rim,
     stage::{Panel, Stance},
     wm::{Monitor, Snapshot},
 };
@@ -139,6 +140,14 @@ pub trait Surface: Feature {
         None
     }
 
+    /// What it shows along the island's bottom rim, when the bar's layout gives it the rim.
+    fn rim(_: &Self::State, _local: &Self::Local) -> Option<Rim> {
+        None
+    }
+
+    /// Scrolled over the bar where no widget answers, when it has the rim.
+    fn rim_scrolled(&self, _delta: f32) {}
+
     /// A feature with a panel runs even when the layout leaves its widget out.
     const PANEL: Option<&'static str> = None;
 
@@ -157,7 +166,8 @@ pub trait Surface: Feature {
         Dashboard::default()
     }
 
-    /// For content that moves without new state, such as a play position.
+    /// For content that moves without new state, such as a play position. Readings a worker takes
+    /// for the panel redraw it through `Feed::panel_moved` instead, as each arrives.
     const PANEL_REFRESH: Option<Duration> = None;
 
     /// Holds its panel to this width and height whichever view it shows and however much is in
@@ -171,6 +181,10 @@ pub trait Surface: Feature {
     fn panel_opened(&self) -> Option<Box<dyn Any>> {
         None
     }
+
+    /// Its panel opened from something else showing: the island's own part, set by the state
+    /// before any view it is opened on is shown.
+    fn local_opened(_state: &Self::State, _local: &mut Self::Local) {}
 
     /// Held while the dashboard is open, whichever of its views shows.
     fn dashboard_opened(&self) -> Option<Box<dyn Any>> {

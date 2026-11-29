@@ -17,7 +17,8 @@ impl Notifications {
     pub(super) fn handle_event(&self, event: Event, islands: &mut Islands<'_, Cards>) {
         match event {
             Event::Show(notification) => self.show(notification, islands),
-            Event::Close(id) => self.close(id, islands),
+            Event::Close(id) if !self.posted.borrow().contains_key(&id) => self.close(id, islands),
+            Event::Close(_) => {}
             Event::Locked(locked) => self.change(|store| store.locked = locked),
             Event::Clear => {
                 let mut dismissed = HashSet::new();

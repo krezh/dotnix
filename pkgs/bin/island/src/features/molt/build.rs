@@ -6,7 +6,8 @@ use std::time::Instant;
 use molt_core::build::{
     flow::{Build, Msg},
     present::{
-        self, Action, ActionId, BuildView, ListView, LogView, Side, StepState, WarningsCard,
+        self, Action, ActionId, BuildView, ListView, LogView, Side, Status, Step, StepAction,
+        StepProgress, StepState, WarningsCard,
     },
     rows::{RowContent, RowLook},
 };
@@ -22,18 +23,17 @@ use crate::{
     components::{
         card::{Look, Motion, RAISED_GAP, RAISED_PAD},
         code::Scroll,
+        route::ROUTE_H,
     },
     features::PanelCx,
     panel::{
-        Block, Cell, ChartView, Code, CodeLine, CodeMotion, Column, Field, Filters, FrameView,
-        HeaderLead, IconButton, Item, Mark, RowLead, Series, Split, Stop, StopState, TabLabel,
-        Table, TableRow, Trail, TrailButton, Views, Width, on,
+        Block, Cell, ChartView, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
+        FrameView, Handler, HeaderLead, HeaderStatus, IconButton, Item, Mark, RouteProgress,
+        RowLead, Series, Split, Stop, StopState, TabLabel, Table, TableRow, Trail, TrailButton,
+        Views, Width, on,
     },
-    theme::{
-        ACCENT, BLUE, CRITICAL, GREEN, OVERLAY0, OVERLAY1, OVERLAY2, SAPPHIRE, SUBTEXT1, TEXT,
-        YELLOW,
-    },
-    ui::{DISPLAY_SIZE, FIGURE_SIZE, TITLE_SIZE},
+    theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY1, OVERLAY2, SAPPHIRE, SUBTEXT1, TEXT, YELLOW},
+    ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, TITLE_SIZE},
 };
 
 const LEAD: f32 = 36.0;
@@ -51,19 +51,54 @@ const SPARK_H: f32 = 48.0;
 /// Between the side column's cards.
 const GRID_GAP: f32 = RAISED_GAP;
 
-pub(super) fn stops(steps: &[(&'static str, StepState)]) -> Vec<Stop> {
-    steps
-        .iter()
-        .map(|(name, state)| Stop {
-            label: (*name).into(),
-            state: match state {
-                StepState::Done => StopState::Reached,
-                StepState::Now => StopState::Pending(None),
-                StepState::Failed => StopState::Failed,
-                StepState::Waiting => StopState::NotYet,
-            },
-        })
-        .collect()
+/// The steps as a row of cards; pressing a warning count runs `on_warnings`.
+pub(super) fn route(steps: &[Step], on_warnings: Option<&Handler>, p: &PanelCx<'_>) -> Block {
+    Block::Route(
+        steps
+            .iter()
+            .map(|step| Stop {
+                label: step.name.into(),
+                state: match step.state {
+                    StepState::Done => StopState::Reached,
+                    StepState::Now => StopState::Pending,
+                    StepState::Failed => StopState::Failed,
+                    StepState::Waiting => StopState::NotYet,
+                    StepState::Skipped => StopState::Skipped,
+                },
+                time: step.time.clone().into(),
+                left: step.left.clone().into(),
+                detail: step.detail.clone().into(),
+                progress: match step.progress {
+                    StepProgress::Empty => RouteProgress::Empty,
+                    StepProgress::Share { done, running } => RouteProgress::Share { done, running },
+                    StepProgress::Unknown => RouteProgress::Unknown,
+                    StepProgress::Notches { done, total } => RouteProgress::Notches { done, total },
+                },
+                warnings: (step.warnings > 0)
+                    .then(|| (step.warnings.to_string().into(), on_warnings.cloned())),
+                tip: step.tip.clone().map(Into::into),
+                on_click: step.action.map(|action| {
+                    let msg = move || match action {
+                        StepAction::View(phase) => Msg::View(phase),
+                        StepAction::ShowLog => Msg::ShowLog,
+                        StepAction::HideLog => Msg::HideLog,
+                    };
+                    p.call(move |molt: &Molt| molt.build(msg()))
+                }),
+                selected: step.selected,
+            })
+            .collect(),
+    )
+}
+
+/// How long the whole has run, in the header.
+pub(super) fn status(status: &Status) -> HeaderStatus {
+    HeaderStatus {
+        text: status.label.into(),
+        figure: Some(status.figure.clone().into()),
+        color: OVERLAY2,
+        busy: status.busy,
+    }
 }
 
 fn marker(row: &RowContent, tint: u32) -> Cell {
@@ -152,6 +187,7 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
                 label: (*name).into(),
                 glyph: None,
                 count: Some(count.to_string().into()),
+                dot: None,
             })
             .collect(),
         selected: list.tab,
@@ -179,7 +215,13 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
         room -= MORE_H + RAISED_GAP;
     }
     let listed = match list.empty {
-        Some(empty) => vec![Block::note(empty)],
+        Some(empty) => vec![Block::Empty(EmptyView {
+            glyph: None,
+            title: empty.into(),
+            text: "".into(),
+            action: None,
+            height: Some(room.max(0.0)),
+        })],
         None => vec![Block::Table(table(list, inputs))],
     };
     let mut blocks = vec![
@@ -326,61 +368,34 @@ fn side(shown: &BuildView, height: f32, p: &PanelCx<'_>) -> Vec<Block> {
             ],
             None,
         )],
-        Side::Building(progress, downloads) => {
+        Side::Building(downloads) => {
             let peak = downloads.history.iter().copied().fold(1.0_f64, f64::max) as f32;
-            let mut progress_blocks = vec![
-                figure("molt-build-count", &progress.count, DISPLAY_SIZE, ""),
-                Block::Bar(vec![(progress.done, ACCENT), (progress.pending, OVERLAY0)]),
-                Block::Item(
-                    Item {
-                        id: "molt-build-elapsed".into(),
-                        title: progress.elapsed.clone().into(),
-                        title_color: Some(OVERLAY2),
-                        trail: vec![Trail::Faint(progress.remaining.clone().into())],
-                        ..Default::default()
-                    },
-                    Vec::new(),
-                ),
-            ];
-            if !progress.note.is_empty() {
-                progress_blocks.push(Block::caption(progress.note.clone(), OVERLAY2));
-            }
-            vec![
-                card(
-                    "molt-build-progress",
-                    progress.title,
-                    None,
-                    Vec::new(),
-                    progress_blocks,
-                    None,
-                ),
-                card(
-                    "molt-build-downloads",
-                    downloads.title,
-                    None,
-                    vec![Trail::Faint(downloads.rate.clone().into())],
-                    vec![
-                        figure(
-                            "molt-build-downloaded",
-                            &downloads.done,
-                            FIGURE_SIZE,
-                            &downloads.total,
-                        ),
-                        Block::Chart(ChartView {
-                            series: vec![Series {
-                                values: downloads.history.iter().map(|rate| *rate as f32).collect(),
-                                max: peak,
-                                color: SAPPHIRE,
-                                label: downloads.title.into(),
-                                format: |rate| crate::units::rate(f64::from(rate)),
-                            }],
-                            height: SPARK_H,
-                            phase: None,
-                        }),
-                    ],
-                    None,
-                ),
-            ]
+            vec![card(
+                "molt-build-downloads",
+                downloads.title,
+                None,
+                vec![Trail::Faint(downloads.rate.clone().into())],
+                vec![
+                    figure(
+                        "molt-build-downloaded",
+                        &downloads.done,
+                        FIGURE_SIZE,
+                        &downloads.total,
+                    ),
+                    Block::Chart(ChartView {
+                        series: vec![Series {
+                            values: downloads.history.iter().map(|rate| *rate as f32).collect(),
+                            max: peak,
+                            color: SAPPHIRE,
+                            label: downloads.title.into(),
+                            format: |rate| crate::units::rate(f64::from(rate)),
+                        }],
+                        height: SPARK_H,
+                        phase: None,
+                    }),
+                ],
+                None,
+            )]
         }
         Side::Failed(error) => {
             let message = error.message.clone();
@@ -490,7 +505,7 @@ fn warnings(card_view: &WarningsCard, p: &PanelCx<'_>) -> Block {
 fn action(action: &Action, build: &Build, p: &PanelCx<'_>) -> IconButton {
     let (target, after) = (build.target, build.after);
     let on_click = match action.id {
-        ActionId::Minimize => on(|ui| ui.collapse()),
+        ActionId::Minimize => super::parts::minimize(p),
         ActionId::Cancel => p.on_local::<Molt>(|molt, view: &mut View| {
             molt.build(Msg::Cancel);
             view.open(Screen::Home);
@@ -551,8 +566,9 @@ pub(super) fn build(
         shown.failed,
         p,
     );
-    head.route = Some(stops(&shown.steps));
-    let body = body_h();
+    head.status = Some(status(&shown.status));
+    let body = body_h() - ROUTE_H - BLOCK_GAP;
+    let open_warnings = p.call(|molt: &Molt| molt.build(Msg::OpenWarnings));
     let (width, _) = screen.size();
     let list_w = width - 2.0 * crate::ui::INSET - crate::components::card::GAP - SIDE_W;
     let shown_warnings = shown.warnings.shown.len().max(1) as f32;
@@ -568,6 +584,7 @@ pub(super) fn build(
     (
         head,
         vec![
+            route(&shown.steps, Some(&open_warnings), p),
             Block::Columns(
                 Split::Lead {
                     width: list_w,

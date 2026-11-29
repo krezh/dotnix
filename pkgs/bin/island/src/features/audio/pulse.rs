@@ -116,7 +116,9 @@ fn run(
                 }
             }
         }
-        meters.update(&mut context, &state, levels);
+        if meters.update(&mut context, &state, levels) {
+            feed.panel_moved();
+        }
         if let IterateResult::Quit(_) | IterateResult::Err(_) = mainloop.iterate(true) {
             return None;
         }

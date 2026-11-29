@@ -71,8 +71,16 @@ impl std::ops::Deref for EarlierList {
 
 impl EarlierList {
     pub fn sync(&mut self, items: Vec<Earlier>, animate: bool, reveal_at: Instant) {
-        self.lines
-            .retain(|key, _| items.iter().any(|kept| kept.key() == *key));
+        let before = &self.items;
+        self.lines.retain(|key, _| {
+            items.iter().any(|kept| {
+                kept.key() == *key
+                    && before
+                        .iter()
+                        .find(|known| known.key() == *key)
+                        .is_none_or(|known| known.notification.body == kept.notification.body)
+            })
+        });
         self.items = items;
         self.layout(animate, reveal_at);
     }

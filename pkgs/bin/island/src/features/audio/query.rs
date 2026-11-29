@@ -13,11 +13,14 @@ use libpulse_binding::{
     volume::{ChannelVolumes, Volume},
 };
 
-use super::state::{App, AudioState, Device, Form};
+use super::{
+    request::raw_levels,
+    state::{App, AudioState, Device, Form},
+};
 use crate::icons;
 
 fn level(volume: &ChannelVolumes) -> f32 {
-    volume.avg().0 as f32 / Volume::NORMAL.0 as f32
+    volume.max().0 as f32 / Volume::NORMAL.0 as f32
 }
 
 fn form(properties: &Proplist) -> Form {
@@ -71,7 +74,7 @@ fn device(
         monitor: String::new(),
         volume: level(volume),
         muted,
-        channels: volume.len(),
+        levels: raw_levels(volume),
     }
 }
 
@@ -100,7 +103,7 @@ fn app(
         device,
         volume: level(volume),
         muted,
-        channels: volume.len(),
+        levels: raw_levels(volume),
     }
 }
 

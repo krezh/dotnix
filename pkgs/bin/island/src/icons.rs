@@ -1,10 +1,12 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use crate::{paths, sync};
@@ -187,9 +189,47 @@ struct Catalog {
     declared: bool,
     directories: Vec<PathBuf>,
     tree: HashMap<PathBuf, Directory>,
+    /// Each file in [`Self::directories`] by name, with the places of the directories holding it.
+    files: HashMap<OsString, Vec<usize>>,
+    /// Each directory's stamp when `files` was read, in the same order.
+    stamps: Vec<Option<Stamp>>,
+    checked: Option<Instant>,
 }
 
 impl Catalog {
+    /// The theme's files by name, read again once a directory changed, checked at most every
+    /// `fresh`.
+    fn files(
+        &mut self,
+        root: &Path,
+        fresh: Duration,
+    ) -> (&[PathBuf], &HashMap<OsString, Vec<usize>>) {
+        if self.checked.is_none_or(|at| at.elapsed() >= fresh) {
+            self.checked = Some(Instant::now());
+            self.directories(root);
+            let stamps: Vec<Option<Stamp>> = self
+                .directories
+                .iter()
+                .map(|dir| Stamp::read(dir))
+                .collect();
+            if stamps != self.stamps {
+                self.stamps = stamps;
+                self.files.clear();
+                for (place, directory) in self.directories.iter().enumerate() {
+                    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                        let Ok(kind) = entry.file_type() else {
+                            continue;
+                        };
+                        if kind.is_file() || (kind.is_symlink() && entry.path().is_file()) {
+                            self.files.entry(entry.file_name()).or_default().push(place);
+                        }
+                    }
+                }
+            }
+        }
+        (&self.directories, &self.files)
+    }
+
     fn directories(&mut self, root: &Path) -> &[PathBuf] {
         let index_path = root.join("index.theme");
         let stamp = Stamp::read(&index_path);
@@ -274,17 +314,35 @@ fn collect_directories(
 }
 
 const MAX_SUCCESSES: usize = 2048;
+const MAX_MISSES: usize = 2048;
 const MAX_CATALOGS: usize = 128;
+/// How long what was found, or not, is taken as it is before the files are looked at again.
+const FRESH: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_secs(2)
+};
+
+/// A name found: where, as the theme names it and as it resolves, and when that was checked.
+struct Found {
+    logical: PathBuf,
+    current: PathBuf,
+    checked: Instant,
+}
 
 struct Index {
     roots: Vec<PathBuf>,
     theme: String,
     pixmaps: PathBuf,
     root_stamps: Vec<Option<Stamp>>,
+    roots_checked: Option<Instant>,
     catalogs: HashMap<PathBuf, Catalog>,
-    successes: HashMap<String, PathBuf>,
+    successes: HashMap<String, Found>,
+    /// Names no theme has, with when that was found.
+    misses: HashMap<String, Instant>,
     pixmap_stamp: Option<Stamp>,
-    pixmap_extensions: Vec<Option<std::ffi::OsString>>,
+    pixmap_extensions: Vec<Option<OsString>>,
+    fresh: Duration,
 }
 
 impl Index {
@@ -299,14 +357,24 @@ impl Index {
             theme,
             pixmaps,
             root_stamps,
+            roots_checked: None,
             catalogs: HashMap::new(),
             successes: HashMap::new(),
+            misses: HashMap::new(),
             pixmap_stamp: None,
             pixmap_extensions: Vec::new(),
+            fresh: FRESH,
         }
     }
 
     fn refresh_roots(&mut self) {
+        if self
+            .roots_checked
+            .is_some_and(|at| at.elapsed() < self.fresh)
+        {
+            return;
+        }
+        self.roots_checked = Some(Instant::now());
         let mut changed = false;
         for (root, previous) in self
             .roots
@@ -322,6 +390,7 @@ impl Index {
         }
         if changed {
             self.successes.clear();
+            self.misses.clear();
         }
     }
 
@@ -333,26 +402,23 @@ impl Index {
             self.catalogs.insert(root.to_path_buf(), Catalog::default());
         }
         let catalog = self.catalogs.get_mut(root).unwrap();
-        let svg_name = format!("{name}.svg");
-        let png_name = format!("{name}.png");
-        let mut candidate = PathBuf::new();
-        let mut best: Option<(u32, PathBuf)> = None;
-        for directory in catalog.directories(root) {
-            candidate.clone_from(directory);
-            candidate.push(&svg_name);
-            if candidate.is_file() {
-                let rank = score(&candidate);
-                if rank == 0 {
-                    return Some((0, candidate));
-                }
-                if best.as_ref().is_none_or(|(current, _)| rank < *current) {
-                    best = Some((rank, candidate.clone()));
-                }
+        let (directories, files) = catalog.files(root, self.fresh);
+        let mut held: Vec<(usize, &str)> = Vec::new();
+        for extension in ["svg", "png"] {
+            if let Some(places) = files.get(OsStr::new(&format!("{name}.{extension}"))) {
+                held.extend(places.iter().map(|place| (*place, extension)));
             }
-            candidate.set_file_name(&png_name);
+        }
+        held.sort_by_key(|(place, extension)| (*place, *extension != "svg"));
+        let mut best: Option<(u32, PathBuf)> = None;
+        for (place, extension) in held {
+            let candidate = directories[place].join(format!("{name}.{extension}"));
             let rank = score(&candidate);
-            if best.as_ref().is_none_or(|(current, _)| rank < *current) && candidate.is_file() {
-                best = Some((rank, candidate.clone()));
+            if rank == 0 {
+                return Some((0, candidate));
+            }
+            if best.as_ref().is_none_or(|(current, _)| rank < *current) {
+                best = Some((rank, candidate));
             }
         }
         best
@@ -374,7 +440,7 @@ impl Index {
             }
         }
         self.pixmap_extensions.iter().find_map(|extension| {
-            let mut filename = std::ffi::OsString::from(name);
+            let mut filename = OsString::from(name);
             if let Some(extension) = extension {
                 filename.push(".");
                 filename.push(extension);
@@ -396,13 +462,37 @@ impl Index {
             return None;
         }
         self.refresh_roots();
-        if let Some(logical) = self.successes.get(name) {
+        if let Some(found) = self.successes.get_mut(name) {
+            if found.checked.elapsed() < self.fresh {
+                return Some(found.current.clone());
+            }
             // Retain logical paths so Nix generation switches change the image asset key.
-            if let Ok(current) = fs::canonicalize(logical) {
+            if let Ok(current) = fs::canonicalize(&found.logical) {
+                found.current.clone_from(&current);
+                found.checked = Instant::now();
                 return Some(current);
             }
             self.successes.remove(name);
         }
+        if self
+            .misses
+            .get(name)
+            .is_some_and(|at| at.elapsed() < self.fresh)
+        {
+            return None;
+        }
+        let Some(current) = self.search(name) else {
+            if self.misses.len() == MAX_MISSES {
+                self.misses.clear();
+            }
+            self.misses.insert(name.to_owned(), Instant::now());
+            return None;
+        };
+        self.misses.remove(name);
+        Some(current)
+    }
+
+    fn search(&mut self, name: &str) -> Option<PathBuf> {
         let mut found = None;
         for theme in chain(&self.roots, &self.theme) {
             let mut best: Option<(u32, PathBuf)> = None;
@@ -427,7 +517,14 @@ impl Index {
         if self.successes.len() == MAX_SUCCESSES {
             self.successes.clear();
         }
-        self.successes.insert(name.to_owned(), logical);
+        self.successes.insert(
+            name.to_owned(),
+            Found {
+                logical,
+                current: current.clone(),
+                checked: Instant::now(),
+            },
+        );
         Some(current)
     }
 }

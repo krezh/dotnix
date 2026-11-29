@@ -437,6 +437,32 @@ fn backing_partition(device: &str) -> String {
     name
 }
 
+/// A path from `/proc/mounts`, where the kernel writes a space, tab, newline and backslash as
+/// `\040`, `\011`, `\012` and `\134`.
+pub(super) fn unescaped(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let code = bytes
+            .get(at + 1..at + 4)
+            .filter(|_| bytes[at] == b'\\')
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        match code {
+            Some(byte) => {
+                out.push(byte);
+                at += 4;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub(super) fn mounts() -> Vec<Mount> {
     const TYPES: [&str; 7] = ["ext4", "btrfs", "xfs", "f2fs", "zfs", "bcachefs", "vfat"];
     // The name a partition is shown under when it is mounted in several places; with an
@@ -461,7 +487,7 @@ pub(super) fn mounts() -> Vec<Mount> {
         if !TYPES.contains(&kind) || !device.starts_with("/dev/") {
             continue;
         }
-        let mount = mount.replace("\\040", " ");
+        let mount = unescaped(mount);
         match best.iter_mut().find(|(known, _)| known == device) {
             Some((_, current)) if rank(&mount) < rank(&current.mount) => current.mount = mount,
             Some(_) => {}

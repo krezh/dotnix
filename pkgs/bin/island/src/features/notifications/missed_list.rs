@@ -208,9 +208,17 @@ impl MissedList {
             self.order.retain(|known| known != app);
             self.order.insert(0, (*app).to_owned());
         }
+        let before = &self.items;
+        self.lines.retain(|id, _| {
+            items.iter().any(|item| {
+                item.id == *id
+                    && before
+                        .iter()
+                        .find(|known| known.id == *id)
+                        .is_none_or(|known| known.body == item.body)
+            })
+        });
         self.items = items.to_vec();
-        self.lines
-            .retain(|id, _| items.iter().any(|item| item.id == *id));
         self.open
             .retain(|app| items.iter().filter(|item| item.app == *app).count() > 1);
         self.layout(animate, reveal_at);
@@ -351,3 +359,7 @@ impl MissedList {
         self.rows.advance(dt, now);
     }
 }
+
+#[cfg(test)]
+#[path = "missed_list_test.rs"]
+mod tests;

@@ -1,7 +1,7 @@
 //! Puts text on the clipboard, for a Copy button: offered through ext-data-control on a Wayland
 //! connection of its own, and served until something else takes the clipboard.
 
-use std::{fs::File, io::Write, os::fd::OwnedFd, sync::Arc, thread};
+use std::{fs::File, os::fd::OwnedFd, sync::Arc, thread};
 
 use tracing::{debug, warn};
 use wayland_client::{
@@ -16,7 +16,7 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1::{self, ExtDataControlSourceV1},
 };
 
-use crate::supervisor;
+use crate::{pipe, supervisor};
 
 /// Text types, preferred first, as apps ask for them.
 const TEXT: [&str; 5] = [
@@ -93,10 +93,11 @@ impl Dispatch<ExtDataControlSourceV1, ()> for Offering {
     }
 }
 
-/// Off the serving thread, so a slow reader cannot hold up the next request.
+/// Off the serving thread, so a slow reader cannot hold up the next request, and given up on if
+/// it stops reading.
 fn send(fd: OwnedFd, text: Arc<Vec<u8>>) {
     thread::spawn(move || {
-        if let Err(error) = File::from(fd).write_all(&text) {
+        if let Err(error) = pipe::write_within(File::from(fd), &text, pipe::SEND_WITHIN) {
             debug!("copied text not fully read: {error}");
         }
     });

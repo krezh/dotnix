@@ -16,8 +16,6 @@ pub trait Compositor: Send + Sync + Sized + 'static {
     /// Publishes a [`Snapshot`] on every change; `None` when it cannot connect.
     fn start(feed: Feed<Snapshot>) -> Option<Self>;
 
-    fn focus_workspace(&self, id: i64);
-
     fn focus_relative(&self, step: i32);
 
     /// `address` is a [`Window`](crate::wm::Window)'s.
@@ -49,7 +47,6 @@ pub trait Compositor: Send + Sync + Sized + 'static {
 }
 
 pub trait Backend: Send + Sync {
-    fn focus_workspace(&self, id: i64);
     fn focus_relative(&self, step: i32);
     fn focus_window(&self, address: &str);
     fn close_window(&self, address: &str) -> Result<(), String>;
@@ -60,10 +57,6 @@ pub trait Backend: Send + Sync {
 }
 
 impl<C: Compositor> Backend for C {
-    fn focus_workspace(&self, id: i64) {
-        Compositor::focus_workspace(self, id);
-    }
-
     fn focus_relative(&self, step: i32) {
         Compositor::focus_relative(self, step);
     }

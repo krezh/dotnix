@@ -11,6 +11,13 @@ use super::{
 };
 use crate::units::plural;
 
+/// A status line reading as its bar shows it: rounded, so a window it shows as full is used up
+/// here as well.
+fn live_used(reading: &Reading) -> f64 {
+    let used = reading.used.clamp(0.0, 100.0);
+    if used.round() >= 100.0 { 100.0 } else { used }
+}
+
 /// Claude's numbers as Claude Code's status line reads them, laid over the usage API's last
 /// reading, which names the account and its other limits. Nothing while there is no such reading
 /// yet, or more than one Claude account to choose between. A reading whose reset has passed is
@@ -38,7 +45,7 @@ pub(super) fn status_line(state: &State, readings: &[Reading], now: i64) -> Opti
         else {
             continue;
         };
-        limit.used = reading.used.clamp(0.0, 100.0);
+        limit.used = live_used(reading);
         limit.remaining = 100.0 - limit.used;
         if reading.resets_at.is_some() {
             limit.resets_at = reading.resets_at;
@@ -73,7 +80,7 @@ pub(super) fn keep_live(report: &mut SourceReport, live: &[Reading]) {
             (Some(heard), Some(fetched)) => (heard - fetched).abs() < 60_000,
             _ => true,
         };
-        let used = reading.used.clamp(0.0, 100.0);
+        let used = live_used(reading);
         if same_window && limit.used > used && limit.used - used <= 1.0 {
             limit.used = used;
             limit.remaining = 100.0 - used;

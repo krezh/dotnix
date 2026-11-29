@@ -149,6 +149,26 @@ fn hidden_cards_wait_below_the_stack_and_rise_into_a_freed_place() {
 }
 
 #[test]
+fn a_card_waiting_behind_ones_that_never_time_out_still_does() {
+    let mut toasts = Toasts::default();
+    toasts.show(notification(Expire::After(Duration::from_secs(4)), false));
+    for id in 2..=4 {
+        toasts.show(Notification {
+            id,
+            ..notification(Expire::Default, true)
+        });
+    }
+    let start = Instant::now();
+    toasts.set_shown(true);
+    let waiting = toasts.cards()[3].id;
+    assert!(!toasts.cards()[3].visible);
+    assert_eq!(
+        toasts.expired(start + Duration::from_secs(5)),
+        vec![waiting]
+    );
+}
+
+#[test]
 fn a_card_shown_under_the_pointer_waits_and_critical_ones_never_count() {
     let mut toasts = Toasts::default();
     toasts.set_pointer(true, Instant::now());

@@ -2,6 +2,7 @@
 //! then writes as notifications arrive or are forgotten.
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::{Arc, OnceLock, mpsc::Receiver},
     time::{Duration, SystemTime},
@@ -57,6 +58,17 @@ ALTER TABLE history ADD COLUMN mood TEXT;
 
 static DB: db::Owner = db::Owner::new("notifications", MIGRATIONS);
 
+/// More are not kept, however young, the oldest going first.
+pub const MOST_KEPT: usize = 500;
+
+fn trim(db: &Connection) -> rusqlite::Result<usize> {
+    db.execute(
+        "DELETE FROM history WHERE rowid NOT IN
+            (SELECT rowid FROM history ORDER BY received DESC LIMIT ?1)",
+        params![MOST_KEPT as i64],
+    )
+}
+
 /// The session and the notification's id together name it.
 #[derive(Clone, Debug)]
 pub struct Earlier {
@@ -97,6 +109,7 @@ pub fn aged(received: SystemTime, days: u32) -> bool {
 fn read(db: &Connection, days: u32) -> rusqlite::Result<Vec<Earlier>> {
     let cutoff = time::now() - i64::from(days) * 86_400;
     db.execute("DELETE FROM history WHERE received < ?1", params![cutoff])?;
+    trim(db)?;
     let mut statement = db.prepare(
         "SELECT session, id, app, summary, body, critical, icon, received, lead, feature, origin, source, via, detail,
             mood
@@ -188,6 +201,7 @@ fn write(db: &mut Connection, write: Write) -> rusqlite::Result<()> {
                     notification.lead.as_ref().and_then(|lent| lent.mood.as_ref()),
                 ],
             )?;
+            trim(db)?;
         }
         Write::Forget(keys) => {
             let transaction = db.transaction()?;
@@ -229,11 +243,15 @@ pub fn work(feed: &Feed<State, Event>, writes: &Receiver<Write>, days: u32) -> E
 }
 
 impl Notifications {
-    /// In place of one it replaces.
+    /// In place of one it replaces; without actions, whose apps may be long gone by the time the
+    /// Earlier view shows it.
     pub(super) fn remember(&self, notification: &Notification) {
         let earlier = Earlier {
             session: session(),
-            notification: notification.clone(),
+            notification: Notification {
+                actions: Vec::new(),
+                ..notification.clone()
+            },
         };
         let days = self.history_days;
         let _ = self.history.send(Write::Record(earlier.clone()));
@@ -246,6 +264,7 @@ impl Notifications {
                     && !aged(kept.notification.received, days)
             });
             history.insert(0, earlier);
+            history.truncate(MOST_KEPT);
         });
     }
 
@@ -253,37 +272,30 @@ impl Notifications {
     pub(super) fn load_history(&self, read: Vec<Earlier>) {
         self.change(|store| {
             let mut merged = read;
-            for kept in store.history.iter() {
-                if !merged.iter().any(|read| read.key() == kept.key()) {
-                    merged.push(kept.clone());
-                }
-            }
+            let known: HashSet<(i64, u32)> = merged.iter().map(Earlier::key).collect();
+            merged.extend(
+                store
+                    .history
+                    .iter()
+                    .filter(|kept| !known.contains(&kept.key()))
+                    .cloned(),
+            );
             merged.sort_by(|a, b| b.notification.received.cmp(&a.notification.received));
+            merged.truncate(MOST_KEPT);
             store.history = Arc::new(merged);
         });
     }
 
-    /// Without what is missed, and without actions, whose apps may be long gone.
-    pub(super) fn earlier(state: &State) -> Vec<Earlier> {
+    /// Those kept that are not missed now, which the Earlier view lists.
+    pub(super) fn earlier<'a>(
+        history: &'a [Earlier],
+        missed: &[Notification],
+    ) -> impl Iterator<Item = &'a Earlier> + Clone + use<'a> {
         let session = session();
-        state
-            .history
-            .iter()
-            .filter(|kept| {
-                !(kept.session == session
-                    && state
-                        .missed
-                        .iter()
-                        .any(|missed| missed.id == kept.notification.id))
-            })
-            .map(|kept| Earlier {
-                session: kept.session,
-                notification: Notification {
-                    actions: Vec::new(),
-                    ..kept.notification.clone()
-                },
-            })
-            .collect()
+        let missed: HashSet<u32> = missed.iter().map(|missed| missed.id).collect();
+        history.iter().filter(move |kept| {
+            !(kept.session == session && missed.contains(&kept.notification.id))
+        })
     }
 
     pub(super) fn forget(&self, keys: Vec<(i64, u32)>) {
@@ -298,11 +310,13 @@ impl Notifications {
 
     /// Those `filter` shows.
     pub(super) fn clear_earlier(&self, filter: &Filter) {
-        let keys = Self::earlier(&self.store.borrow())
-            .iter()
-            .filter(|kept| filter.shows(&kept.notification))
-            .map(Earlier::key)
-            .collect();
+        let keys = {
+            let store = self.store.borrow();
+            Self::earlier(&store.history, &store.missed)
+                .filter(|kept| filter.shows(&kept.notification))
+                .map(Earlier::key)
+                .collect()
+        };
         self.forget(keys);
     }
 }

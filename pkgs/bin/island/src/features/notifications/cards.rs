@@ -98,12 +98,16 @@ pub struct Cards {
     pub(super) earlier_list: EarlierList,
     /// Every missed one, before the filter.
     all: Arc<Vec<Notification>>,
-    /// Every earlier one, before the filter.
-    all_earlier: Vec<Earlier>,
+    /// Every one kept, which the Earlier view is laid out from while it shows.
+    history: Arc<Vec<Earlier>>,
 }
 
 impl Cards {
     pub(super) fn show_earlier_view(&mut self, earlier: bool) {
+        if earlier && !self.earlier {
+            self.earlier = true;
+            self.show_earlier(false);
+        }
         self.earlier = earlier;
         self.picking = false;
         self.across
@@ -120,8 +124,10 @@ impl Cards {
         let now = Instant::now();
         let missed = self.shown_missed();
         self.missed.swap(&missed, now);
-        let earlier = self.shown_earlier();
-        self.earlier_list.swap(earlier, now);
+        if self.earlier {
+            let earlier = self.shown_earlier();
+            self.earlier_list.swap(earlier, now);
+        }
     }
 
     fn shown_missed(&self) -> Vec<Notification> {
@@ -133,8 +139,7 @@ impl Cards {
     }
 
     fn shown_earlier(&self) -> Vec<Earlier> {
-        self.all_earlier
-            .iter()
+        Notifications::earlier(&self.history, &self.all)
             .filter(|kept| self.filter.shows(&kept.notification))
             .cloned()
             .collect()
@@ -219,8 +224,10 @@ pub(super) fn sync(state: &State, cards: &mut Cards, island: &IslandInfo<'_>, an
         .troubles
         .sync(&state.troubles, animate && island.panel_open);
     cards.dots.show(state.missed.len(), animate);
-    cards.all_earlier = Notifications::earlier(state);
-    cards.show_earlier(animate && island.panel_open);
+    cards.history = Arc::clone(&state.history);
+    if cards.earlier {
+        cards.show_earlier(animate && island.panel_open);
+    }
 }
 
 impl Notifications {

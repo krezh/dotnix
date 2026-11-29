@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant, SystemTime};
 
 use super::{EarlierList, Entry};
+use crate::components::measure::Measure;
 use crate::features::notifications::{
     history::Earlier,
     notification::{Expire, Notification},
@@ -104,6 +105,21 @@ fn a_swap_keeps_what_both_show_and_the_rest_leave_together() {
     );
     settle(&mut list);
     assert_eq!(list.rows().len(), 4, "a heading and the three");
+}
+
+#[test]
+fn one_replaced_with_longer_text_is_measured_again() {
+    let lines = |text: &str, _: f32, _: f32| text.len() / 10 + 1;
+    let measure = Measure::new(&lines);
+    let mut list = EarlierList::default();
+    list.sync(vec![kept(1, 0)], false, Instant::now());
+    list.measure(&measure);
+    let short = list.full_height();
+    let mut longer = kept(1, 0);
+    longer.notification.body = "A good deal longer than before".to_owned();
+    list.sync(vec![longer], false, Instant::now());
+    assert!(list.measure(&measure));
+    assert!(list.full_height() > short);
 }
 
 #[test]

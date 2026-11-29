@@ -103,7 +103,7 @@ pub fn input_rows(
             None => rows.push(InputRow {
                 key: format!("fetch:{}", fetch.input),
                 name: fetch_name(&reference),
-                source: reference.clone(),
+                source: fetch_source(&reference),
                 reference,
                 state,
             }),
@@ -157,6 +157,20 @@ fn fetch_name(reference: &str) -> String {
         .find(|segment| !segment.is_empty())
         .map_or(reference, |segment| segment.trim_end_matches(".git"))
         .to_owned()
+}
+
+/// `github:owner/repo/rev` → `owner/repo`, as direct inputs show their source; anything else
+/// stays whole.
+fn fetch_source(reference: &str) -> String {
+    for scheme in ["github:", "gitlab:", "sourcehut:"] {
+        if let Some(rest) = reference.strip_prefix(scheme) {
+            let mut segments = rest.split('/');
+            if let (Some(owner), Some(repo)) = (segments.next(), segments.next()) {
+                return format!("{owner}/{repo}");
+            }
+        }
+    }
+    reference.to_owned()
 }
 
 fn history_name(target: Target) -> String {

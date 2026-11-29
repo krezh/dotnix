@@ -44,6 +44,20 @@ pub struct Notice {
     pub transient: bool,
 }
 
+/// The most of a notification's title and body island keeps, in bytes. Anyone on the bus or a
+/// server can send one, and all of it would be parsed and shaped on the drawing thread; a card
+/// shows far less than this.
+pub const TITLE_MOST: usize = 1024;
+pub const BODY_MOST: usize = 8 * 1024;
+
+/// `text` cut to at most `most` bytes, at a character's edge.
+pub fn bounded(mut text: String, most: usize) -> String {
+    if text.len() > most {
+        text.truncate(text.floor_char_boundary(most));
+    }
+    text
+}
+
 impl Notice {
     pub fn new(
         origin: Origin,
@@ -53,9 +67,9 @@ impl Notice {
     ) -> Self {
         Self {
             origin,
-            app: app.into(),
-            title: title.into(),
-            body: body.into(),
+            app: bounded(app.into(), TITLE_MOST),
+            title: bounded(title.into(), TITLE_MOST),
+            body: bounded(body.into(), BODY_MOST),
             critical: false,
             detail: None,
             via: false,

@@ -941,24 +941,26 @@ pub(super) fn blocks(ai: &Ai, state: &State, view: &View, p: &PanelCx<'_>, now: 
         blocks.push(Block::Card(
             None,
             card::Size::Full,
-            vec![Block::note(
-                "AI usage sources are disabled. Enable omp or Claude Code in features.ai settings to show quotas.",
+            vec![Block::empty(
+                p.glyph("ai-usage"),
+                "Usage sources are off",
+                "Enable omp or Claude Code in features.ai settings to show quotas.",
             )],
         ));
         return blocks;
     }
     if providers.is_empty() {
-        let message = if state.refreshing {
-            "Fetching quota information…"
+        let (title, text) = if state.refreshing {
+            ("Fetching quotas…", "")
         } else if state.attempted_at.is_none() {
-            "No usage data yet. Select Refresh to fetch quotas."
+            ("No usage data yet", "Select Refresh to fetch quotas.")
         } else {
-            "No AI usage data available."
+            ("No usage data", "None of the sources reported any.")
         };
         blocks.push(Block::Card(
             None,
             card::Size::Full,
-            vec![Block::note(message)],
+            vec![Block::empty(p.glyph("ai-usage"), title, text)],
         ));
     } else {
         let seen = accounts(&providers);

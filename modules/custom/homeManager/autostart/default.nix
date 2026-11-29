@@ -30,6 +30,11 @@
             default = [ ];
           };
 
+          requires = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+          };
+
           delay = lib.mkOption {
             type = lib.types.ints.unsigned;
             default = 0;
@@ -45,6 +50,7 @@
           properties =
             map (u: "--property=After=${u}") entry.after
             ++ map (u: "--property=Wants=${u}") entry.wants
+            ++ map (u: "--property=Requires=${u}") entry.requires
             ++ lib.optional (entry.delay > 0) "--on-active=${toString entry.delay}s";
           args = lib.concatStringsSep " " (
             [

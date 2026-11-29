@@ -73,8 +73,8 @@ pub struct Line {
     pub cells: Vec<Cell>,
     /// What it says when pointed at, such as what clicking it opens.
     pub tip: Option<SharedString>,
-    /// A second, quieter line in the monospaced face under the cell of this column, such as what
-    /// a build is doing now.
+    /// A second, quieter line in the monospaced face, from this column's start across the cells
+    /// beside it to the row's end-aligned columns, such as what a build is doing now.
     pub under: Option<(usize, SharedString)>,
     /// Washed in a color, such as one that failed.
     pub wash: Option<u32>,

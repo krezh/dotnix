@@ -1,4 +1,20 @@
-use super::stepped;
+use libpulse_binding::volume::Volume;
+
+use super::{raw_levels, stepped, volumes};
+
+#[test]
+fn volume_changes_keep_the_balance() {
+    let full = Volume::NORMAL.0;
+    let scaled = raw_levels(&volumes(&[full, full / 2], 0.5));
+    assert_eq!(scaled, vec![full / 2, full / 4]);
+}
+
+#[test]
+fn a_silent_or_unknown_device_is_set_flat() {
+    let half = Volume::NORMAL.0 / 2;
+    assert_eq!(raw_levels(&volumes(&[0, 0], 0.5)), vec![half, half]);
+    assert_eq!(raw_levels(&volumes(&[], 0.5)), vec![half]);
+}
 
 const STEP: f32 = 0.05;
 

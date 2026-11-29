@@ -15,14 +15,14 @@ use chrono::{Days, Local};
 use futures::{
     FutureExt, StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender},
-    stream,
+    future, stream,
 };
 use tracing::{debug, warn};
-use zbus::{Connection, MatchRule, MessageStream, OwnedObjectPath, block_on};
+use zbus::{Connection, MatchRule, Message, MessageStream, OwnedObjectPath, block_on};
 
 use super::{
     kernel::{self, Counters},
-    nm::{self, ETHERNET, Saved, Snapshot, WIFI},
+    nm::{self, ETHERNET, Saved, Seen, Snapshot, WIFI},
     runtime::{Probes, Request, Settings},
     state::{
         AccessPoint, Activity, Interface, Internet, Joining, Link, LinkKind, Signal, State, Vpn,
@@ -39,6 +39,7 @@ use crate::{
 };
 
 const SOCKETS_EVERY: u64 = 3;
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 /// The day's data used is written at most this often.
 const USAGE_EVERY: Duration = Duration::from_secs(60);
 /// NetworkManager's changes come in bursts; one read follows each burst.
@@ -111,12 +112,15 @@ struct World {
     flushed: Option<Instant>,
     dirty: bool,
     published: Option<Glance>,
+    owners: kernel::Owners,
 }
 
 enum Event {
     /// NetworkManager said something changed, or came or went; `true` when the saved connections
     /// did.
     Bus(bool),
+    /// Only how strong an access point is changed.
+    Strength(OwnedObjectPath, u8),
     Request(Request),
 }
 
@@ -697,6 +701,33 @@ impl World {
         self.dirty = true;
     }
 
+    /// Sets how strong one access point is; whether it is the one joined, or `None` when it is not
+    /// known.
+    fn set_strength(&mut self, path: &OwnedObjectPath, strength: u8) -> Option<bool> {
+        self.snapshot
+            .devices
+            .iter_mut()
+            .filter_map(|device| device.wireless.as_mut())
+            .find_map(|wireless| {
+                let (_, ap) = wireless
+                    .access_points
+                    .iter_mut()
+                    .find(|(at, _)| *at == *path)?;
+                ap.strength = strength;
+                Some(&wireless.active_ap == path)
+            })
+    }
+
+    /// Lays the state out again from what is known, without asking NetworkManager.
+    fn rebuild(&mut self, connection: &Connection) {
+        let counters: HashMap<String, Counters> = self
+            .counters
+            .iter()
+            .map(|(name, (counters, _))| (name.clone(), *counters))
+            .collect();
+        self.build(connection, &counters);
+    }
+
     /// After NetworkManager said something changed: read it again, and see how a join is going.
     fn refresh(&mut self, connection: &Connection) {
         self.read(connection);
@@ -720,7 +751,7 @@ impl World {
         self.measure(&counters);
         self.probes(probes, settings);
         if self.samples % SOCKETS_EVERY == 1 {
-            let (sockets, ports) = kernel::sockets_and_ports();
+            let (sockets, ports) = kernel::sockets_and_ports(&mut self.owners);
             self.state.sockets = sockets;
             self.state.ports = ports;
             self.state.routes = kernel::routes();
@@ -760,6 +791,27 @@ fn saved_changed(interface: Option<&str>, member: Option<&str>) -> bool {
     )
 }
 
+/// What a signal from NetworkManager means for the worker; `None` for one that changes nothing
+/// island shows.
+fn event_of(message: &Message) -> Option<Event> {
+    let header = message.header();
+    let interface = header.interface().map(|name| name.as_str());
+    let member = header.member().map(|name| name.as_str());
+    if (interface, member) == (Some(PROPERTIES), Some("PropertiesChanged"))
+        && let Some(path) = header.path()
+        && let Ok((on, changed, invalidated)) = message
+            .body()
+            .deserialize::<(String, nm::Properties, Vec<String>)>()
+        && let Some(seen) = nm::seen(&on, &changed, &invalidated)
+    {
+        return match seen {
+            Seen::Strength(strength) => Some(Event::Strength(path.to_owned().into(), strength)),
+            Seen::Nothing => None,
+        };
+    }
+    Some(Event::Bus(saved_changed(interface, member)))
+}
+
 fn listen(connection: &Connection, rule: &str) -> zbus::Result<MessageStream> {
     block_on(async {
         MessageStream::for_match_rule(MatchRule::try_from(rule)?, connection, None).await
@@ -794,15 +846,11 @@ pub(super) fn run(
             return Ended::Failed(format!("cannot follow NetworkManager: {error}"));
         }
     };
-    let signals = signals.map(|message| {
-        let saved = message.as_ref().is_ok_and(|message| {
-            let header = message.header();
-            saved_changed(
-                header.interface().map(|name| name.as_str()),
-                header.member().map(|name| name.as_str()),
-            )
-        });
-        Event::Bus(saved)
+    let signals = signals.filter_map(|message| {
+        future::ready(match message {
+            Ok(message) => event_of(&message),
+            Err(_) => Some(Event::Bus(false)),
+        })
     });
     let bus = stream::select(signals, owner.map(|_| Event::Bus(true)));
     let mut events = stream::select(bus, (&mut *requests).map(Event::Request));
@@ -817,7 +865,7 @@ pub(super) fn run(
         let Some(first) = block_on(events.next()) else {
             return Ended::Unwanted;
         };
-        if matches!(first, Event::Bus(_)) {
+        if matches!(first, Event::Bus(_) | Event::Strength(..)) {
             thread::sleep(SETTLE);
         }
         // Whatever else has arrived meanwhile is handled with it, so a burst means one read.
@@ -826,11 +874,18 @@ pub(super) fn run(
             batch.push(more);
         }
         let (mut changed, mut sample) = (false, false);
+        let (mut strength, mut active_strength) = (false, false);
         for event in batch {
             match event {
                 Event::Bus(saved) => {
                     world.dirty |= saved;
                     changed = true;
+                }
+                Event::Strength(path, value) => {
+                    if let Some(active) = world.set_strength(&path, value) {
+                        strength = true;
+                        active_strength |= active;
+                    }
                 }
                 Event::Request(Request::Refresh) => changed = true,
                 Event::Request(Request::Sample) => sample = true,
@@ -851,6 +906,8 @@ pub(super) fn run(
         let watching = watched.watching();
         if changed {
             world.refresh(&connection);
+        } else if strength && (watching || active_strength) {
+            world.rebuild(&connection);
         }
         if sample && watching {
             world.measure_all(&connection, probes, settings);

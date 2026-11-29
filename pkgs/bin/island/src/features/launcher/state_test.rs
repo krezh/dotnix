@@ -48,7 +48,7 @@ fn keyboard_selection_survives_insertions_and_reordering_by_desktop_id() {
 fn hover_and_keyboard_changes_replace_the_preserved_identity() {
     let mut local = Local::default();
     local.sync(&apps(&["Alpha", "Charlie", "Echo"]));
-    local.select(2);
+    local.point(2);
     local.sync(&apps(&["Alpha", "Bravo", "Charlie", "Echo"]));
     assert_eq!(selected(&local), Some("Echo"));
 
@@ -62,12 +62,12 @@ fn hover_and_keyboard_changes_replace_the_preserved_identity() {
 fn removal_selects_the_next_neighbor_then_the_previous_at_the_end() {
     let mut local = Local::default();
     local.sync(&apps(&["Alpha", "Bravo", "Charlie", "Delta"]));
-    local.select(1);
+    local.point(1);
     local.sync(&apps(&["Alpha", "Charlie", "Delta"]));
     assert_eq!(selected(&local), Some("Charlie"));
     assert_eq!(local.selection.selected, 1);
 
-    local.select(2);
+    local.point(2);
     local.sync(&apps(&["Alpha", "Charlie"]));
     assert_eq!(selected(&local), Some("Charlie"));
     assert_eq!(local.selection.selected, 1);
@@ -111,7 +111,7 @@ fn snapshots_preserve_the_query_and_selection_in_the_filtered_results() {
 fn changing_the_query_resets_selection_instead_of_preserving_the_old_app() {
     let mut local = Local::default();
     local.sync(&apps(&["Editor A", "Editor B", "Other"]));
-    local.select(2);
+    local.point(2);
     local.search(|query| query.push_str("ed"));
     assert_eq!(selected(&local), Some("Editor A"));
     assert_eq!(local.selection.selected, 0);
@@ -133,8 +133,8 @@ fn snapshots_keep_valid_scroll_positions_and_clamp_shorter_lists() {
     let ids: Vec<String> = (0..16).map(|index| format!("App {index:02}")).collect();
     let mut local = Local::default();
     local.sync(&apps(&ids.iter().map(String::as_str).collect::<Vec<_>>()));
-    local.select(11);
-    local.select(8);
+    local.point(11);
+    local.point(8);
     assert_eq!(local.selection.top, 4);
 
     let mut inserted = vec!["Added"];
@@ -152,7 +152,7 @@ fn snapshots_keep_valid_scroll_positions_and_clamp_shorter_lists() {
     assert!(local.selection.selected >= local.selection.top);
     assert!(local.selection.selected < local.selection.top + ROWS);
 
-    local.select(9);
+    local.point(9);
     local.sync(&apps(
         &ids[..3].iter().map(String::as_str).collect::<Vec<_>>(),
     ));
@@ -167,7 +167,7 @@ fn closing_the_panel_resets_the_query_selection_and_scroll() {
     let mut local = Local::default();
     local.sync(&snapshot);
     local.search(|query| query.push_str("ed"));
-    local.select(10);
+    local.point(10);
     assert!(local.selection.top > 0);
 
     local.panel_closed();

@@ -1,0 +1,82 @@
+//! How a strip's track sinks into the panel and what is picked in it stands up from the track:
+//! the shadows and light lines drawn round a shape's fill.
+
+use super::{renderer::Sprite, widget::tinted};
+use crate::theme::{CRUST, TINT};
+
+/// The track's fill.
+pub const TRACK_ALPHA: u8 = 0x57;
+const TRACK_RING_ALPHA: u8 = 0x73;
+const TRACK_SHADE: f32 = 0.55;
+const TRACK_SHADE_SIGMA: f32 = 1.2;
+const LIP_ALPHA: u8 = 0x12;
+/// A light line one pixel thick, as near a hard edge as the shadow's blur allows.
+const LINE_SIGMA: f32 = 0.3;
+const NEAR_SHADOW: f32 = 0.5;
+const NEAR_SIGMA: f32 = 1.0;
+const FAR_SHADOW: f32 = 0.22;
+const FAR_SIGMA: f32 = 4.0;
+const FAR_DROP: f32 = 3.0;
+const BUTTON_SHADOW: f32 = 0.3;
+const BUTTON_LIGHT_ALPHA: u8 = 0x17;
+
+#[derive(Clone, Copy)]
+pub enum Depth {
+    /// A strip's track: a groove with a shade inside its top edge, a dark ring and a light line
+    /// under its bottom edge.
+    Sunken,
+    /// What is picked in a strip, standing on the track with this under its glass, so the groove
+    /// does not show through. The glass gives it its light along the top.
+    Raised([f32; 4]),
+    /// A button beside a strip, standing a little off the panel.
+    Proud,
+}
+
+fn black(alpha: f32) -> [f32; 4] {
+    [0.0, 0.0, 0.0, alpha]
+}
+
+impl Depth {
+    /// Drawn before the shape's fill.
+    pub fn under(self, rect: [f32; 4], radius: f32) -> Vec<Sprite> {
+        match self {
+            Self::Sunken => vec![Sprite::drop_shadow(
+                rect,
+                tinted(TINT, LIP_ALPHA),
+                radius,
+                LINE_SIGMA,
+                1.0,
+            )],
+            Self::Raised(base) => vec![
+                Sprite::drop_shadow(rect, black(FAR_SHADOW), radius, FAR_SIGMA, FAR_DROP),
+                Sprite::drop_shadow(rect, black(NEAR_SHADOW), radius, NEAR_SIGMA, 1.0),
+                Sprite::shape(rect, base, radius, 2.0),
+            ],
+            Self::Proud => vec![Sprite::drop_shadow(
+                rect,
+                black(BUTTON_SHADOW),
+                radius,
+                NEAR_SIGMA,
+                1.0,
+            )],
+        }
+    }
+
+    /// Drawn over the shape's fill.
+    pub fn over(self, rect: [f32; 4], radius: f32) -> Vec<Sprite> {
+        match self {
+            Self::Sunken => vec![
+                Sprite::inner_shadow(rect, black(TRACK_SHADE), radius, TRACK_SHADE_SIGMA, 1.0),
+                Sprite::ring(rect, tinted(CRUST, TRACK_RING_ALPHA), radius, 2.0),
+            ],
+            Self::Raised(_) => Vec::new(),
+            Self::Proud => vec![Sprite::inner_shadow(
+                rect,
+                tinted(TINT, BUTTON_LIGHT_ALPHA),
+                radius,
+                LINE_SIGMA,
+                1.0,
+            )],
+        }
+    }
+}

@@ -14,6 +14,8 @@ use super::{
 const TICKS: f64 = 100.0;
 
 const TOP_PROCESSES: usize = 5;
+/// Every process is read at most this often, rather than at each reading.
+const PROCESSES_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub struct Sampler {
     pub(super) stats: SysStats,
@@ -36,28 +38,80 @@ pub struct Sampler {
     disks: Vec<String>,
 }
 
-impl Default for Sampler {
-    fn default() -> Self {
+/// The devices, mounts and sensors there are, found again when they change.
+struct Found {
+    gpu: Option<PathBuf>,
+    gpu_hwmon: Option<PathBuf>,
+    gpu_label: String,
+    gpu_temp: Option<PathBuf>,
+    cpu_temp: Option<PathBuf>,
+    storage_temp: Option<PathBuf>,
+    sensors: Vec<Probe>,
+    power: Vec<Probe>,
+    mounts: Vec<Mount>,
+    disks: Vec<String>,
+}
+
+impl Found {
+    fn look() -> Self {
         let gpu = discrete_gpu();
         let gpu_hwmon = gpu
             .as_deref()
             .and_then(|device| first_dir(&device.join("hwmon")));
-        let gpu_label = gpu.as_deref().map_or_else(String::new, gpu_name);
         let sensors = sensors(gpu_hwmon.as_deref());
-        let storage_temp = sensors
+        Self {
+            gpu_label: gpu.as_deref().map_or_else(String::new, gpu_name),
+            gpu_temp: gpu_hwmon.as_deref().and_then(|dir| temp_input(dir, "edge")),
+            cpu_temp: hwmon_temp("k10temp", "Tctl")
+                .or_else(|| hwmon_temp("coretemp", "Package id 0")),
+            storage_temp: sensors
+                .iter()
+                .find(|probe| probe.label.starts_with("NVMe"))
+                .map(|probe| probe.path.clone()),
+            power: power_sources(gpu_hwmon.as_deref()),
+            mounts: mounts(),
+            disks: drives(&[]).into_iter().map(|drive| drive.name).collect(),
+            sensors,
+            gpu_hwmon,
+            gpu,
+        }
+    }
+
+    /// A source for each power probe, keeping the history of one already known.
+    fn power_stats(&self, known: &mut Vec<PowerSource>) -> Vec<PowerSource> {
+        self.power
             .iter()
-            .find(|probe| probe.label.starts_with("NVMe"))
-            .map(|probe| probe.path.clone());
-        let power = power_sources(gpu_hwmon.as_deref());
-        let power_stats = power
-            .iter()
-            .map(|probe| PowerSource {
-                label: probe.label.clone(),
-                watts: 0.0,
-                history: Vec::with_capacity(HISTORY),
+            .map(|probe| {
+                known
+                    .iter()
+                    .position(|source| source.label == probe.label)
+                    .map(|index| known.swap_remove(index))
+                    .unwrap_or_else(|| PowerSource {
+                        label: probe.label.clone(),
+                        watts: 0.0,
+                        history: Vec::with_capacity(HISTORY),
+                    })
             })
-            .collect();
-        let mounts = mounts();
+            .collect()
+    }
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        let found = Found::look();
+        let power_stats = found.power_stats(&mut Vec::new());
+        let Found {
+            gpu,
+            gpu_hwmon,
+            gpu_label,
+            gpu_temp,
+            cpu_temp,
+            storage_temp,
+            sensors,
+            power,
+            mounts,
+            disks,
+        } = found;
         Self {
             stats: SysStats {
                 info: Info {
@@ -95,21 +149,45 @@ impl Default for Sampler {
             prev_processes: HashMap::new(),
             prev_process_at: None,
             programs: HashMap::new(),
-            cpu_temp: hwmon_temp("k10temp", "Tctl")
-                .or_else(|| hwmon_temp("coretemp", "Package id 0")),
-            gpu_temp: gpu_hwmon.as_deref().and_then(|dir| temp_input(dir, "edge")),
+            cpu_temp,
+            gpu_temp,
             power,
             gpu_hwmon,
             gpu,
             storage_temp,
             sensors,
-            disks: drives(&[]).into_iter().map(|drive| drive.name).collect(),
+            disks,
             mounts,
         }
     }
 }
 
 impl Sampler {
+    /// Finds the devices, mounts and sensors again, after something was plugged, mounted or
+    /// renumbered; the histories of those still there are kept.
+    pub(super) fn rediscover(&mut self) {
+        let found = Found::look();
+        self.stats.power = found.power_stats(&mut self.stats.power);
+        if found.disks != self.disks {
+            self.prev_disk = None;
+        }
+        if found.gpu != self.gpu {
+            self.stats.gpu = found.gpu.as_ref().map(|_| Gpu::default());
+            self.stats.gpu_history.clear();
+            self.stats.gpu_temp_history.clear();
+        }
+        self.stats.info.gpu = found.gpu_label;
+        self.gpu = found.gpu;
+        self.gpu_hwmon = found.gpu_hwmon;
+        self.gpu_temp = found.gpu_temp;
+        self.cpu_temp = found.cpu_temp;
+        self.storage_temp = found.storage_temp;
+        self.sensors = found.sensors;
+        self.power = found.power;
+        self.mounts = found.mounts;
+        self.disks = found.disks;
+    }
+
     /// Measures each program's CPU share since the last scan, and makes this the next one's base.
     /// `None` on the first scan, which has nothing to measure from.
     pub(super) fn scan_processes(&mut self) -> (Option<Vec<Process>>, usize) {
@@ -157,7 +235,17 @@ impl Sampler {
                 })
             })
             .collect();
-        let (processes, process_count) = self.scan_processes();
+        let due = self.stats.processes.is_empty()
+            || self
+                .prev_process_at
+                .is_none_or(|at| at.elapsed() >= PROCESSES_EVERY);
+        if due {
+            let (processes, process_count) = self.scan_processes();
+            if let Some(processes) = processes {
+                self.stats.processes = processes;
+            }
+            self.stats.process_count = process_count;
+        }
         self.stats.cpu_ghz = cpu_ghz();
         self.stats.drives = drives(&partitions);
         self.stats.partitions = partitions;
@@ -171,10 +259,6 @@ impl Sampler {
                 })
             })
             .collect();
-        if let Some(processes) = processes {
-            self.stats.processes = processes;
-        }
-        self.stats.process_count = process_count;
     }
 
     /// Point-in-time readings that have no history chart, taken only when the panel is open.

@@ -93,7 +93,7 @@ pub fn clean(
             scope.spawn(move || {
                 let _ = sender.send(CleanupEvent::Started(kind));
                 let result = match kind {
-                    CleanupKind::Docker => docker::clean(cancellation).inspect(|bytes| {
+                    CleanupKind::Docker => docker::clean(group, cancellation).inspect(|bytes| {
                         freed.record_at(Path::new("/var/lib/docker"), *bytes);
                     }),
                     CleanupKind::Games => games::clean_leftovers(group, cancellation, freed),

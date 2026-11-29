@@ -4,6 +4,7 @@ use std::{
     any::Any,
     cell::Cell,
     collections::{HashMap, HashSet},
+    path::Path,
     pin::Pin,
     task::{Context, Poll},
     time::{Duration, Instant},
@@ -34,24 +35,28 @@ use super::{
     beat::Beat,
     blocks::{Blocks, chip_label, chip_look},
     bubble::Bubble,
+    carry::{Carry, Home, Mark},
     chrome::{self, Action, Chrome},
+    glass::Glass,
     laps::Laps,
     menu::{self, Menu},
-    node::{Layouts, Painting},
     node::div,
-    paint::Painter,
-    panel::{self, BODY, Built, DROP, MorphText, Shown},
+    node::{Layouts, Painting},
+    paint::{Framing, Painter},
+    panel::{self, BODY, Built, DROP, Easing, MorphText, Shown},
     records,
+    rim,
     renderer::{
         Chain, Gpu, MERGED_FILL, MERGED_OUTLINE, MERGED_RIM, NO_CHAIN, Presented, Sprite, View,
         chain_of, inside,
     },
     stand::Stand,
+    tooltip,
     turn::Turn,
-    widget::{Drawn, Hit, Layout, Sweep, Tint, sets, tinted},
+    widget::{Drawn, Hit, Layout, Tint, sets, tinted},
 };
 use crate::{
-    bar::{self, TabStrip, WIDGET_H},
+    bar::{self, DROPDOWN_CHECK, DROPDOWN_CHEVRON, TabStrip, WIDGET_H},
     bar_widget::{Pointer, Press},
     components::measure::Measure,
     components::{
@@ -73,25 +78,26 @@ use crate::{
     key::{Key, Modifier},
     math::{color, smoothstep},
     menu::MenuNode,
-    merge::Merge,
+    merge::{MAX_DROPS, Merge},
     panel::{Block, Handler, SharedString, Ui},
     panels,
+    rim::Rim,
     spring::{Spring, rubber, unrubber},
     stage::{
         COLLAPSED_H, COLLAPSED_LAYER, CONTENT_DRIFT, CONTENT_IN, CONTENT_OUT, Grab, Mode,
         PANEL_ROOM, Panel, SHAPE_SPRING, SURFACE_H, SURFACE_W, Shape, Stage, collapsed_width,
+        glide,
     },
-    theme::{ACCENT, HOVER_ALPHA, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TEXT},
-    ui::{CONTROL_RADIUS, INSET, SMALL_SIZE},
+    theme::{SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TEXT},
+    tooltip::Tooltip,
+    ui::{CONTROL_RADIUS, INSET},
     wm::Snapshot,
 };
 
 const MAX_STEP: Duration = Duration::from_millis(50);
+/// How far the menu hangs from the bar before the rim has faded out under it.
+const RIM_MENU_FADE: f32 = 12.0;
 const TIP_DELAY: Duration = Duration::from_millis(500);
-const TIP_GAP: (f32, f32) = (6.0, 24.0);
-const TIP_LEADING: f32 = 1.618;
-const TIP_PAD: (f32, f32) = (12.0, 7.0);
-const TIP_RADIUS: f32 = 10.0;
 const MENU_GAP: f32 = 6.0;
 const LEAVE_GRACE: Duration = Duration::from_millis(500);
 pub const PIXELS_PER_NOTCH: f32 = 50.0;
@@ -101,15 +107,17 @@ const WHEEL_PIXELS: f32 = 69.0;
 const ROW_PIXELS: f32 = 48.0;
 const SHADOW_SIDE: f32 = 45.0;
 const POPOVER_MARGIN: f32 = 8.0;
-const AURA_EVERY: Duration = Duration::from_millis(33);
 const HELD_DIM: f32 = 0.85;
 const FILL_EPSILON: f32 = 0.001;
 const FOLLOW_SLACK: f32 = 24.0;
-const GLIDE: Duration = Duration::from_millis(16);
 const DEFAULT_FRAME_TIME: Duration = Duration::from_micros(16_667);
 const SLOW_FRAME: Duration = Duration::from_millis(3);
 const GAP: Duration = Duration::from_millis(12);
 const SHADOW_BELOW: f32 = 55.0;
+/// How long after starting, and between panels, the island waits idle before laying out a panel
+/// never yet opened.
+const WARM_AFTER: Duration = Duration::from_secs(3);
+const WARM_GAP: Duration = Duration::from_millis(50);
 /// Mouse buttons as Linux numbers them.
 const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
@@ -141,6 +149,8 @@ struct Cached {
     drawn: Drawn,
     /// Drawn afresh at this time, or `None` until something changes.
     redraw_at: Option<Instant>,
+    /// Animating, so it can be redrawn early with any frame drawn anyway.
+    moving: bool,
 }
 
 /// How the pointer looks.
@@ -223,14 +233,46 @@ struct Awaited {
     response: oneshot::Receiver<Option<MenuNode>>,
     anchor: f32,
     pick: Box<dyn Fn(i32)>,
+    /// The bar hit that asked for it.
+    home: Option<(Widget, usize)>,
 }
 
 struct Tip {
-    text: crate::panel::SharedString,
+    text: Tooltip,
     since: Instant,
     at: (f32, f32),
     /// Reads off a chart, so changes as the pointer and the chart move.
     charted: bool,
+    /// When what is under the pointer was last looked at again, for content changing beneath it.
+    rechecked: Instant,
+}
+
+/// How often what is under a still pointer is looked at again, rather than at every frame.
+const RETIP_EVERY: Duration = Duration::from_millis(100);
+
+/// Names what a hover in a panel covers by where it was laid out.
+fn pane_key(rect: [f32; 4]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    rect.map(|edge| edge.round() as i32).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a hover on the bar covers:a set of widgets side by side, by its place, or one of a
+/// widget's hits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BarPane {
+    Set(usize),
+    Hit(Widget, usize),
+}
+
+/// A drop of glass below a widget, as placed: its middle, radius and how softly it blends, then
+/// what it carries.
+struct Dripped {
+    shape: [f32; 4],
+    picture: Option<crate::picture::Picture>,
+    side: f32,
+    opacity: f32,
 }
 
 /// A hit placed in the frame just composed.
@@ -268,6 +310,10 @@ pub struct Island {
     chain: Chain,
     last_frame: Option<Instant>,
     started: Instant,
+    /// Panels still to be laid out unseen, so their first opening has its text and icons made;
+    /// `None` until listed.
+    warm: Option<Vec<Panel>>,
+    warmed_at: Option<Instant>,
     pointer: Option<(f32, f32)>,
     pointed: bool,
     tip: Option<Tip>,
@@ -289,6 +335,12 @@ pub struct Island {
     layouts: HashMap<usize, (Layouts, Layouts)>,
     /// Where everything easing in each built panel has got to.
     eases: HashMap<usize, HashMap<u64, Spring>>,
+    /// The hover in each built panel, by where what it covers was laid out.
+    panel_glass: HashMap<usize, Glass<u64>>,
+    /// The hover on the bar's widgets.
+    bar_glass: Glass<BarPane>,
+    /// The hover on a panel's tabs and close button.
+    chrome_glass: Glass<chrome::Pane>,
     /// Each busy widget's beam.
     bar_beams: HashMap<Widget, panel::Beam>,
     /// Each busy thing's beam in a panel.
@@ -325,7 +377,6 @@ pub struct Island {
     rises: HashMap<usize, HashMap<u64, Spring>>,
     /// What each bar widget's text shows.
     widget_texts: HashMap<Widget, HashMap<u64, Shown>>,
-    widget_rings: HashMap<Widget, HashMap<u64, Sweep>>,
     /// What each built panel's text shows.
     texts: HashMap<usize, HashMap<u64, Shown>>,
     /// Lay the panel out again before drawing it.
@@ -346,6 +397,9 @@ pub struct Island {
     held: Option<Grip>,
     /// The row last told the pointer came onto it.
     entered: Option<[f32; 4]>,
+    /// The rows scrolled under the pointer, so the one under it is told again once they are laid
+    /// out.
+    reenter: bool,
     leave_at: Option<Instant>,
     /// The parts that moved last frame, which show where they came to rest once more.
     moving: Vec<&'static str>,
@@ -359,6 +413,18 @@ pub struct Island {
     /// Since the island started moving, and when it did.
     frames: Option<(u32, Instant)>,
     bubble: Bubble,
+    /// Pictures carried between the bar, a peek at what is folded and the menu's row of icons.
+    carry: Carry,
+    /// The widget a menu of icons hangs from, and the hit in it the menu follows; the pointer
+    /// leaving both closes it, at this time.
+    menu_home: Option<(Widget, usize)>,
+    menu_leave_at: Option<Instant>,
+    /// The menu of one of the icons in the row, on its way from the app, by the icon's key.
+    awaited_icon: Option<(String, oneshot::Receiver<Option<MenuNode>>)>,
+    /// The bar hit a button last went down on, which a menu it opens hangs from.
+    pressing: Option<(Widget, usize)>,
+    /// The drop of glass below a widget as last placed, drawn with the glass of the next frame.
+    drip: Option<Dripped>,
     /// How long its monitor shows each frame.
     frame_time: Duration,
     /// When the compositor last showed one of its frames.
@@ -392,6 +458,8 @@ impl Island {
             chain: NO_CHAIN,
             last_frame: None,
             started: Instant::now(),
+            warm: None,
+            warmed_at: None,
             pointer: None,
             pointed: false,
             tip: None,
@@ -407,6 +475,9 @@ impl Island {
             built: HashMap::new(),
             layouts: HashMap::new(),
             eases: HashMap::new(),
+            panel_glass: HashMap::new(),
+            bar_glass: Glass::default(),
+            chrome_glass: Glass::default(),
             bar_beams: HashMap::new(),
             panel_beams: HashMap::new(),
             beaming: false,
@@ -426,7 +497,6 @@ impl Island {
             pulled: None,
             rises: HashMap::new(),
             widget_texts: HashMap::new(),
-            widget_rings: HashMap::new(),
             texts: HashMap::new(),
             stale: false,
             changed: HashSet::new(),
@@ -439,6 +509,7 @@ impl Island {
             refreshed: Instant::now(),
             held: None,
             entered: None,
+            reenter: false,
             leave_at: None,
             moving: Vec::new(),
             countdowns: HashMap::new(),
@@ -448,6 +519,12 @@ impl Island {
             awaited: None,
             frames: None,
             bubble: Bubble::new(),
+            carry: Carry::default(),
+            menu_home: None,
+            menu_leave_at: None,
+            awaited_icon: None,
+            pressing: None,
+            drip: None,
             frame_time: DEFAULT_FRAME_TIME,
             beat: Beat::default(),
         }
@@ -550,11 +627,22 @@ impl Island {
     }
 
     pub fn feature_changed(&mut self, name: &'static str) {
+        tracing::trace!(target: "island::frames", feature = name, "feature changed");
         self.forget_widgets_of(name);
         self.stage.sync_local(name);
         self.stage.sync_held();
         self.note_change(name);
         self.sync_popups();
+        self.dirty = true;
+    }
+
+    /// A panel showing `name` is drawn again, as what it reads, such as levels, moved.
+    pub fn panel_moved(&mut self, name: &'static str) {
+        if self.stage.fullscreen || !self.stage.shows_local(name) {
+            return;
+        }
+        tracing::trace!(target: "island::frames", feature = name, "panel moved");
+        self.note_change(name);
         self.dirty = true;
     }
 
@@ -568,6 +656,7 @@ impl Island {
         if self.stage.fullscreen {
             return;
         }
+        tracing::trace!(target: "island::frames", feature = name, "feature live");
         let live = self
             .stage
             .features
@@ -586,6 +675,7 @@ impl Island {
 
     /// Shows the pop-ups once any has something, and takes them away once none has.
     pub fn local_changed(&mut self, name: &'static str) {
+        tracing::trace!(target: "island::frames", feature = name, "local changed");
         self.forget_widgets_of(name);
         self.note_change(name);
         self.sync_popups();
@@ -641,6 +731,7 @@ impl Island {
         self.cache.clear();
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn draw_widget(
         &mut self,
         kind: Widget,
@@ -650,6 +741,7 @@ impl Island {
         now: Instant,
     ) {
         let Widget(name) = kind;
+        tracing::trace!(target: "island::frames", widget = name, "draw widget");
         let Some(feature) = self.stage.features.owning(name) else {
             return;
         };
@@ -671,7 +763,6 @@ impl Island {
         let mut w = WidgetCx::new(half, grouped, glyphs, local);
         let widget = feature.widget(name, &*state, &mut w);
         let droplet = widget.as_ref().is_some_and(|widget| widget.droplet);
-        let no_rings = HashMap::new();
         let nothing = HashMap::new();
         let mut layout = Layout {
             painter,
@@ -682,7 +773,6 @@ impl Island {
             grouped: grouped && !droplet,
             started: self.started,
             before: self.widget_texts.get(&kind).unwrap_or(&nothing),
-            rings: self.widget_rings.get(&kind).unwrap_or(&no_rings),
             owner: format!("{}-{}", kind.0, self.output.id().protocol_id()),
         };
         let mut drawn = widget
@@ -690,11 +780,10 @@ impl Island {
             .unwrap_or_default();
         self.widget_texts
             .insert(kind, std::mem::take(&mut drawn.texts));
-        self.widget_rings
-            .insert(kind, std::mem::take(&mut drawn.rings));
         let redraw_at = w.next_redraw().map(|after| now + after);
         let tick = now + self.on_beat(TICK);
-        let redraw_at = if drawn.moving {
+        let moving = drawn.moving;
+        let redraw_at = if moving {
             Some(redraw_at.map_or(tick, |at| at.min(tick)))
         } else {
             redraw_at
@@ -706,6 +795,7 @@ impl Island {
                 Cached {
                     drawn: Drawn::default(),
                     redraw_at,
+                    moving,
                 },
             );
             self.stage.droplets.insert(name)
@@ -713,7 +803,14 @@ impl Island {
             if let Some((_, live)) = self.carried.get_mut(&kind) {
                 *live = false;
             }
-            self.cache.insert(kind, Cached { drawn, redraw_at });
+            self.cache.insert(
+                kind,
+                Cached {
+                    drawn,
+                    redraw_at,
+                    moving,
+                },
+            );
             self.stage.droplets.remove(name)
         };
         if changed {
@@ -721,20 +818,10 @@ impl Island {
         }
     }
 
-    /// What each section holds and how wide it is at each widget's fold.
-    fn sections(&self, target: bool) -> [Vec<(Widget, f32, f32, f32)>; 3] {
-        let layout = &self.stage.layout;
-        [&layout.left, &layout.middle, &layout.right]
-            .map(|widgets| self.section(widgets, target).collect())
-    }
-
-    fn section<'a>(
-        &'a self,
-        widgets: &'a [Widget],
-        target: bool,
-    ) -> impl Iterator<Item = (Widget, f32, f32, f32)> + 'a {
+    /// What the bar holds and how wide each widget is at its fold.
+    fn shown(&self, target: bool) -> impl Iterator<Item = (Widget, f32, f32, f32)> + '_ {
         let spacing = self.stage.layout.spacing;
-        widgets.iter().filter_map(move |kind| {
+        self.stage.layout.widgets.iter().filter_map(move |kind| {
             let Widget(name) = *kind;
             if self.stage.droplets.contains(name) {
                 return None;
@@ -760,15 +847,21 @@ impl Island {
     }
 
     fn bar_width(&self, target: bool) -> f32 {
-        let layout = &self.stage.layout;
-        let [left, middle, right] = [&layout.left, &layout.middle, &layout.right].map(|widgets| {
-            self.section(widgets, target)
-                .map(|(_, width, _, _)| width)
-                .sum::<f32>()
-        });
-        2.0 * bar::edge(&self.stage.layout) + middle + 2.0 * left.max(right)
+        let widgets = self
+            .shown(target)
+            .map(|(_, width, _, _)| width)
+            .sum::<f32>();
+        2.0 * bar::edge(&self.stage.layout) + widgets
     }
 
+    /// What the feature the layout gives the rim shows along it.
+    fn rim(&self) -> Option<Rim> {
+        let Widget(name) = self.stage.layout.rim?;
+        let local = self.stage.local(name)?;
+        self.stage.features.get(name)?.rim(local)
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
     fn retarget(&mut self) {
         let shape = self.stage.desired_shape(Some(self.bar_width(true)));
         if self.stage.morph.fit(shape) {
@@ -815,17 +908,24 @@ impl Island {
         if mode != Mode::Collapsed {
             self.menu = None;
             self.awaited = None;
+            self.awaited_icon = None;
+            self.menu_home = None;
+            self.menu_leave_at = None;
         }
         if let Mode::Open(panel) = self.stage.mode {
             self.scrolled
                 .insert(panel, std::mem::take(&mut self.offsets));
         }
         self.stage.mode = mode;
+        let features = self.stage.features.clone();
         if let Mode::Open(Panel::Feature(name)) = mode
-            && let Some(feature) = self.stage.features.get(name)
+            && let Some(feature) = features.get(name)
         {
             self.panel_watch = feature.panel_opened();
-            self.stage.update_local(name, |local| local.panel_opened());
+            self.stage.update_local(name, |local| {
+                feature.local_opened(local);
+                local.panel_opened();
+            });
         }
         if mode == Mode::Open(Panel::Dashboard) {
             let watches: Vec<Box<dyn Any>> = features::dashboard_tabs()
@@ -874,6 +974,113 @@ impl Island {
         open
     }
 
+    /// When the island, idle and closed, next lays out a panel never yet opened.
+    fn warm_at(&self) -> Option<Instant> {
+        let idle = self.stage.mode == Mode::Collapsed && !self.dirty && self.last_frame.is_none();
+        let pending = self.warm.as_ref().is_none_or(|warm| !warm.is_empty());
+        (idle && pending).then(|| {
+            let after = self
+                .warmed_at
+                .map_or(self.started + WARM_AFTER, |at| at + WARM_GAP);
+            after.max(self.drew_at + WARM_GAP)
+        })
+    }
+
+    /// Lays out one panel never yet opened, unseen, so the text, glyphs and icons it needs are
+    /// made before it first opens rather than on its first frame. Whether one was.
+    #[tracing::instrument(level = "trace", skip_all)]
+    pub fn warm_next(&mut self, glyphs: &Glyphs, painter: &mut Painter, gpu: &Gpu) -> bool {
+        if self.warm_at().is_none_or(|at| at > Instant::now()) {
+            return false;
+        }
+        let features = &self.stage.features;
+        let warm = self.warm.get_or_insert_with(|| {
+            features
+                .iter()
+                .map(|feature| Panel::Feature(feature.name()))
+                .chain([Panel::Dashboard])
+                .collect()
+        });
+        let Some(panel) = warm.pop() else {
+            return false;
+        };
+        self.warmed_at = Some(Instant::now());
+        self.lay_out_unseen(panel, glyphs, painter, gpu);
+        true
+    }
+
+    fn lay_out_unseen(&mut self, panel: Panel, glyphs: &Glyphs, painter: &mut Painter, gpu: &Gpu) {
+        let redraw = Cell::new(None);
+        let lent = self.stage.lent.borrow().clone();
+        let view = match panel {
+            Panel::Dashboard => Some(panels::dashboard(self.stage.dashboard(glyphs, &redraw))),
+            Panel::Feature(name) => self.stage.feature_panel(name, glyphs, &redraw),
+            Panel::Popups => None,
+        };
+        *self.stage.lent.borrow_mut() = lent;
+        let Some(view) = view else {
+            return;
+        };
+        let offsets = HashMap::new();
+        let nothing = HashMap::new();
+        let mut painting = Painting {
+            painter,
+            gpu,
+            scale: self.scale,
+            built: Built::default(),
+            offsets: &offsets,
+            holder_rect: [0.0; 4],
+            lighting: None,
+            before: &nothing,
+            path: 0,
+            align: 0.0,
+            paints: 0,
+            still: false,
+            full: None,
+            area: None,
+            list: None,
+        };
+        let max = (
+            view.room()
+                .unwrap_or(0.0)
+                .max(PANEL_ROOM - 2.0 * SHADOW_SIDE)
+                .min(SURFACE_W - 2.0 * SHADOW_SIDE),
+            SURFACE_H - self.look.top - SHADOW_BELOW,
+        );
+        let mut blocks = Blocks {
+            painting: &mut painting,
+            popovers: Vec::new(),
+            prompt: None,
+            island_w: self.stage.morph.w.value(),
+            sliding: false,
+            chosen: HashMap::new(),
+            grow: None,
+            chevron: glyphs.get(DROPDOWN_CHEVRON).map(Path::to_path_buf),
+            check: glyphs.get(DROPDOWN_CHECK).map(Path::to_path_buf),
+        };
+        let fixed = match panel {
+            Panel::Feature(name) => self
+                .stage
+                .feature_panel_size(name)
+                .or_else(|| features::panel_size(name)),
+            _ => None,
+        };
+        let (mut measured, mut kept) = <(Layouts, Layouts)>::default();
+        let node = match fixed {
+            Some((w, h)) => div()
+                .w(w)
+                .h(h)
+                .child(blocks.panel(view, w, (w, h)).named(BODY)),
+            None => {
+                let panel = blocks.panel(view, 0.0, max).named(BODY);
+                let (width, _) = blocks.painting.measure_kept(&panel, None, &mut measured);
+                panel.w(width)
+            }
+        };
+        painting.paint_kept(&node, None, (0.0, 0.0), &mut kept);
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
     fn refresh_panel(&mut self, glyphs: &Glyphs, painter: &mut Painter, gpu: &Gpu) {
         let Mode::Open(panel) = self.stage.mode else {
             return;
@@ -891,8 +1098,9 @@ impl Island {
         }
         self.stale = false;
         self.stage.lent.borrow_mut().clear();
-        self.refreshed = Instant::now();
+        self.refreshed = self.shown_at;
         self.redraw.set(None);
+        let describe = tracing::trace_span!("describe").entered();
         let view = match panel {
             Panel::Dashboard => Some(panels::dashboard(
                 self.stage.dashboard(glyphs, &self.redraw),
@@ -900,6 +1108,7 @@ impl Island {
             Panel::Feature(name) => self.stage.feature_panel(name, glyphs, &self.redraw),
             Panel::Popups => self.stage.popups(glyphs, &self.redraw),
         };
+        drop(describe);
         self.redraw_at = self.redraw.get().map(|after| Instant::now() + after);
         let view = view.unwrap_or_else(panels::empty);
         let key = view.key();
@@ -953,6 +1162,7 @@ impl Island {
             still: false,
             full: None,
             area: None,
+            list: None,
         };
         let max = (
             view.room()
@@ -969,6 +1179,8 @@ impl Island {
             sliding: false,
             chosen: std::mem::take(&mut self.chosen),
             grow: None,
+            chevron: glyphs.get(DROPDOWN_CHEVRON).map(Path::to_path_buf),
+            check: glyphs.get(DROPDOWN_CHECK).map(Path::to_path_buf),
         };
         let fixed = match panel {
             Panel::Feature(name) => self
@@ -1052,12 +1264,13 @@ impl Island {
             };
             let strip = popover.label.as_ref().is_some_and(|(_, strip)| *strip);
             if let Some((words, strip)) = popover.label {
-                let label = chip_label(words, strip, (anchor[2], anchor[3]));
+                let opens = glyphs.get(DROPDOWN_CHEVRON).map(Path::to_path_buf);
+                let label = chip_label(words, strip, (anchor[2], anchor[3]), opens);
                 let hits = painting.built.hits.len();
                 painting.paint(&label, None, (anchor[0], anchor[1]));
                 painting.built.hits.truncate(hits);
             }
-            let (rest_fill, rest_border, rest_radius) = chip_look(strip);
+            let (rest, rest_radius, rest_depth) = chip_look(strip);
             let key = popover.anchor;
             painting.built.surfaces.push(panel::Surface {
                 key: key.clone(),
@@ -1065,9 +1278,9 @@ impl Island {
                 drops: popover.drops,
                 anchor,
                 rect,
-                rest_fill,
-                rest_border,
+                rest,
                 rest_radius,
+                rest_depth,
                 rows,
                 label: (rows.1, painting.built.sprites.len()),
                 chip: painting.built.anchored.get(&key).copied(),
@@ -1153,7 +1366,14 @@ impl Island {
         for ease in &built.eases {
             match springs.get_mut(&ease.key) {
                 Some(spring) if shown && (held.is_none() || ease.follows != held) => {
-                    spring.retarget(ease.value, ease.config);
+                    match ease.easing {
+                        Easing::Edge { right } if ease.value != spring.target() => {
+                            let leads = (ease.value > spring.value()) == right;
+                            spring.retarget(ease.value, glide(leads));
+                        }
+                        Easing::Edge { .. } => {}
+                        _ => spring.retarget(ease.value, ease.config),
+                    }
                 }
                 Some(spring) => spring.reset(ease.value),
                 None => {
@@ -1167,6 +1387,9 @@ impl Island {
     /// Also shows any pop-up that waited for the menu.
     pub fn close_menu(&mut self) {
         self.awaited = None;
+        self.awaited_icon = None;
+        self.menu_home = None;
+        self.menu_leave_at = None;
         let Some(menu) = self.menu.as_mut().filter(|menu| menu.is_open()) else {
             return;
         };
@@ -1178,7 +1401,114 @@ impl Island {
         }
     }
 
+    /// Hangs a menu of the icons the widget gave with `source`, at `anchor`.
+    fn hang_icons(&mut self, source: String, anchor: f32) {
+        let Some((home, icons)) = self.cache.iter().find_map(|(kind, cached)| {
+            cached
+                .drawn
+                .icons
+                .as_ref()
+                .filter(|(given, _)| *given == source)
+                .map(|(_, icons)| (*kind, icons.clone()))
+        }) else {
+            return;
+        };
+        if icons.is_empty() || self.stage.mode != Mode::Collapsed || self.stage.fullscreen {
+            return;
+        }
+        let pressed = self.pressing.filter(|(widget, _)| *widget == home);
+        let spot = self
+            .placed
+            .iter()
+            .filter(|placed| match pressed {
+                Some((_, index)) => placed.widget == home && placed.index == index,
+                None => {
+                    placed.widget == home && placed.x <= anchor && anchor <= placed.x + placed.w
+                }
+            })
+            .min_by(|a, b| a.w.total_cmp(&b.w))
+            .map(|placed| (placed.index, placed.x + placed.w / 2.0));
+        let (index, anchor) = spot.unwrap_or((0, anchor));
+        self.awaited = None;
+        self.awaited_icon = None;
+        match &mut self.menu {
+            Some(menu) => menu.replace_icons(source, &icons, anchor),
+            None => self.menu = Some(Menu::of_icons(source, &icons, anchor)),
+        }
+        self.menu_home = Some((home, index));
+        self.menu_leave_at = None;
+        self.last_frame.get_or_insert_with(Instant::now);
+        self.dirty = true;
+    }
+
+    /// Keeps a menu of icons in step with the icons its widget gives now.
+    fn sync_menu_icons(&mut self) {
+        let followed = self.menu_home.and_then(|(widget, index)| {
+            self.placed
+                .iter()
+                .find(|placed| placed.widget == widget && placed.index == index)
+                .map(|placed| placed.x + placed.w / 2.0)
+        });
+        let Some(menu) = self.menu.as_mut().filter(|menu| menu.has_icons() && menu.is_open())
+        else {
+            return;
+        };
+        if let Some(anchor) = followed {
+            menu.follow(anchor);
+        }
+        let icons = self.cache.values().find_map(|cached| {
+            cached
+                .drawn
+                .icons
+                .as_ref()
+                .filter(|(source, _)| *source == menu.source)
+                .map(|(_, icons)| icons)
+        });
+        match icons {
+            Some(icons) if !icons.is_empty() => menu.sync_icons(icons),
+            _ => self.close_menu(),
+        }
+    }
+
+    /// Opens the menu of the icon in place `index` of the row below it, or closes it again.
+    fn choose_icon(&mut self, index: usize) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let Some(key) = menu.icon(index).map(|icon| icon.key.clone()) else {
+            return;
+        };
+        if menu.is_chosen(&key) {
+            menu.unchoose();
+            self.awaited_icon = None;
+        } else if let Some(fetch) = menu.fetch(&key) {
+            self.awaited_icon = Some((key, fetch()));
+        } else if let Some(own_menu) = menu.icon(index).and_then(|icon| icon.own_menu.clone()) {
+            let x = menu
+                .icon_rect(index)
+                .map_or(menu.rect[0], |rect| rect[0] + rect[2] / 2.0);
+            self.close_menu();
+            own_menu(Pointer { x }, &mut IslandUi { island: self });
+        }
+        self.dirty = true;
+    }
+
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn poll_menu(&mut self, cx: &mut Context<'_>) {
+        if let Some((key, response)) = &mut self.awaited_icon
+            && let Poll::Ready(root) = Pin::new(response).poll(cx)
+        {
+            let key = key.clone();
+            self.awaited_icon = None;
+            if let (Ok(Some(root)), Some(menu)) = (root, &mut self.menu)
+                && !root.children.is_empty()
+                && menu.is_open()
+            {
+                menu.choose(&key, root);
+                self.last_frame.get_or_insert_with(Instant::now);
+                self.dirty = true;
+            }
+        }
         let Some(awaited) = &mut self.awaited else {
             return;
         };
@@ -1202,11 +1532,15 @@ impl Island {
                     ));
                 }
             }
+            self.menu_home = awaited.home;
+            self.menu_leave_at = None;
+            self.awaited_icon = None;
             self.last_frame.get_or_insert_with(Instant::now);
             self.dirty = true;
         }
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn measure_locals(&mut self, painter: &mut Painter) {
         let painter = std::cell::RefCell::new(painter);
         let lines = |text: &str, size: f32, width: f32| {
@@ -1231,12 +1565,15 @@ impl Island {
             && self.strip.is_settled()
             && self.menu.as_ref().is_none_or(Menu::is_settled)
             && self.bubble.is_settled()
-            && self
+            && self.carry.is_settled()            && self
                 .eases
                 .values()
                 .flat_map(HashMap::values)
                 .all(Spring::is_settled)
             && self.grips.values().all(Spring::is_settled)
+            && self.panel_glass.values().all(Glass::is_settled)
+            && self.bar_glass.is_settled()
+            && self.chrome_glass.is_settled()
             && self
                 .overs
                 .values()
@@ -1271,6 +1608,7 @@ impl Island {
     /// Redraws the widgets of features still moving, whose locals only they know the look of.
     /// Only as often as the slowest pace their motion allows, so a frame drawn sooner for
     /// something else, such as a beam, moves just that.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn forget_unsettled(&mut self) {
         let moving: Vec<&'static str> = self
             .stage
@@ -1329,30 +1667,38 @@ impl Island {
         let refresh = self
             .refresh
             .filter(|_| !waiting)
-            .map(|every| self.refreshed + every);
+            .map(|every| self.refreshed + self.on_beat(every));
         widgets
             .chain(tip)
             .chain(pace)
             .chain(refresh)
             .chain(self.leave_at)
+            .chain(self.menu_leave_at)
             .chain(self.redraw_at)
             .chain(self.turn.again())
             .chain(self.stage.next_due())
+            .chain(self.warm_at())
             .min()
     }
 
     /// Whatever has come due: a feature's time, or a widget that moves.
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn tick(&mut self, now: Instant) {
         if self.turn.elapse(now) {
+            tracing::trace!(target: "island::frames", reason = "turn", "tick dirty");
             self.dirty = true;
         }
         if self.leave_at.is_some_and(|at| at <= now) {
             self.leave_at = None;
             self.set_mode(Mode::Collapsed);
         }
+        if self.menu_leave_at.is_some_and(|at| at <= now) {
+            self.close_menu();
+        }
         if self.redraw_at.is_some_and(|at| at <= now) {
             self.redraw_at = None;
             self.stale = true;
+            tracing::trace!(target: "island::frames", reason = "redraw_at", "tick dirty");
             self.dirty = true;
         }
         for name in self.stage.elapse(now) {
@@ -1360,18 +1706,30 @@ impl Island {
         }
         if !self.stage.hidden() {
             let before = self.cache.len();
-            self.cache
-                .retain(|_, cached| !cached.redraw_at.is_some_and(|at| at <= now));
+            self.cache.retain(|kind, cached| {
+                let due = cached.redraw_at.is_some_and(|at| at <= now);
+                if due {
+                    tracing::trace!(
+                        target: "island::frames",
+                        widget = kind.0,
+                        moving = cached.moving,
+                        "widget due"
+                    );
+                }
+                !due
+            });
             if self.cache.len() != before {
+                tracing::trace!(target: "island::frames", reason = "widget due", "tick dirty");
                 self.dirty = true;
             }
         }
         if self.pace.is_some_and(|pace| self.drew_at + pace <= now) {
+            tracing::trace!(target: "island::frames", reason = "pace", "tick dirty");
             self.dirty = true;
         }
         if self
             .refresh
-            .is_some_and(|every| self.refreshed + every <= now)
+            .is_some_and(|every| self.refreshed + self.on_beat(every) <= now)
         {
             self.stale = true;
             self.dirty = true;
@@ -1439,18 +1797,33 @@ impl Island {
                 .filter(|_| Some(layer) == active)
                 .map(|pointer| (pointer.0 - x, pointer.1 - y));
             let hovered = local.and_then(|local| built.answering(local, |hit| hit.hover.is_some()));
-            if let Some(hit) = hovered {
-                if let Some((tint, sprites)) = &hit.lit {
-                    for &(from, to) in sprites.iter().filter(|(_, to)| *to <= laid_above) {
-                        for sprite in &mut own[kept.range(from, to)] {
-                            sprite.color = *tint;
-                        }
+            if let Some((tint, sprites)) = hovered.and_then(|hit| hit.lit.as_ref()) {
+                for &(from, to) in sprites.iter().filter(|(_, to)| *to <= laid_above) {
+                    for sprite in &mut own[kept.range(from, to)] {
+                        sprite.color = *tint;
                     }
                 }
-                if let Some(fill) = hit.hover.and_then(|fill| kept.at(fill)) {
-                    own[fill].color = tinted(ACCENT, HOVER_ALPHA);
+            }
+            let held = Some(layer) == active && self.holding(true);
+            let glass = self.panel_glass.entry(layer).or_default();
+            glass.begin(local);
+            let mut glassed = Vec::new();
+            for hit in &built.hits {
+                let Some(fill) = hit.hover.and_then(|fill| kept.at(fill)) else {
+                    continue;
+                };
+                let over = hovered.is_some_and(|hovered| std::ptr::eq(hovered, hit));
+                if let Some(lit) = glass.lit(pane_key(hit.raw), hit.list, own[fill], over, held) {
+                    own[fill] = lit;
+                    glassed.push(fill);
                 }
             }
+            for &(key, at, tone) in &built.glazed {
+                if let Some(at) = kept.at(at) {
+                    own[at] = glass.glazed(key, own[at], held, tone);
+                }
+            }
+            glass.finish();
             for surface in built.surfaces.iter().filter(|surface| !surface.drops) {
                 let out_now = self
                     .growing
@@ -1475,11 +1848,18 @@ impl Island {
                 && Some(layer) == active
                 && held.sprites.1 <= laid_above
             {
-                for sprite in &mut own[kept.range(held.sprites.0, held.sprites.1)] {
-                    *sprite = sprite.faded(HELD_DIM);
+                let range = kept.range(held.sprites.0, held.sprites.1);
+                if !glassed.iter().any(|at| range.contains(at)) {
+                    for sprite in &mut own[range] {
+                        *sprite = sprite.faded(HELD_DIM);
+                    }
                 }
             }
-            for reveal in built.reveals.iter().filter(|reveal| reveal.to <= laid_above) {
+            for reveal in built
+                .reveals
+                .iter()
+                .filter(|reveal| reveal.to <= laid_above)
+            {
                 let shown = built
                     .anchors
                     .get(&reveal.group)
@@ -1557,7 +1937,7 @@ impl Island {
             for pulse in built.pulses.iter().filter(|_| !growing) {
                 out.push(panel::pulse_sprite(pulse, seconds));
             }
-            for (key, busy, rect, clip) in built.beams.iter().filter(|_| !growing) {
+            for (key, busy, rect, radius, clip) in built.beams.iter().filter(|_| !growing) {
                 let shone = self
                     .panel_beams
                     .entry(*key)
@@ -1566,7 +1946,7 @@ impl Island {
                 if let Some((phase, strength)) = shone {
                     self.beaming = true;
                     let from = out.len();
-                    panel::beam_sprites(*rect, phase, strength, out);
+                    panel::beam_sprites(*rect, *radius, phase, strength, out);
                     if let Some(clip) = clip {
                         for sprite in &mut out[from..] {
                             *sprite = sprite.within(*clip);
@@ -1677,12 +2057,15 @@ impl Island {
         let opacity = self.stage.morph.chrome.value().clamp(0.0, 1.0);
         self.chrome.clear();
         if opacity <= 0.001 {
+            self.chrome_glass.begin(None);
+            self.chrome_glass.finish();
             return;
         }
         let scale = self.scale;
         let x = ((SURFACE_W - self.strip.width()) / 2.0 * scale).round() / scale;
         let y = self.look.top + INSET - (1.0 - opacity) * CONTENT_DRIFT;
         let right = self.body[0] + self.body[2] - INSET;
+        let held = self.holding(false);
         let mut chrome = Chrome {
             strip: &self.strip,
             glyphs,
@@ -1690,6 +2073,8 @@ impl Island {
             gpu,
             scale,
             pointer: self.pointer,
+            glass: &mut self.chrome_glass,
+            held,
         };
         let first = out.len();
         let hits = chrome.draw(x, y, right, out);
@@ -1699,6 +2084,7 @@ impl Island {
         self.chrome = hits;
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn compose(&mut self, glyphs: &Glyphs, painter: &mut Painter, gpu: &Gpu) -> Vec<Sprite> {
         let viewport = SURFACE_W;
         let w = self.stage.morph.w.value();
@@ -1732,7 +2118,12 @@ impl Island {
             .bubble
             .chain(body, self.look.bubble, room, (open, shaped), scale);
         self.chain = chain_of(&chain);
-        let merge = merge.or_else(|| (!chain.is_empty()).then(Merge::default));
+        let drip = self.drip.take();
+        if let Some(drip) = &drip {
+            self.chain[2 * MAX_DROPS] = drip.shape;
+        }
+        let merge =
+            merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
         let corner = (radius, power);
         if strength > 0.0 {
             let shade = [0.0, 0.0, 0.0, 0.35 * strength];
@@ -1787,7 +2178,7 @@ impl Island {
             });
             let area = [body[2], reach];
             let due = self.aura_shown.is_none_or(|(_, made, at)| {
-                made.elapsed() + self.frame_time / 2 >= self.on_beat(AURA_EVERY) || at != area
+                made.elapsed() + self.frame_time / 2 >= self.on_beat(TICK) || at != area
             });
             if due {
                 if self.aura_room.is_none() {
@@ -1810,89 +2201,164 @@ impl Island {
                 });
             }
         }
+        if fade > 0.001
+            && !self.stage.hidden()
+            && let Some(rim) = self.rim()
+        {
+            let menu = merge.as_ref().map_or(1.0, |merge| {
+                (1.0 - merge.hang[3] / RIM_MENU_FADE).clamp(0.0, 1.0)
+            });
+            sprites.extend(rim::draw(&rim, body, radius, fade * menu));
+        }
         self.placed.clear();
         let clip = [body[0], body[1], body[0] + body[2], body[1] + body[3]];
+        if let Some(Dripped {
+            shape,
+            picture: Some(picture),
+            side,
+            opacity,
+        }) = &drip
+            && *side > 0.5
+            && *opacity > 0.001
+        {
+            let from = sprites.len();
+            let rect = [shape[0] - side / 2.0, shape[1] - side / 2.0, *side, *side];
+            painter.picture(gpu, picture, Framing::Contain, rect, scale, &mut sprites);
+            for sprite in &mut sprites[from..] {
+                *sprite = sprite.faded(*opacity * fade);
+            }
+        }
+        let mut marks: Vec<Mark> = Vec::new();
         if fade > 0.001 {
-            let sections = self.sections(false);
-            let widths = sections
-                .each_ref()
-                .map(|section| section.iter().map(|(_, width, _, _)| width).sum::<f32>());
-            let side = widths[0].max(widths[2]);
+            let shown: Vec<_> = self.shown(false).collect();
             let edge = bar::edge(&self.stage.layout);
             let content = self.bar_width(false);
             let origin = ((viewport - content) / 2.0 * scale).round() / scale;
-            let starts = [
-                origin + edge,
-                origin + edge + side,
-                origin + edge + side + widths[1] + (side - widths[2]),
-            ];
+            let start = origin + edge;
             let row = top + ((h - COLLAPSED_H) / 2.0).max(0.0) + (COLLAPSED_H - WIDGET_H) / 2.0;
             let collapsed = self.stage.mode == Mode::Collapsed;
-            for (section, start) in sections.iter().zip(starts) {
-                sprites.extend(self.set_tint(section, start, row));
-                let mut at = start;
-                for (kind, width, presence, rest) in section {
-                    let Some(cached) = self.cache.get(kind) else {
-                        continue;
+            let held = self.holding(false);
+            self.bar_glass.begin(self.pointer);
+            sprites.extend(self.set_tint(&shown, (start, row), held));
+            let mut at = start;
+            for (kind, width, presence, rest) in &shown {
+                let tint = self.hover_tint(*kind, (at, row), held);
+                let Some(cached) = self.cache.get(kind) else {
+                    continue;
+                };
+                let fold = [at, row, at + width, row + WIDGET_H];
+                let opacity = fade
+                    * if *rest <= 0.0 {
+                        smoothstep(*presence)
+                    } else {
+                        1.0
                     };
-                    let fold = [at, row, at + width, row + WIDGET_H];
-                    let opacity = fade
-                        * if *rest <= 0.0 {
-                            smoothstep(*presence)
-                        } else {
-                            1.0
-                        };
-                    for (index, hit) in cached.drawn.hits.iter().enumerate() {
-                        if !collapsed {
-                            break;
-                        }
-                        self.placed.push(Placed {
-                            widget: *kind,
-                            index,
-                            x: at + hit.rect[0],
-                            y: row,
-                            w: hit.rect[2],
-                        });
+                for (index, hit) in cached.drawn.hits.iter().enumerate() {
+                    if !collapsed {
+                        break;
                     }
-                    let tint = self.hover_tint(*kind, at, row);
-                    sprites.extend(tint);
-                    sprites.extend(cached.drawn.sprites.iter().map(|sprite| {
-                        sprite
-                            .moved(at, row)
-                            .within(fold)
-                            .within(clip)
-                            .faded(opacity)
-                    }));
-                    let turning = sprites.len();
-                    for morph in &cached.drawn.morphs {
-                        panel::morph_sprites(morph, &mut sprites);
-                    }
-                    if let Some((busy, rect)) = cached.drawn.busy {
-                        let shone = self
-                            .bar_beams
-                            .entry(*kind)
-                            .or_default()
-                            .shine(busy, self.shown_at);
-                        if let Some((phase, strength)) = shone {
-                            self.beaming = true;
-                            panel::beam_sprites(rect, phase, strength, &mut sprites);
-                        }
-                    }
-                    for sprite in &mut sprites[turning..] {
-                        *sprite = sprite
-                            .moved(at, row)
-                            .within(fold)
-                            .within(clip)
-                            .faded(opacity);
-                    }
-                    at += width;
+                    self.placed.push(Placed {
+                        widget: *kind,
+                        index,
+                        x: at + hit.rect[0],
+                        y: row,
+                        w: hit.rect[2],
+                    });
                 }
+                sprites.extend(tint);
+                let carried: Vec<(usize, usize)> = cached
+                    .drawn
+                    .marks
+                    .iter()
+                    .filter(|mark| self.carry.hides(&mark.key, mark.home))
+                    .map(|mark| mark.sprites)
+                    .collect();
+                marks.extend(cached.drawn.marks.iter().map(|mark| {
+                    let mut mark = mark.clone().moved(at, row);
+                    mark.opacity *= opacity;
+                    mark
+                }));
+                if let Some((middle, drip)) = &cached.drawn.drip {
+                    let centre = row + WIDGET_H / 2.0;
+                    self.drip = Some(Dripped {
+                        shape: [at + middle, centre + drip.below, drip.radius, drip.blend],
+                        picture: drip.picture.clone(),
+                        side: drip.side,
+                        opacity: drip.opacity * opacity,
+                    });
+                }
+                sprites.extend(
+                    cached
+                        .drawn
+                        .sprites
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| {
+                            !carried
+                                .iter()
+                                .any(|(from, to)| (*from..*to).contains(index))
+                        })
+                        .map(|(_, sprite)| {
+                            sprite
+                                .moved(at, row)
+                                .within(fold)
+                                .within(clip)
+                                .faded(opacity)
+                        }),
+                );
+                let turning = sprites.len();
+                for morph in &cached.drawn.morphs {
+                    panel::morph_sprites(morph, &mut sprites);
+                }
+                if let Some((busy, rect)) = cached.drawn.busy {
+                    let shone = self
+                        .bar_beams
+                        .entry(*kind)
+                        .or_default()
+                        .shine(busy, self.shown_at);
+                    if let Some((phase, strength)) = shone {
+                        self.beaming = true;
+                        panel::beam_sprites(
+                            rect,
+                            crate::ui::CONTROL_RADIUS,
+                            phase,
+                            strength,
+                            &mut sprites,
+                        );
+                    }
+                }
+                for sprite in &mut sprites[turning..] {
+                    *sprite = sprite
+                        .moved(at, row)
+                        .within(fold)
+                        .within(clip)
+                        .faded(opacity);
+                }
+                at += width;
             }
+            self.bar_glass.finish();
+        } else {
+            self.bar_glass.begin(None);
+            self.bar_glass.finish();
         }
         self.panel_sprites(clip, &mut sprites);
         self.chrome_sprites(glyphs, painter, gpu, clip, &mut sprites);
+        if let Some(menu) = &self.menu {
+            marks.extend(menu.marks.iter().cloned());
+        }
+        self.carry.aim(&marks);
+        if let Some(menu) = &mut self.menu {
+            menu.hidden = menu
+                .icon_keys()
+                .filter(|key| self.carry.hides(key, Home::Menu))
+                .map(str::to_owned)
+                .collect();
+        }
         self.menu_sprites(painter, gpu, &mut sprites);
+        self.carry
+            .sprites(&marks, painter, gpu, scale, &mut sprites);
         self.bubble.sprites(&self.carried, scale, &mut sprites);
+        self.retip();
         self.tip_sprites(painter, gpu, &mut sprites);
         sprites
     }
@@ -1934,68 +2400,73 @@ impl Island {
 
     fn menu_sprites(&mut self, painter: &mut Painter, gpu: &Gpu, out: &mut Vec<Sprite>) {
         let (pointer, scale) = (self.pointer, self.scale);
+        let held = self.holding(false);
         if let Some(menu) = &mut self.menu {
-            menu.draw(pointer, painter, gpu, scale, out);
+            menu.draw(pointer, held, painter, gpu, scale, out);
         }
     }
 
-    /// The hover on a set of widgets side by side, which show it together.
+    /// The hover on each set of widgets side by side, which show it together.
     fn set_tint(
-        &self,
-        section: &[(Widget, f32, f32, f32)],
-        start: f32,
-        row: f32,
-    ) -> Option<Sprite> {
-        let pointer = self.pointer?;
+        &mut self,
+        shown: &[(Widget, f32, f32, f32)],
+        (start, row): (f32, f32),
+        held: bool,
+    ) -> Vec<Sprite> {
         let group = &self.stage.layout.group;
-        let widths = section
+        let widths = shown
             .iter()
             .map(|(kind, width, ..)| (group.contains(kind), *width));
-        let (x, w) = sets(widths, start)
-            .into_iter()
-            .find(|(x, w)| inside([*x, row, *w, WIDGET_H], pointer))?;
+        let found = sets(widths, start);
         let inset = self.stage.layout.spacing / 2.0;
-        Some(Sprite::shape(
-            [x + inset, row, w - 2.0 * inset, WIDGET_H],
-            tinted(ACCENT, HOVER_ALPHA),
-            CONTROL_RADIUS,
-            2.0,
-        ))
-    }
-
-    fn hover_tint(&self, kind: Widget, at: f32, row: f32) -> Option<Sprite> {
-        let pointer = self.pointer?;
-        let cached = self.cache.get(&kind)?;
-        let hit = cached.drawn.hits.iter().rev().find(|hit| {
-            inside([at + hit.rect[0], row, hit.rect[2], hit.rect[3]], pointer)
-                && !matches!(hit.tint, Tint::None)
-        })?;
-        let hover = tinted(ACCENT, HOVER_ALPHA);
-        match hit.tint {
-            Tint::None => None,
-            Tint::Control(inset) => Some(Sprite::shape(
-                [
-                    at + hit.rect[0] + inset,
-                    row,
-                    hit.rect[2] - 2.0 * inset,
-                    WIDGET_H,
-                ],
-                hover,
+        let pointer = self.pointer;
+        let mut lit = Vec::new();
+        for (place, (x, w)) in found.into_iter().enumerate() {
+            let over = pointer.is_some_and(|at| inside([x, row, w, WIDGET_H], at));
+            let shape = Sprite::shape(
+                [x + inset, row, w - 2.0 * inset, WIDGET_H],
+                [0.0; 4],
                 CONTROL_RADIUS,
                 2.0,
-            )),
-            Tint::Pill(height) => Some(Sprite::shape(
-                [
-                    at + hit.rect[0],
-                    row + (WIDGET_H - height) / 2.0,
-                    hit.rect[2],
-                    height,
-                ],
-                hover,
-                height,
-                2.0,
-            )),
+            );
+            let pane = BarPane::Set(place);
+            lit.extend(self.bar_glass.lit(pane, None, shape, over, held));
         }
+        lit
+    }
+
+    /// The hover on each of `kind`'s hits that shows one.
+    fn hover_tint(&mut self, kind: Widget, (at, row): (f32, f32), held: bool) -> Vec<Sprite> {
+        let Some(cached) = self.cache.get(&kind) else {
+            return Vec::new();
+        };
+        let over = self.pointer.and_then(|pointer| {
+            cached.drawn.hits.iter().rposition(|hit| {
+                inside([at + hit.rect[0], row, hit.rect[2], hit.rect[3]], pointer)
+                    && !matches!(hit.tint, Tint::None)
+            })
+        });
+        let mut lit = Vec::new();
+        for (index, hit) in cached.drawn.hits.iter().enumerate() {
+            let shape = match hit.tint {
+                Tint::None => continue,
+                Tint::Control(inset) => Sprite::shape(
+                    [
+                        at + hit.rect[0] + inset,
+                        row,
+                        hit.rect[2] - 2.0 * inset,
+                        WIDGET_H,
+                    ],
+                    [0.0; 4],
+                    CONTROL_RADIUS,
+                    2.0,
+                ),
+            };
+            let pane = BarPane::Hit(kind, index);
+            let over = over == Some(index);
+            lit.extend(self.bar_glass.lit(pane, None, shape, over, held));
+        }
+        lit
     }
 
     fn tip_sprites(&self, painter: &mut Painter, gpu: &Gpu, out: &mut Vec<Sprite>) {
@@ -2005,60 +2476,11 @@ impl Island {
         if tip.since.elapsed() < TIP_DELAY || tip.text.is_empty() {
             return;
         }
-        let scale = self.scale;
-        let lines: Vec<_> = tip
-            .text
-            .lines()
-            .map(|text| painter.line(text, SMALL_SIZE, 500, scale))
-            .collect();
-        let row = (SMALL_SIZE * TIP_LEADING).round();
-        let widest = lines.iter().map(|line| line.width).fold(0.0, f32::max);
-        let (w, h) = (
-            widest + 2.0 * TIP_PAD.0,
-            lines.len() as f32 * row + 2.0 * TIP_PAD.1,
-        );
-        let x = (tip.at.0 + TIP_GAP.0).min(SURFACE_W - w - 4.0).max(4.0);
-        let y = tip.at.1 + TIP_GAP.1;
-        let rect = [x.round(), y.round(), w, h];
-        let spread = crate::components::popover::SHADOW_SPREAD;
-        out.push(Sprite::shadow(
-            [
-                rect[0] - spread,
-                rect[1] - spread,
-                w + 2.0 * spread,
-                h + 2.0 * spread,
-            ],
-            [0.0, 0.0, 0.0, crate::theme::SHADOW_ALPHA],
-            TIP_RADIUS,
-            spread,
-            0.0,
-        ));
-        out.push(Sprite::shape(
-            rect,
-            color(SURFACE).map(|channel| channel * 0.97),
-            TIP_RADIUS,
-            2.0,
-        ));
-        out.push(Sprite::ring(
-            rect,
-            tinted(SURFACE1, SURFACE_BORDER_ALPHA),
-            TIP_RADIUS,
-            2.0,
-        ));
-        for (index, line) in lines.iter().enumerate() {
-            let top = rect[1] + TIP_PAD.1 + index as f32 * row + (row - SMALL_SIZE * 1.2) / 2.0;
-            painter.text(
-                gpu,
-                line,
-                (rect[0] + TIP_PAD.0, top),
-                color(TEXT),
-                scale,
-                out,
-            );
-        }
+        tooltip::sprites(painter, gpu, &tip.text, tip.at, self.scale, out);
     }
 
     /// Has the droplets follow the widgets that asked for one.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn sync_droplets(&mut self) {
         let edge = bar::edge(&self.stage.layout);
         let open = match self.stage.mode {
@@ -2106,6 +2528,7 @@ impl Island {
         self.dirty && self.configured && self.turn.ready() && self.surface.is_some()
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     pub fn frame(
         &mut self,
         glyphs: &Glyphs,
@@ -2173,6 +2596,11 @@ impl Island {
         {
             spring.advance(dt, now);
         }
+        for glass in self.panel_glass.values_mut() {
+            glass.advance(dt, now);
+        }
+        self.bar_glass.advance(dt, now);
+        self.chrome_glass.advance(dt, now);
         for surface in self
             .built
             .values_mut()
@@ -2180,7 +2608,6 @@ impl Island {
         {
             surface.live = self.growing.get(&surface.key).is_some_and(Growing::is_live);
         }
-        self.retip();
         self.stretch.advance(dt, now);
         self.strip.advance(dt, now);
         if let Some(menu) = &mut self.menu {
@@ -2189,13 +2616,23 @@ impl Island {
         if self.menu.as_ref().is_some_and(Menu::is_gone) {
             self.menu = None;
         }
+        self.carry.advance(dt, now);
         self.bubble.advance(dt, now);
         laps.lap("step");
         self.measure_locals(painter);
         self.forget_unsettled();
         laps.lap("measure");
         self.refresh_panel(glyphs, painter, gpu);
+        if std::mem::take(&mut self.reenter)
+            && let Some(at) = self.pointer.filter(|&at| !self.bubble.covers(at))
+        {
+            self.entered = None;
+            self.enter(at);
+        }
         laps.lap("layout");
+        let soon = now + self.on_beat(TICK);
+        self.cache
+            .retain(|_, cached| !(cached.moving && cached.redraw_at.is_some_and(|at| at <= soon)));
         let wanted: Vec<Widget> = self
             .stage
             .layout
@@ -2206,6 +2643,7 @@ impl Island {
             self.draw_widget(kind, glyphs, painter, gpu, now);
         }
         laps.lap("widgets");
+        self.sync_menu_icons();
         self.sync_droplets();
         self.retarget();
         if self.stage.mode == Mode::Collapsed
@@ -2253,6 +2691,8 @@ impl Island {
         });
         let built = &self.built;
         self.eases.retain(|layer, _| built.contains_key(layer));
+        self.panel_glass
+            .retain(|layer, _| built.contains_key(layer));
         self.layouts.retain(|layer, _| built.contains_key(layer));
         self.growing.retain(|key, growing| {
             !growing.is_settled()
@@ -2263,6 +2703,20 @@ impl Island {
         self.rises.retain(|layer, _| built.contains_key(layer));
         self.texts.retain(|layer, _| built.contains_key(layer));
         let settled = self.still(|local| local.is_settled());
+        tracing::trace!(
+            target: "island::frames",
+            settled,
+            beaming = self.beaming,
+            aura = self.aura.is_lit(),
+            unsettled = ?self
+                .stage
+                .locals
+                .iter()
+                .filter(|(_, local)| !local.is_settled())
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>(),
+            "frame done"
+        );
         self.pace = None;
         if settled {
             self.stage.finish_closing();
@@ -2293,7 +2747,7 @@ impl Island {
             self.pace = open
                 .then(|| {
                     if gliding {
-                        Some(GLIDE)
+                        Some(BRISK)
                     } else {
                         moving.then_some(TICK)
                     }
@@ -2313,7 +2767,7 @@ impl Island {
             (self.aura.is_lit()
                 && !self.stage.hidden()
                 && self.stage.morph.layers[COLLAPSED_LAYER].value() > 0.001)
-                .then_some(AURA_EVERY),
+                .then_some(TICK),
         ]
         .into_iter()
         .flatten()
@@ -2324,9 +2778,11 @@ impl Island {
             self.pace = Some(self.pace.map_or(soonest, |pace| pace.min(soonest)));
         }
         self.pace = self.pace.map(|pace| self.on_beat(pace));
+        tracing::trace!(target: "island::frames", pace = ?self.pace, dirty = self.dirty, "paced");
     }
 
     /// Puts `sprites` on the surface, or sets up trying again.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn show(&mut self, sprites: &[Sprite], gpu: &Gpu, now: Instant) {
         let Some(surface) = &self.surface else {
             return;
@@ -2336,7 +2792,15 @@ impl Island {
             ..self.stand.view(self.scale)
         };
         match gpu.draw_in(surface, sprites, self.scale, view) {
-            Presented::Shown => return,
+            Presented::Shown => {
+                tracing::trace!(
+                    target: "island::frames",
+                    display = ?self.stage.display,
+                    surface = self.layer.wl_surface().id().protocol_id(),
+                    "shown"
+                );
+                return;
+            }
             Presented::Skipped => {}
             Presented::Outdated => {
                 let (w, h) = self.buffer_size();
@@ -2347,6 +2811,7 @@ impl Island {
         self.turn.missed(now);
     }
 
+    #[tracing::instrument(level = "trace", skip_all)]
     fn sync_regions(&mut self, compositor: &CompositorState) {
         let (radius, power) = self.look.corner;
         let corner = (radius.min(self.body[3] / 2.0), power);
@@ -2389,7 +2854,17 @@ impl Island {
         self.layer
             .wl_surface()
             .set_input_region(Some(region.wl_region()));
-        if let Some(effect) = &self.blur
+        tracing::trace!(
+            target: "island::frames",
+            rows = rows.len(),
+            holes = holes.len(),
+            "regions sent"
+        );
+        #[cfg(feature = "tracy")]
+        let blur = self.blur.as_ref().filter(|_| !crate::tracy::no_blur());
+        #[cfg(not(feature = "tracy"))]
+        let blur = self.blur.as_ref();
+        if let Some(effect) = blur
             && let Ok(blur) = Region::new(compositor)
         {
             for [x, y, w, h] in rows {
@@ -2401,6 +2876,15 @@ impl Island {
 
     fn in_panel(&self, at: (f32, f32)) -> (f32, f32) {
         (at.0 - self.panel_at.0, at.1 - self.panel_at.1)
+    }
+
+    /// A press, in a panel or out of one, is held on what the pointer is still on.
+    fn holding(&self, panel: bool) -> bool {
+        let (Some(pressed), Some(at)) = (&self.pressed, self.pointer) else {
+            return false;
+        };
+        let spot = if panel { self.in_panel(at) } else { at };
+        pressed.panel == panel && inside(pressed.rect, spot)
     }
 
     /// The innermost area under `pointer` that `answer` finds something in.
@@ -2439,6 +2923,7 @@ impl Island {
         self.point(if on_bubble { None } else { Some(at) });
         if on_bubble {
             self.hover(false);
+            self.aim_menu_leave(None);
             self.tip = None;
             self.leave_at = None;
             self.last_frame.get_or_insert_with(Instant::now);
@@ -2447,6 +2932,7 @@ impl Island {
         }
         self.hover(true);
         self.leave_at = None;
+        self.aim_menu_leave(Some(at));
         if let Some(grip) = self.held.clone() {
             let x = at.0 - self.panel_at.0 - grip.rect[0] - grip.offset;
             let width = grip.rect[2].max(1.0);
@@ -2456,11 +2942,57 @@ impl Island {
             (grip.on_change)((x / width).clamp(0.0, 1.0), &mut IslandUi { island: self });
             self.dirty = true;
         }
-        let chrome = self
-            .chrome
-            .iter()
-            .find(|hit| inside(hit.rect, at) && !hit.tip.is_empty())
-            .map(|hit| SharedString::from(hit.tip));
+        self.enter(at);
+        let (tip, charted) = self.tip_at(at);
+        match (&mut self.tip, tip) {
+            (Some(shown), Some(text)) if shown.text == text => shown.at = at,
+            (Some(shown), Some(text)) if shown.charted && charted => {
+                shown.text = text;
+                shown.at = at;
+            }
+            (_, Some(text)) => {
+                let now = Instant::now();
+                self.tip = Some(Tip {
+                    text,
+                    since: now,
+                    at,
+                    charted,
+                    rechecked: now,
+                });
+            }
+            (_, None) => self.tip = None,
+        }
+        self.dirty = true;
+    }
+
+    /// A menu that closes as the pointer leaves it, and the widget it hangs from, does so a
+    /// moment after the pointer is off both; coming back keeps it open.
+    fn aim_menu_leave(&mut self, at: Option<(f32, f32)>) {
+        let leaves = self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.leaves && menu.is_open());
+        let Some((home, _)) = self.menu_home.filter(|_| leaves) else {
+            self.menu_leave_at = None;
+            return;
+        };
+        let body = self.body;
+        let over = at.is_some_and(|at| {
+            self.menu.as_ref().is_some_and(|menu| inside(menu.rect, at))
+                || self
+                    .placed
+                    .iter()
+                    .any(|placed| placed.widget == home && inside([placed.x, body[1], placed.w, body[3]], at))
+        });
+        if over {
+            self.menu_leave_at = None;
+        } else if self.menu_leave_at.is_none() {
+            self.menu_leave_at = Some(Instant::now() + LEAVE_GRACE);
+        }
+    }
+
+    /// Tells the row under `at` the pointer came onto it, once per row.
+    fn enter(&mut self, at: (f32, f32)) {
         let entered = self.active_built().and_then(|built| {
             let local = self.in_panel(at);
             built
@@ -2475,35 +3007,6 @@ impl Island {
             Some(_) => {}
             None => self.entered = None,
         }
-        let panel = self.active_built().and_then(|built| {
-            let local = self.in_panel(at);
-            built
-                .answering(local, |hit| hit.tip.is_some())
-                .and_then(|hit| hit.tip.clone())
-        });
-        let read = self.chart_reading(at);
-        let charted = chrome.is_none() && panel.is_none() && read.is_some();
-        let tip = chrome
-            .or(panel)
-            .or(read)
-            .or_else(|| self.answer_at(at, |hit| hit.tip.clone()));
-        match (&mut self.tip, tip) {
-            (Some(shown), Some(text)) if shown.text == text => shown.at = at,
-            (Some(shown), Some(text)) if shown.charted && charted => {
-                shown.text = text;
-                shown.at = at;
-            }
-            (_, Some(text)) => {
-                self.tip = Some(Tip {
-                    text,
-                    since: Instant::now(),
-                    at,
-                    charted,
-                });
-            }
-            (_, None) => self.tip = None,
-        }
-        self.dirty = true;
     }
 
     fn point(&mut self, at: Option<(f32, f32)>) {
@@ -2543,18 +3046,52 @@ impl Island {
         (!words.is_empty()).then(|| words.into())
     }
 
-    /// A chart's tip keeps up with the chart under it.
-    fn retip(&mut self) {
-        let shown = self
-            .tip
+    /// The tooltip of whatever is at `at`, and whether it reads off a chart.
+    fn tip_at(&self, at: (f32, f32)) -> (Option<Tooltip>, bool) {
+        let chrome = self
+            .chrome
+            .iter()
+            .find(|hit| inside(hit.rect, at) && !hit.tip.is_empty())
+            .map(|hit| Tooltip::text(hit.tip));
+        let panel = self.active_built().and_then(|built| {
+            let local = self.in_panel(at);
+            built
+                .answering(local, |hit| hit.tip.is_some())
+                .and_then(|hit| hit.tip.clone())
+                .map(Tooltip::Text)
+        });
+        let read = self.chart_reading(at).map(Tooltip::Text);
+        let charted = chrome.is_none() && panel.is_none() && read.is_some();
+        let icon = self
+            .menu
             .as_ref()
-            .filter(|tip| tip.charted)
-            .map(|tip| tip.at);
-        if let Some(at) = shown
-            && let Some(words) = self.chart_reading(at)
+            .filter(|menu| menu.is_open())
+            .and_then(|menu| menu.tip_at(at))
+            .map(Tooltip::text);
+        let tip = chrome
+            .or(panel)
+            .or(icon)
+            .or(read)
+            .or_else(|| self.answer_at(at, |hit| hit.tip.clone()));
+        (tip, charted)
+    }
+
+    /// A shown tooltip keeps up with what it is for, as a widget's value or a chart changes.
+    fn retip(&mut self) {
+        let Some(tip) = &mut self.tip else {
+            return;
+        };
+        if tip.rechecked.elapsed() < RETIP_EVERY {
+            return;
+        }
+        tip.rechecked = Instant::now();
+        let at = tip.at;
+        if let (Some(text), charted) = self.tip_at(at)
             && let Some(tip) = &mut self.tip
+            && tip.text != text
         {
-            tip.text = words;
+            tip.text = text;
+            tip.charted = charted;
         }
     }
 
@@ -2792,12 +3329,28 @@ impl Island {
                     }
                     self.close_menu();
                 }
+                menu::Action::Icon(index) => {
+                    let activate = self
+                        .menu
+                        .as_ref()
+                        .and_then(|menu| menu.icon(index))
+                        .map(|icon| icon.activate.clone());
+                    match activate {
+                        Some(Some(activate)) => {
+                            activate();
+                            self.close_menu();
+                        }
+                        Some(None) => self.choose_icon(index),
+                        None => {}
+                    }
+                }
             },
             Act::Bar(press, x) => press(Pointer { x }, &mut IslandUi { island: self }),
         }
     }
 
     /// Names the pointer is on glide; off them they go back to their start.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn aim_glides(&mut self) {
         let local = self.pointer.map(|at| self.in_panel(at));
         let on: Vec<u64> = self
@@ -2818,6 +3371,7 @@ impl Island {
     }
 
     /// Sliders the pointer is on show a handle, a little bigger while held.
+    #[tracing::instrument(level = "trace", skip_all)]
     fn aim_grips(&mut self) {
         let held = self.held.as_ref().map(|grip| grip.key);
         let local = self.pointer.map(|at| self.in_panel(at));
@@ -2858,6 +3412,7 @@ impl Island {
         self.tip = None;
         self.last_frame.get_or_insert_with(Instant::now);
         self.hover(false);
+        self.aim_menu_leave(None);
         let stays = matches!(self.stage.mode, Mode::Open(Panel::Feature(name)) if features::stays_open(name));
         if !stays && !matches!(self.stage.mode, Mode::Collapsed | Mode::Open(Panel::Popups)) {
             self.leave_at = Some(Instant::now() + LEAVE_GRACE);
@@ -2895,6 +3450,12 @@ impl Island {
         self.stopped = false;
         if menu_open {
             let row = self.menu.as_ref().and_then(|menu| menu.action_at(at));
+            if let Some((_, menu::Action::Icon(index))) = row
+                && button == RIGHT
+            {
+                self.choose_icon(index);
+                return;
+            }
             if let Some((rect, action)) = row.filter(|_| button == LEFT) {
                 self.pressed = Some(Pressed {
                     act: Act::Menu(action),
@@ -2983,6 +3544,12 @@ impl Island {
             }
         }
         let press = self.answer_at(at, |hit| bar_press(hit, button));
+        self.pressing = self.placed.iter().rev().find_map(|placed| {
+            let hit = self.cache.get(&placed.widget)?.drawn.hits.get(placed.index)?;
+            (inside([placed.x, placed.y, placed.w, WIDGET_H], at)
+                && bar_press(hit, button).is_some())
+            .then_some((placed.widget, placed.index))
+        });
         if let Some(press) = press {
             let place = self
                 .placed
@@ -3028,6 +3595,7 @@ impl Island {
             self.rows_scrolled = total - moved;
             if moved != 0.0 {
                 rows(moved as i32, &mut IslandUi { island: self });
+                self.reenter = true;
             }
             return;
         }
@@ -3072,6 +3640,14 @@ impl Island {
         let scroll = self.answer_at(at, |hit| hit.on_scroll.clone());
         if let Some(scroll) = scroll {
             scroll(delta, &mut IslandUi { island: self });
+            return;
+        }
+        if self.stage.mode == Mode::Collapsed
+            && inside(self.body, at)
+            && let Some(Widget(name)) = self.stage.layout.rim
+            && let Some(feature) = self.stage.features.get(name)
+        {
+            feature.rim_scrolled(delta);
         }
     }
 }
@@ -3140,7 +3716,12 @@ impl Ui for IslandUi<'_> {
             response,
             anchor,
             pick,
+            home: self.island.pressing,
         });
+    }
+
+    fn hang_icons(&mut self, source: String, anchor: f32) {
+        self.island.hang_icons(source, anchor);
     }
 
     fn update_local(&mut self, name: &'static str, action: &mut dyn FnMut(&mut dyn AnyLocal)) {

@@ -1,7 +1,10 @@
 use futures::channel::oneshot;
 use tracing::debug;
 
-use super::{Tray, sni::Command};
+use super::{
+    Tray,
+    sni::{Command, PIN_ROW},
+};
 use crate::panel::Ui;
 
 impl Tray {
@@ -13,12 +16,19 @@ impl Tray {
         debug!(item = key, "opening the tray menu");
         let (reply, response) = oneshot::channel();
         self.send(Command::Menu(key.clone(), reply));
-        let (tray, item) = (self.clone(), key.clone());
-        ui.menu_when_ready(
-            key,
-            response,
-            anchor,
-            Box::new(move |id| tray.send(Command::Click(item.clone(), id))),
-        );
+        ui.menu_when_ready(key.clone(), response, anchor, self.picker(key));
+    }
+
+    /// What picking an entry of the item `key`'s menu does: island's own row pins or unpins it,
+    /// the app's own go to the app.
+    pub(super) fn picker(&self, key: String) -> Box<dyn Fn(i32)> {
+        let tray = self.clone();
+        Box::new(move |id| {
+            tray.send(if id == PIN_ROW {
+                Command::Pin(key.clone())
+            } else {
+                Command::Click(key.clone(), id)
+            });
+        })
     }
 }

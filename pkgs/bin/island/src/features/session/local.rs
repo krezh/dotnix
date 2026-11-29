@@ -2,16 +2,14 @@ use std::time::Instant;
 
 use super::state::{App, Phase, State};
 use crate::{
-    features::{IslandInfo, Local},
+    features::Local,
     presence::Presence,
     stage::{SHAPE_SPRING, Stance},
 };
 
-/// Each island's part of the session ending: whether it shows the card, where it stands, and the
-/// apps' rows easing out as they close.
+/// Each island's part of the session ending: every screen shows the card in its middle and
+/// switches off there, with the apps' rows easing out as they close.
 pub struct Exit {
-    /// Decided as the session starts to end, so the card stays on the screen it began on.
-    holds: Option<bool>,
     stance: Stance,
     pub(super) rows: Presence<App>,
 }
@@ -19,7 +17,6 @@ pub struct Exit {
 impl Default for Exit {
     fn default() -> Self {
         Self {
-            holds: None,
             stance: Stance::Bar,
             rows: Presence::new(SHAPE_SPRING),
         }
@@ -36,7 +33,7 @@ impl Local for Exit {
     }
 
     fn popup(&self) -> bool {
-        self.holds == Some(true) && self.stance.centered()
+        self.stance.centered()
     }
 
     fn stance(&self) -> Stance {
@@ -44,23 +41,18 @@ impl Local for Exit {
     }
 }
 
-pub(super) fn sync(state: &State, exit: &mut Exit, island: &IslandInfo<'_>, animate: bool) {
+pub(super) fn sync(state: &State, exit: &mut Exit, animate: bool) {
     let Some(leaving) = &state.leaving else {
-        exit.holds = None;
         exit.stance = Stance::Bar;
         exit.rows.sync(&[], false);
         return;
     };
-    let holds = *exit
-        .holds
-        .get_or_insert_with(|| island.monitor.is_none_or(|monitor| monitor.focused));
-    exit.stance = match (&leaving.phase, holds) {
-        (Phase::Off, _) => Stance::Off,
-        (Phase::Closing, true) => Stance::Center {
+    exit.stance = match &leaving.phase {
+        Phase::Off => Stance::Off,
+        Phase::Closing => Stance::Center {
             busy: Some(leaving.action.color()),
         },
-        (_, true) => Stance::Center { busy: None },
-        (_, false) => Stance::Backdrop,
+        _ => Stance::Center { busy: None },
     };
     let rows: Vec<(String, App)> = leaving
         .apps

@@ -9,12 +9,21 @@ pub struct Selection {
     pub(crate) query: String,
     pub(crate) selected: usize,
     pub(crate) top: usize,
+    /// The pointer, not the keys, chose `selected`, so it stays on the row under the pointer.
+    pub(crate) pointed: bool,
 }
 
 impl Selection {
     pub(crate) fn select(&mut self, position: usize, count: usize) {
         self.selected = position.min(count.saturating_sub(1));
         self.top = reveal(self.selected, self.top, count);
+        self.pointed = false;
+    }
+
+    /// Selects `position` because the pointer came onto it.
+    pub(crate) fn point(&mut self, position: usize, count: usize) {
+        self.select(position, count);
+        self.pointed = true;
     }
 
     pub(crate) fn step(&mut self, step: i32, count: usize) {
@@ -24,9 +33,16 @@ impl Selection {
         );
     }
 
-    /// Moves the rows in view, leaving the selection where it is, even out of view.
+    /// Moves the rows in view. A selection the pointer chose moves with them, staying on the row
+    /// under it; one the keys chose stays where it is, even out of view.
     pub(crate) fn scroll(&mut self, rows: i32, count: usize) {
-        self.top = stepped(self.top, rows, count.saturating_sub(ROWS) + 1);
+        let top = stepped(self.top, rows, count.saturating_sub(ROWS) + 1);
+        if self.pointed {
+            self.selected = (self.selected + top)
+                .saturating_sub(self.top)
+                .min(count.saturating_sub(1));
+        }
+        self.top = top;
     }
 
     /// Selects `position` after the list changed, scrolling only if the selection moved.

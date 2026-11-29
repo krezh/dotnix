@@ -65,7 +65,15 @@ pub struct Build {
     pub started: Instant,
     pub evaluation_estimate: Option<Duration>,
     pub evaluation_done: Option<Instant>,
+    /// When the build ended and comparing began.
+    pub compare_started: Option<Instant>,
     pub compare_status: Option<&'static str>,
+    /// How many of comparing's parts have begun.
+    pub compare_part: usize,
+    /// New warnings each step raised, by [`BuildPhase::index`].
+    pub step_warnings: [usize; 3],
+    /// A finished step whose list is shown in place of the current one.
+    pub viewing: Option<BuildPhase>,
     pub flake_inputs: Vec<FlakeInput>,
     pub fetches: Vec<FlakeFetch>,
     pub progress: NixBuildProgress,
@@ -118,6 +126,10 @@ pub enum Msg {
     HideLog,
     Log(String, Result<String, String>),
     ToggleWarnings,
+    /// Every warning shown.
+    OpenWarnings,
+    /// A finished step's list, or the current one with `None`.
+    View(Option<BuildPhase>),
 }
 
 pub enum Effect {
@@ -159,7 +171,11 @@ impl Build {
             started: Instant::now(),
             evaluation_estimate: last_evaluation(target),
             evaluation_done: None,
+            compare_started: None,
             compare_status: None,
+            compare_part: 0,
+            step_warnings: [0; 3],
+            viewing: None,
             flake_inputs,
             fetches: Vec::new(),
             progress: NixBuildProgress::default(),
@@ -200,9 +216,10 @@ impl Build {
 
     /// Whether the list shows flake inputs rather than build work.
     pub fn lists_inputs(&self) -> bool {
+        let viewed = self.viewing == Some(BuildPhase::Evaluate);
         match &self.stage {
-            Stage::Failed { inputs, .. } => inputs.is_some(),
-            _ => self.evaluation_done.is_none(),
+            Stage::Failed { inputs, .. } => inputs.is_some() || viewed,
+            _ => self.evaluation_done.is_none() || viewed,
         }
     }
 
@@ -256,11 +273,12 @@ impl Build {
         }
     }
 
-    fn push_warnings(&mut self, warnings: &[String]) {
+    fn push_warnings(&mut self, phase: BuildPhase, warnings: &[String]) {
         for warning in warnings {
             let text = warning_text(warning);
             if !self.warnings.iter().any(|known| known == text) {
                 self.warnings.push(text.to_owned());
+                self.step_warnings[phase.index()] += 1;
             }
         }
     }
@@ -280,18 +298,22 @@ impl Build {
                                 self.tab = 0;
                                 self.query.clear();
                             }
+                            if next == BuildPhase::Compare {
+                                self.compare_started = Some(now);
+                            }
                             self.phase = next;
                         }
                         if next == BuildPhase::Compare {
                             self.compare_status = Some(message);
+                            self.compare_part += 1;
                         }
                     }
                     BuildUpdate::Nix(BuildPhase::Evaluate, update) => {
-                        self.push_warnings(&update.warnings);
+                        self.push_warnings(BuildPhase::Evaluate, &update.warnings);
                         self.fetches.clone_from(&update.flake_fetches);
                     }
-                    BuildUpdate::Nix(_, update) => {
-                        self.push_warnings(&update.warnings);
+                    BuildUpdate::Nix(phase, update) => {
+                        self.push_warnings(phase, &update.warnings);
                         self.plan.update(&update, now);
                         self.progress = *update;
                         self.throughput
@@ -334,6 +356,7 @@ impl Build {
                     return None;
                 };
                 let derivation = derivations.first()?.clone();
+                self.viewing = None;
                 if self
                     .log
                     .as_ref()
@@ -361,6 +384,20 @@ impl Build {
             }
             Msg::ToggleWarnings => {
                 self.warnings_open = !self.warnings_open;
+                None
+            }
+            Msg::OpenWarnings => {
+                self.warnings_open = true;
+                None
+            }
+            Msg::View(viewing) => {
+                if viewing != self.viewing {
+                    self.viewing = viewing;
+                    self.log = None;
+                    self.tab = 0;
+                    self.query.clear();
+                    self.note_groups(now, units);
+                }
                 None
             }
             _ => None,

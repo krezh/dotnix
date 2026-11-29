@@ -51,3 +51,12 @@ fn only_settings_signals_mark_the_saved_connections_dirty() {
         Some("PropertiesChanged")
     ));
 }
+
+#[test]
+fn a_join_logs_the_network_but_never_its_password() {
+    let request =
+        crate::features::network::runtime::Request::Join("home".to_owned(), "hunter2".to_owned());
+    let logged = format!("{request:?}");
+    assert!(logged.contains("home"));
+    assert!(!logged.contains("hunter2"));
+}

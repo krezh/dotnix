@@ -44,7 +44,15 @@ const BROWSERS: [&str; 9] = [
     "qutebrowser",
 ];
 const EDITORS: [&str; 9] = [
-    "zed", "code", "codium", "neovide", "emacs", "jetbrains", "kate", "gedit", "helix",
+    "zed",
+    "code",
+    "codium",
+    "neovide",
+    "emacs",
+    "jetbrains",
+    "kate",
+    "gedit",
+    "helix",
 ];
 
 pub fn kind(class: &str) -> Kind {

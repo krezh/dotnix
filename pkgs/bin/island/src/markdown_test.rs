@@ -251,3 +251,27 @@ fn a_fence_still_arriving_runs_to_the_end() {
         }
     );
 }
+
+#[test]
+fn text_full_of_openers_is_read_quickly_and_kept() {
+    for opener in ["[", "*", "**", "_", "~~", "||", "<:", "[a](", "[a]"] {
+        let source = opener.repeat(200_000 / opener.len());
+        let started = std::time::Instant::now();
+        let text = parse(&source);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{opener:?} took {:?}",
+            started.elapsed()
+        );
+        if opener.starts_with(['[', '<']) {
+            assert_eq!(text.text.len(), source.len(), "{opener:?}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_link_does_not_hide_a_later_one() {
+    let text = parse("[a] [b](https://example.com)");
+    assert_eq!(text.links, vec!["https://example.com".to_owned()]);
+    assert_eq!(text.text, "[a] b");
+}

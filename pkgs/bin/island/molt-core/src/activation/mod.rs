@@ -148,7 +148,7 @@ fn service_request(
             Err(error) => return Err(format!("failed to read service response: {error}")),
         }
     }
-    if cancel_sent {
+    if cancel_sent && response.is_empty() {
         return Err(command::CANCELLED.to_owned());
     }
     parse_service_response(&response)

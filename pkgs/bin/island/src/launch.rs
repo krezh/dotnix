@@ -57,14 +57,29 @@ pub fn spawn(launch: Launch) {
     });
 }
 
-/// Opens `address` in whatever the desktop opens it with.
+/// Opens `address` in whatever the desktop opens it with. Only web links: addresses come from
+/// calendars, notifications and other people's data, and another scheme could open a local file
+/// or start any handler.
 pub fn open(address: &str, name: &str) {
+    if !web_link(address) {
+        warn!(app = name, "not opening a link that is not http or https");
+        return;
+    }
     spawn(Launch {
         id: "xdg-open".to_owned(),
         name: name.to_owned(),
         argv: vec!["xdg-open".to_owned(), address.to_owned()],
         directory: None,
     });
+}
+
+fn web_link(address: &str) -> bool {
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return false;
+    };
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && !rest.is_empty()
+        && !address.chars().any(char::is_control)
 }
 
 pub fn resolve(program: &str) -> Option<PathBuf> {

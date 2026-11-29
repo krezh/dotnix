@@ -190,11 +190,6 @@
       };
     };
 
-    undo = {
-      url = "github:edaywalid/undo";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     nixcord = {
       url = "github:4evy/nixcord";
       inputs = {

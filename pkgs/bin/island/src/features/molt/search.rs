@@ -23,8 +23,8 @@ use crate::{
     features::PanelCx,
     launch,
     panel::{
-        Block, Chip, Filters, HeaderLead, IconButton, Item, Mark, RowIcon, RowLead, SearchRow,
-        SearchView, TabLabel, Views, on,
+        Block, Chip, EmptyView, Filters, HeaderLead, IconButton, Item, Mark, RowIcon, RowLead,
+        SearchRow, SearchView, TabLabel, Views, on,
     },
     theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY2, PEACH, SAPPHIRE, SUBTEXT1},
     ui::HEADING_SIZE,
@@ -236,7 +236,13 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             list_h - 2.0 * RAISED_PAD,
             match &shown.detail {
                 Some(picked) => detail(picked, p),
-                None => vec![Block::note(shown.nothing)],
+                None => vec![Block::Empty(EmptyView {
+                    glyph: p.glyph("molt-search"),
+                    title: "Nothing selected".into(),
+                    text: shown.nothing.into(),
+                    action: None,
+                    height: Some(list_h - 2.0 * RAISED_PAD),
+                })],
             },
         )],
     )];
@@ -257,6 +263,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                     label: label.clone().into(),
                     glyph: None,
                     count: None,
+                    dot: None,
                 })
                 .collect(),
             selected: shown.scope,
@@ -269,6 +276,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
         rows,
         pictures: false,
         on_scroll: std::rc::Rc::new(|_, _| {}),
+        pointed: false,
         preview: None,
         fill: false,
         compact: true,

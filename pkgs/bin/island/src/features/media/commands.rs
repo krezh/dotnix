@@ -41,7 +41,7 @@ fn named(track: &Track) -> String {
     }
 }
 
-pub(super) fn row(track: &Option<Track>) -> Row {
+pub(super) fn row(track: Option<&Track>) -> Row {
     match track {
         Some(track) => Row::new(
             "Media",
@@ -56,7 +56,7 @@ pub(super) fn row(track: &Option<Track>) -> Row {
     }
 }
 
-pub(super) fn run(media: &Media, track: &Option<Track>, args: &[&str]) -> Report {
+pub(super) fn run(media: &Media, track: Option<&Track>, args: &[&str]) -> Report {
     let Some(control) = args.get(1).and_then(|word| control_of(word)) else {
         return Report::shows(vec![row(track)]);
     };
@@ -69,6 +69,10 @@ pub(super) fn run(media: &Media, track: &Option<Track>, args: &[&str]) -> Report
         Control::Next => format!("Skipped {}", named(track)),
         Control::Previous => "Went back a track".to_owned(),
         Control::Seek(_) => format!("Moved through {}", named(track)),
+        Control::Shuffle(_)
+        | Control::Repeat(_)
+        | Control::Follow(_)
+        | Control::Resume(_) => format!("Changed {}", named(track)),
     };
     media.send(control);
     Report::did(Row::said(said))
