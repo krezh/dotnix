@@ -487,11 +487,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795987137,
-        "narHash": "sha256-+hloVKPBhNnYvtFdsQHO90YGICBEw+n3X6478r1V9Ek=",
+        "lastModified": 1796056931,
+        "narHash": "sha256-W/G9JM5kwt5OKAAYtaByU1XVnzgaTZWzgE2tdqCnUZA=",
         "owner": "purpleclay",
         "repo": "go-overlay",
-        "rev": "27cb6cade3ddc032820b891b32b370bb64119ac3",
+        "rev": "6b0dc7b3eb8a4b172708855a5a0ecd9f9e881d09",
         "type": "github"
       },
       "original": {
@@ -568,11 +568,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795827905,
-        "narHash": "sha256-Udjs2j0EkvK+qGXKHRIQwXWRgzNBIl4oXSUktuOzbmQ=",
+        "lastModified": 1796055841,
+        "narHash": "sha256-FY7SCS7c+1abJPdoQfHdx0H/oWVH5HOeMYM5kRuYwd4=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "5f5abf5eb8de62d954232f3797b5bf4505656b91",
+        "rev": "8773bc13147634e7cbde7342487fb0ee6b16314c",
         "type": "github"
       },
       "original": {
@@ -1175,11 +1175,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795946696,
-        "narHash": "sha256-B/eSq/sL/JDRiuIJ9gm/SbcbWR+e637Rq1VoD1mBy84=",
+        "lastModified": 1796037704,
+        "narHash": "sha256-RPXxaeH+QYru3gHcECgrhECLiFpFBjnzrg+/bXbpNQQ=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "2218bb2a9ebb59adb5280d7be8e67ac792d26a01",
+        "rev": "b444040d9bdb292abbd223922d24d57f7ee8b7cd",
         "type": "github"
       },
       "original": {
@@ -1492,11 +1492,11 @@
         "xdg-desktop-portal-umbriel": "xdg-desktop-portal-umbriel"
       },
       "locked": {
-        "lastModified": 1796003807,
-        "narHash": "sha256-+ZGUWjnCMqimAJcXezB/dxTxV7MHGOOpRzkpRQVD+VU=",
+        "lastModified": 1796048719,
+        "narHash": "sha256-OjB6SgyITi9NnU049bPaCGGWst7CdP2ySl6sWhajK8k=",
         "owner": "noctalia-dev",
         "repo": "umbriel",
-        "rev": "2ccaa789a1fd62aef38cc3e3785ed842f76418bb",
+        "rev": "a5acdbc91027b209d11acdf87d8b7a9d3f09fe46",
         "type": "github"
       },
       "original": {
@@ -1555,11 +1555,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795764267,
-        "narHash": "sha256-oMFd+UpDUCvZlrsS5WS2+kjkbK8Ix3bhhccRYw0BJWM=",
+        "lastModified": 1796052776,
+        "narHash": "sha256-LOS1aF7cdZ6J8DyrUjq0EVW2Wrsj5d99Cv5Iv6efwTc=",
         "owner": "stubbedev",
         "repo": "xilo",
-        "rev": "824a7424de66cc9aa5d3c05020562bbf17b6c8a1",
+        "rev": "6e023e1f8442366e69477a71eed09f0819fdabda",
         "type": "github"
       },
       "original": {
