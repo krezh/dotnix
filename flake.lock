@@ -773,16 +773,16 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795726953,
-        "narHash": "sha256-dsvlDbOBvR9Tgo3gP/ytewY7OBTvHduSPIqS6EYpk3E=",
+        "lastModified": 1796181149,
+        "narHash": "sha256-nYPd6Nvzc4xASzx36DJ2k+BSyFjPPpNYhJli5tURHcQ=",
         "owner": "krezh",
         "repo": "nix-cachyos-kernel",
-        "rev": "26ba05c547ffb3f70077cc6fdb811e9b11c7f2a6",
+        "rev": "5cc80eb773c63643d452029bb6eda34dde216c87",
         "type": "github"
       },
       "original": {
         "owner": "krezh",
-        "ref": "v7.3.6-3",
+        "ref": "v7.3.7-2",
         "repo": "nix-cachyos-kernel",
         "type": "github"
       }
