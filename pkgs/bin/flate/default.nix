@@ -6,13 +6,13 @@
 (pkgs.buildGoModule.override { go = pkgs.go-bin.latestStable; }) (finalAttrs: {
   pname = "flate";
   # renovate: datasource=github-releases depName=home-operations/flate
-  version = "0.8.1";
+  version = "0.8.2";
 
   src = pkgs.fetchFromGitHub {
     owner = "home-operations";
     repo = "flate";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-PPGsnnIznY9i/g0BdW+rcqMLmCM6qgtRTIz8dU+v/OQ=";
+    hash = "sha256-hK5+M01KYTaAkgpL4JzJtnJl93Wksxv071V307OqiI4=";
   };
 
   doCheck = false;
