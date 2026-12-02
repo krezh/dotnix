@@ -19,14 +19,14 @@ pkgs.python3Packages.buildPythonApplication (
   {
     pname = "faugus-launcher";
     # renovate: datasource=github-releases depName=Faugus/faugus-launcher
-    version = "2.5.9";
+    version = "2.6.0";
     pyproject = false;
 
     src = pkgs.fetchFromGitHub {
       owner = "Faugus";
       repo = "faugus-launcher";
       tag = finalAttrs.version;
-      hash = "sha256-lB7/X7ilnoIc27Ggr+xCL/B0Gb9fTHWJNE9ajfYPccI=";
+      hash = "sha256-jaLlu99ZoNCSEE3To8cbJREuBo0Eni+iPOsqiQxMBkw=";
     };
 
     nativeBuildInputs = [
