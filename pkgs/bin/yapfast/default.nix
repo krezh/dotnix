@@ -47,16 +47,16 @@ in
 pkgs.rustPlatform.buildRustPackage (finalAttrs: {
   pname = "yapfast";
   # renovate: datasource=github-releases depName=yapfast/yapfast
-  version = "0.5.0-nightly.20261128.22";
+  version = "0.5.0";
 
   src = pkgs.fetchFromGitHub {
     owner = "yapfast";
     repo = "yapfast";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-rTA1a0e3jb4x9uyPLi/EjfnQvhHyO0OLFIWRgAWzYXc=";
+    hash = "sha256-qNude7MUwBeMBN8goWhh2hth3DlmsX+9FnxwnYm6lys=";
   };
 
-  cargoHash = "sha256-UQVw1yWRlkzwmoFryqFkNfZsVrjpVeBiZS8tZEtYT24=";
+  cargoHash = "sha256-AIGRs9CofAJ5E0LmmHcYp9+zF3X0xB4gxSDvj79INrA=";
 
   buildNoDefaultFeatures = true;
   buildFeatures = [
