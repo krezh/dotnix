@@ -13,12 +13,12 @@ use super::{
 use crate::{
     bar::{GLYPH, ICON_GAP, METER_H, METER_W, WIDGET_H},
     bar_widget::{BarWidget, Drip, Emphasis, Frame, Part, Press, Scroll},
-    menu::MenuIcon,
     components::{
         button::BADGE_OVERHANG,
         marquee::{GAP as MARQUEE_GAP, SPEED as MARQUEE_SPEED},
     },
     math::color,
+    menu::MenuIcon,
     panel::SharedString,
     picture::Picture,
     theme::{ACCENT, BASE, FONT, SURFACE, TEXT, TINT, TRACK_ALPHA, with_alpha},
@@ -292,14 +292,14 @@ impl Layout<'_> {
                 WIDGET_H,
             ];
             let tint = color(ACCENT).map(|channel| channel * glow.min(1.0));
-            drawn.sprites.push(
-                Sprite::shape(rect, [0.0; 4], CONTROL_RADIUS, 2.0).glassed(
+            drawn
+                .sprites
+                .push(Sprite::shape(rect, [0.0; 4], CONTROL_RADIUS, 2.0).glassed(
                     tint,
                     [rect[2] / 2.0, 0.0],
                     0.0,
                     false,
-                ),
-            );
+                ));
         }
         for part in &widget.parts {
             if Self::flows(part) {

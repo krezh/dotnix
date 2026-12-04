@@ -208,7 +208,11 @@ fn with_pin_row(mut menu: MenuNode, pinned: bool) -> MenuNode {
     if !menu.children.is_empty() {
         menu.children.push(row(PIN_ROW - 1, "", true));
     }
-    let label = if pinned { "Unpin from bar" } else { "Pin to bar" };
+    let label = if pinned {
+        "Unpin from bar"
+    } else {
+        "Pin to bar"
+    };
     menu.children.push(row(PIN_ROW, label, false));
     menu
 }
@@ -561,9 +565,8 @@ fn worker(
 ) -> Ended {
     let mut entries: Vec<Entry> = Vec::new();
     let mut pins = pins::load();
-    let shown = |entries: &[Entry], pins: &[String]| {
-        visible(entries, pins, &feed.settings::<Settings>())
-    };
+    let shown =
+        |entries: &[Entry], pins: &[String]| visible(entries, pins, &feed.settings::<Settings>());
     if restarted {
         for service in registered(connection, items, own_watcher) {
             let (bus, path) = split(&service, None);
@@ -677,9 +680,7 @@ fn worker(
                                     warn!(item = key, "cannot open the tray menu: {error}")
                                 })
                                 .ok()
-                                .map(|menu| {
-                                    with_pin_row(menu, pins.contains(&entry.item.id))
-                                }),
+                                .map(|menu| with_pin_row(menu, pins.contains(&entry.item.id))),
                             None => {
                                 warn!(item = key, "cannot open the tray menu: the item is gone");
                                 None

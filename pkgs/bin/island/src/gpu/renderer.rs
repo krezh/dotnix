@@ -10,6 +10,7 @@ use std::{
     },
 };
 
+use super::damage::{Damage, covered};
 use crate::merge::{MAX_DROPS, Merge, Split};
 
 use raw_window_handle::{
@@ -300,9 +301,12 @@ const CHOSEN_GLASS: vec3<f32> = vec3<f32>(0.20, 0.09, 0.22);
 // A card's glass: its tint at the top, at the bottom, and its rim.
 const CARD_GLASS: vec3<f32> = vec3<f32>(0.075, 0.02, 0.09);
 // A control's glass at rest, and its shine; a list grown out of one eases to the second, `uv.z`.
-const RAISED_GLASS: vec3<f32> = vec3<f32>(0.16, 0.08, 0.13);
+const RAISED_GLASS: vec3<f32> = vec3<f32>(0.06, 0.02, 0.11);
 const SHEET_GLASS: vec3<f32> = vec3<f32>(0.13, 0.06, 0.13);
-const RAISED_SHINE: f32 = 0.12;
+const RAISED_SHINE: f32 = 0.16;
+// A control at rest lit in its own colour, and its shine.
+const LIT_GLASS: vec3<f32> = vec3<f32>(0.20, 0.10, 0.34);
+const LIT_SHINE: f32 = 0.18;
 
 // Lit glass, `color` premultiplied by how far it has come in: a tint brightest round the light
 // `uv.xy` from its top left, a line just inside its edge and a shine along its top, all stronger
@@ -325,14 +329,19 @@ fn glass(v: Out, center: vec2<f32>, radius: f32, power: f32, pixel: f32) -> vec4
         card,
     );
     let raised_glass = v.uv.w > 2.5;
+    let lit_glass = v.uv.w > 3.5;
     let strength = select(
-        select(mix(POINTER_GLASS, CHOSEN_GLASS, v.uv.w), CARD_GLASS, card),
-        mix(RAISED_GLASS, SHEET_GLASS, v.uv.z),
-        raised_glass,
+        select(
+            select(mix(POINTER_GLASS, CHOSEN_GLASS, v.uv.w), CARD_GLASS, card),
+            mix(RAISED_GLASS, SHEET_GLASS, v.uv.z),
+            raised_glass,
+        ),
+        LIT_GLASS,
+        lit_glass,
     );
     let lit = mix(strength.x + 0.12 * press, strength.y + 0.05 * press, fall) * inside;
     let raised = corner_distance(v.local - vec2<f32>(0.0, 1.0), center, v.rect.zw * 0.5, radius, power);
-    let shine = select(GLASS_SHINE, RAISED_SHINE, raised_glass) * inside * clamp(0.5 + raised * pixel, 0.0, 1.0);
+    let shine = select(select(GLASS_SHINE, RAISED_SHINE, raised_glass), LIT_SHINE, lit_glass) * inside * clamp(0.5 + raised * pixel, 0.0, 1.0);
     let rim = (strength.z + 0.20 * press) * inside_line(d, 1.0, pixel);
     let body = vec4<f32>(shine) + vec4<f32>(tint * lit, lit) * (1.0 - shine);
     return (vec4<f32>(tint * rim, rim) + body * (1.0 - rim)) * shown;
@@ -589,14 +598,16 @@ const WASH_REACH: (f32, f32) = (0.8, 1.3);
 pub const MERGED_FILL: f32 = 10.0;
 pub const MERGED_RIM: f32 = 11.0;
 pub const MERGED_OUTLINE: f32 = 12.0;
-const MERGED_SHADOW: f32 = 13.0;
-const MERGED_GLOW: f32 = 14.0;
+pub const MERGED_SHADOW: f32 = 13.0;
+pub const MERGED_GLOW: f32 = 14.0;
 /// Glass lit from under the pointer, the hover.
 const GLASS: f32 = 15.0;
 /// Glass's `uv.w` for a card, lit evenly from above rather than from a point.
 const CARD_GLASS: f32 = 2.0;
 /// Glass's `uv.w` for a control at rest, lit as a card is but stronger.
 const RAISED_GLASS: f32 = 3.0;
+/// Glass's `uv.w` for a control at rest lit in its own colour.
+const LIT_GLASS: f32 = 4.0;
 
 impl Sprite {
     pub fn shape(rect: [f32; 4], color: [f32; 4], radius: f32, power: f32) -> Self {
@@ -704,7 +715,13 @@ impl Sprite {
 
     /// The shadow cast into `shape` by its own edge, blurred as a Gaussian of `sigma` and falling
     /// `drop` down from its top, so it lies along its top inside edge.
-    pub fn inner_shadow(shape: [f32; 4], color: [f32; 4], radius: f32, sigma: f32, drop: f32) -> Self {
+    pub fn inner_shadow(
+        shape: [f32; 4],
+        color: [f32; 4],
+        radius: f32,
+        sigma: f32,
+        drop: f32,
+    ) -> Self {
         Self {
             rect: shape,
             uv: [sigma, drop, 3.0, 0.0],
@@ -808,6 +825,14 @@ impl Sprite {
             0.0,
             if raised { RAISED_GLASS } else { CARD_GLASS },
         ];
+        self.params[1] = GLASS;
+        self
+    }
+
+    /// This shape as a control's glass at rest, lit in `color`.
+    pub fn lit_glass(mut self, color: [f32; 4]) -> Self {
+        self.color = color;
+        self.uv = [0.0, 0.0, 0.0, LIT_GLASS];
         self.params[1] = GLASS;
         self
     }
@@ -1449,16 +1474,19 @@ impl Gpu {
 
     /// `scale` is how many of its pixels make one of the sprites' units.
     pub fn draw(&self, surface: &wgpu::Surface<'_>, sprites: &[Sprite], scale: f32) -> Presented {
-        self.draw_in(surface, sprites, scale, View::new(self.size))
+        let mut damage = Damage::default();
+        self.draw_in(surface, sprites, scale, View::new(self.size), &mut damage)
     }
 
-    /// As [`Self::draw`], on a surface `view` describes.
+    /// As [`Self::draw`], on a surface `view` describes, telling the compositor only what changed
+    /// since the frame `damage` last saw.
     pub fn draw_in(
         &self,
         surface: &wgpu::Surface<'_>,
         sprites: &[Sprite],
         scale: f32,
         view: View,
+        damage: &mut Damage,
     ) -> Presented {
         let upload = tracing::trace_span!("upload").entered();
         #[cfg(feature = "tracy")]
@@ -1496,6 +1524,8 @@ impl Gpu {
             | wgpu::CurrentSurfaceTexture::Occluded
             | wgpu::CurrentSurfaceTexture::Validation => return Presented::Skipped,
         };
+        let pixels = [frame.texture.width(), frame.texture.height()];
+        let changed = damage.next(covered(sprites, &view, pixels), pixels);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -1531,12 +1561,14 @@ impl Gpu {
                 let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
             });
         }
-        tracing::trace_span!("present").in_scope(|| self.queue.present(frame));
+        tracing::trace_span!("present")
+            .in_scope(|| self.queue.present_with_damage(frame, &changed));
         tracing::trace!(
             target: "island::frames",
             width,
             height,
             sprites = sprites.len(),
+            damage = ?changed,
             "presented"
         );
         Presented::Shown

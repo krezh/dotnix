@@ -37,6 +37,7 @@ use super::{
     bubble::Bubble,
     carry::{Carry, Home, Mark},
     chrome::{self, Action, Chrome},
+    damage::Damage,
     glass::Glass,
     laps::Laps,
     menu::{self, Menu},
@@ -45,11 +46,11 @@ use super::{
     paint::{Framing, Painter},
     panel::{self, BODY, Built, DROP, Easing, MorphText, Shown},
     records,
-    rim,
     renderer::{
         Chain, Gpu, MERGED_FILL, MERGED_OUTLINE, MERGED_RIM, NO_CHAIN, Presented, Sprite, View,
         chain_of, inside,
     },
+    rim,
     stand::Stand,
     tooltip,
     turn::Turn,
@@ -287,6 +288,7 @@ struct Placed {
 pub struct Island {
     /// Goes before the layer it draws on.
     pub surface: Option<wgpu::Surface<'static>>,
+    damage: Damage,
     pub stage: Stage,
     pub layer: LayerSurface,
     pub output: wayland_client::protocol::wl_output::WlOutput,
@@ -445,6 +447,7 @@ impl Island {
             output,
             frame: Vec::with_capacity(2048),
             surface: None,
+            damage: Damage::default(),
             blur: None,
             scale,
             fractional: None,
@@ -1449,7 +1452,10 @@ impl Island {
                 .find(|placed| placed.widget == widget && placed.index == index)
                 .map(|placed| placed.x + placed.w / 2.0)
         });
-        let Some(menu) = self.menu.as_mut().filter(|menu| menu.has_icons() && menu.is_open())
+        let Some(menu) = self
+            .menu
+            .as_mut()
+            .filter(|menu| menu.has_icons() && menu.is_open())
         else {
             return;
         };
@@ -1565,7 +1571,8 @@ impl Island {
             && self.strip.is_settled()
             && self.menu.as_ref().is_none_or(Menu::is_settled)
             && self.bubble.is_settled()
-            && self.carry.is_settled()            && self
+            && self.carry.is_settled()
+            && self
                 .eases
                 .values()
                 .flat_map(HashMap::values)
@@ -2122,8 +2129,7 @@ impl Island {
         if let Some(drip) = &drip {
             self.chain[2 * MAX_DROPS] = drip.shape;
         }
-        let merge =
-            merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
+        let merge = merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
         let corner = (radius, power);
         if strength > 0.0 {
             let shade = [0.0, 0.0, 0.0, 0.35 * strength];
@@ -2791,7 +2797,7 @@ impl Island {
             chain: self.chain,
             ..self.stand.view(self.scale)
         };
-        match gpu.draw_in(surface, sprites, self.scale, view) {
+        match gpu.draw_in(surface, sprites, self.scale, view, &mut self.damage) {
             Presented::Shown => {
                 tracing::trace!(
                     target: "island::frames",
@@ -2979,10 +2985,9 @@ impl Island {
         let body = self.body;
         let over = at.is_some_and(|at| {
             self.menu.as_ref().is_some_and(|menu| inside(menu.rect, at))
-                || self
-                    .placed
-                    .iter()
-                    .any(|placed| placed.widget == home && inside([placed.x, body[1], placed.w, body[3]], at))
+                || self.placed.iter().any(|placed| {
+                    placed.widget == home && inside([placed.x, body[1], placed.w, body[3]], at)
+                })
         });
         if over {
             self.menu_leave_at = None;
@@ -3545,7 +3550,12 @@ impl Island {
         }
         let press = self.answer_at(at, |hit| bar_press(hit, button));
         self.pressing = self.placed.iter().rev().find_map(|placed| {
-            let hit = self.cache.get(&placed.widget)?.drawn.hits.get(placed.index)?;
+            let hit = self
+                .cache
+                .get(&placed.widget)?
+                .drawn
+                .hits
+                .get(placed.index)?;
             (inside([placed.x, placed.y, placed.w, WIDGET_H], at)
                 && bar_press(hit, button).is_some())
             .then_some((placed.widget, placed.index))

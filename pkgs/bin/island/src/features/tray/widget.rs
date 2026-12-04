@@ -47,8 +47,7 @@ impl Tray {
             .iter()
             .map(|slot| {
                 let item = &slot.item;
-                let presence =
-                    slot.presence.value().clamp(0.0, 1.0) * icons.shown(&slot.key);
+                let presence = slot.presence.value().clamp(0.0, 1.0) * icons.shown(&slot.key);
                 let key = item.key.clone();
                 let (click_key, menu_key, middle_key) = (key.clone(), key.clone(), key.clone());
                 let opens_menu = item.item_is_menu && item.has_menu;

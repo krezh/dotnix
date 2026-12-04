@@ -7,6 +7,7 @@ mod bubble;
 mod carry;
 mod chrome;
 mod cover;
+mod damage;
 mod decode;
 mod depth;
 mod export;

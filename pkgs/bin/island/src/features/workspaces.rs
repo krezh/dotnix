@@ -114,8 +114,7 @@ impl Track {
                 .map(|mark| mark.presence.target())
                 .sum();
             let end = start + 1.0;
-            self.from
-                .retarget(start, glide(start < self.from.target()));
+            self.from.retarget(start, glide(start < self.from.target()));
             self.to.retarget(end, glide(end > self.to.target()));
         }
         let staying = self
@@ -134,10 +133,11 @@ impl Track {
     }
 
     fn springs(&mut self) -> impl Iterator<Item = &mut Spring> {
-        self.marks
-            .iter_mut()
-            .map(|mark| &mut mark.presence)
-            .chain([&mut self.from, &mut self.to, &mut self.shown])
+        self.marks.iter_mut().map(|mark| &mut mark.presence).chain([
+            &mut self.from,
+            &mut self.to,
+            &mut self.shown,
+        ])
     }
 
     fn moving(&self) -> bool {

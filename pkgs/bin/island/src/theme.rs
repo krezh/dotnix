@@ -127,6 +127,11 @@ pub fn mix(from: u32, to: u32, share: f32) -> u32 {
     channel(16) << 16 | channel(8) << 8 | channel(0)
 }
 
+/// `rgb` lightened, for words on glass lit in it.
+pub fn lifted(rgb: u32) -> u32 {
+    mix(rgb, 0xffffff, 0.3)
+}
+
 pub const DEFAULT_OPACITY: f32 = 0.60;
 pub const CARD_ALPHA: u8 = 0x26;
 /// The crust under a card's glass, and the even shadow it casts.
@@ -144,6 +149,8 @@ pub const SHEET_SHADOW_DROP: f32 = 14.0;
 pub const RAISED_SHADOW_ALPHA: u8 = 0x59;
 pub const RAISED_SHADOW_SIGMA: f32 = 2.0;
 pub const RAISED_SHADOW_DROP: f32 = 1.0;
+/// The crust under a control's glass, so it reads over a light wallpaper.
+pub const RAISED_UNDER_ALPHA: u8 = 0x47;
 pub const NOTIFICATION_ALPHA: u8 = 0x1f;
 pub const CARD_BORDER_ALPHA: u8 = 0x59;
 pub const CONTROL_ALPHA: u8 = 0x59;

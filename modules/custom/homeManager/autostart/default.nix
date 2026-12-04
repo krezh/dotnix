@@ -39,30 +39,28 @@
             type = lib.types.ints.unsigned;
             default = 0;
           };
+
+          restartOnSwitch = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+          };
         };
       };
 
-      systemdRun = "${pkgs.systemd}/bin/systemd-run";
-
-      mkExecStart =
-        name: entry:
-        let
-          properties =
-            map (u: "--property=After=${u}") entry.after
-            ++ map (u: "--property=Wants=${u}") entry.wants
-            ++ map (u: "--property=Requires=${u}") entry.requires
-            ++ lib.optional (entry.delay > 0) "--on-active=${toString entry.delay}s";
-          args = lib.concatStringsSep " " (
-            [
-              "--user"
-              "--no-block"
-              "--collect"
-              "--unit=${name}"
-            ]
-            ++ properties
-          );
-        in
-        "-${systemdRun} ${args} -- ${entry.exec}";
+      mkService = name: entry: {
+        Unit = {
+          Description = if entry.description != null then entry.description else name;
+          After = [ "graphical-session.target" ] ++ entry.after;
+          PartOf = [ "graphical-session.target" ];
+          Wants = entry.wants;
+          Requires = entry.requires;
+          X-SwitchMethod = if entry.restartOnSwitch then null else "keep-old";
+        };
+        Service = {
+          ExecStartPre = lib.optional (entry.delay > 0) "${pkgs.coreutils}/bin/sleep ${toString entry.delay}";
+          ExecStart = entry.exec;
+        };
+      };
     in
     {
       options.autostart = {
@@ -85,17 +83,21 @@
         })
 
         (lib.mkIf (cfg.apps != { }) {
-          systemd.user.services.autostart = {
-            Unit = {
-              After = [ "graphical-session.target" ];
-              PartOf = [ "graphical-session.target" ];
+          systemd.user.services = lib.mapAttrs mkService cfg.apps // {
+            autostart = {
+              Unit = {
+                After = [ "graphical-session.target" ];
+                PartOf = [ "graphical-session.target" ];
+                Wants = map (name: "${name}.service") (lib.attrNames cfg.apps);
+                X-SwitchMethod = "keep-old";
+              };
+              Service = {
+                Type = "oneshot";
+                RemainAfterExit = true;
+                ExecStart = "${pkgs.coreutils}/bin/true";
+              };
+              Install.WantedBy = [ "graphical-session.target" ];
             };
-            Service = {
-              Type = "oneshot";
-              RemainAfterExit = true;
-              ExecStart = lib.mapAttrsToList mkExecStart cfg.apps;
-            };
-            Install.WantedBy = [ "graphical-session.target" ];
           };
         })
       ];

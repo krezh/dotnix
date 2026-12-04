@@ -46,7 +46,7 @@ use crate::{
     theme::{
         ACCENT, CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CARD_UNDER_ALPHA,
         CONTROL_ALPHA, CRUST, FONT, MONO, RAISED_SHADOW_ALPHA, RAISED_SHADOW_DROP,
-        RAISED_SHADOW_SIGMA, SHADOW_ALPHA, SURFACE1, TEXT, TINT,
+        RAISED_SHADOW_SIGMA, RAISED_UNDER_ALPHA, SHADOW_ALPHA, SURFACE1, TEXT, TINT,
     },
     ui::TEXT_SIZE,
 };
@@ -251,17 +251,19 @@ pub struct Node {
     glass: Option<(f32, Tone)>,
     /// A card with corners this round: dark glass over the panel, casting an even shadow.
     card: Option<f32>,
-    /// A control at rest with corners this round: glass raised off what it sits on.
-    raised: Option<f32>,
+    /// A control at rest with corners this round: glass raised off what it sits on, lit in a
+    /// colour of its own or not.
+    raised: Option<(f32, Option<u32>)>,
     /// Gray glass under it with corners this round, still.
     chosen: Option<f32>,
 }
 
-/// What a control rests on: a fill, or glass raised off what it sits on.
+/// What a control rests on: a fill, or glass raised off what it sits on, plain or lit in a colour.
 #[derive(Clone, Copy)]
 pub enum Rest {
     Fill([f32; 4]),
     Raised,
+    Lit(u32),
 }
 
 impl From<[f32; 4]> for Rest {
@@ -1042,7 +1044,11 @@ impl Node {
         match rest {
             Rest::Fill(fill) => self.bg(fill, radius),
             Rest::Raised => {
-                self.raised = Some(radius);
+                self.raised = Some((radius, None));
+                self
+            }
+            Rest::Lit(own) => {
+                self.raised = Some((radius, Some(own)));
                 self
             }
         }
@@ -1863,7 +1869,8 @@ impl Painting<'_> {
                 Sprite::shape(rect, [0.0; 4], radius, 2.0).carded(solid(TINT), false),
             ]);
         }
-        if let Some(radius) = node.raised {
+        if let Some((radius, lit)) = node.raised {
+            let glass = Sprite::shape(rect, [0.0; 4], radius, 2.0);
             self.built.sprites.extend([
                 Sprite::drop_shadow(
                     rect,
@@ -1872,7 +1879,11 @@ impl Painting<'_> {
                     RAISED_SHADOW_SIGMA,
                     RAISED_SHADOW_DROP,
                 ),
-                Sprite::shape(rect, [0.0; 4], radius, 2.0).carded(solid(TINT), true),
+                Sprite::shape(rect, tinted(CRUST, RAISED_UNDER_ALPHA), radius, 2.0),
+                match lit {
+                    Some(own) => glass.lit_glass(solid(own)),
+                    None => glass.carded(solid(TINT), true),
+                },
             ]);
         }
         if let Some(radius) = node.chosen {

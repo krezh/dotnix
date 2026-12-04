@@ -6,6 +6,7 @@
     {
       autostart.apps.steam = {
         exec = "${osConfig.programs.steam.package}/bin/steam -silent";
+        restartOnSwitch = false;
       };
 
       imports = [
