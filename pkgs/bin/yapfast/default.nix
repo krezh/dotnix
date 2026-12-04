@@ -43,20 +43,27 @@ let
     pkgs.libva
     pkgs.vulkan-loader
   ];
+
+  toolchain = pkgs.rust-bin.stable.latest.default;
+
+  rustPlatform = pkgs.makeRustPlatform {
+    cargo = toolchain;
+    rustc = toolchain;
+  };
 in
-pkgs.rustPlatform.buildRustPackage (finalAttrs: {
+rustPlatform.buildRustPackage (finalAttrs: {
   pname = "yapfast";
   # renovate: datasource=github-releases depName=yapfast/yapfast
-  version = "0.5.0-nightly.20261128.22";
+  version = "0.5.0";
 
   src = pkgs.fetchFromGitHub {
     owner = "yapfast";
     repo = "yapfast";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-rTA1a0e3jb4x9uyPLi/EjfnQvhHyO0OLFIWRgAWzYXc=";
+    hash = "sha256-qNude7MUwBeMBN8goWhh2hth3DlmsX+9FnxwnYm6lys=";
   };
 
-  cargoHash = "sha256-UQVw1yWRlkzwmoFryqFkNfZsVrjpVeBiZS8tZEtYT24=";
+  cargoHash = "sha256-AIGRs9CofAJ5E0LmmHcYp9+zF3X0xB4gxSDvj79INrA=";
 
   buildNoDefaultFeatures = true;
   buildFeatures = [
@@ -64,14 +71,14 @@ pkgs.rustPlatform.buildRustPackage (finalAttrs: {
     "discord"
   ];
 
-  nativeBuildInputs = with pkgs; [
-    pkg-config
-    cmake
-    llvmPackages.clang
-    llvmPackages.llvm
-    protobuf
-    nasm
-    makeWrapper
+  nativeBuildInputs = [
+    pkgs.pkg-config
+    pkgs.cmake
+    pkgs.llvmPackages.clang
+    pkgs.llvmPackages.llvm
+    pkgs.protobuf
+    pkgs.nasm
+    pkgs.makeWrapper
     rustPlatform.bindgenHook
   ];
 
@@ -92,7 +99,7 @@ pkgs.rustPlatform.buildRustPackage (finalAttrs: {
   stripAllList = [ "bin" ];
 
   postInstall = ''
-    install -Dm644 packaging/icon.svg "$out/share/icons/hicolor/scalable/apps/${id}.svg"
+    install -Dm644 assets/icons/app/icon.svg "$out/share/icons/hicolor/scalable/apps/${id}.svg"
     install -Dm644 packaging/linux/${id}.desktop -t "$out/share/applications"
     install -Dm644 packaging/linux/${id}.metainfo.xml -t "$out/share/metainfo"
     wrapProgram "$out/bin/yapfast" \
