@@ -61,4 +61,4 @@ codegen-units = 16
 strip = true
 
 [dev-dependencies]
-naga = { version = "30.0.1", features = ["wgsl-in"] }
+naga = { version = "31.0.0", features = ["wgsl-in"] }
