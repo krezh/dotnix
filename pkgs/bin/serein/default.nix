@@ -28,16 +28,16 @@ in
 pkgs.rustPlatform.buildRustPackage (finalAttrs: {
   pname = "serein";
   # renovate: datasource=github-releases depName=ViceVerse-cz/Serein
-  version = "1.0.0-nightly.20261201.112";
+  version = "1.0.0-nightly.20261204.114";
 
   src = pkgs.fetchFromGitHub {
     owner = "ViceVerse-cz";
     repo = "Serein";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-I7JgpU4Sm3ApWu3TPJ7lAgi1D4J75NkIZ4POa8s/xuI=";
+    hash = "sha256-EBXZhd77+iYRdqeZnf5SQQdqi/zuIPz/pki63wjscG0=";
   };
 
-  cargoHash = "sha256-o7/QnhFi+7sqZOU2ZbNYoXqpkrdeyVfq/L220uQrQxo=";
+  cargoHash = "sha256-D9PpjNJrEm8Tn33zQiXvLpBZto+IsLAvddtCKynj4Ns=";
 
   env.RUSTFLAGS = "-C link-arg=-Wl,--exclude-libs,ALL";
 
