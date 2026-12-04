@@ -165,7 +165,6 @@
               inherit (cfg.features.ai.chat) command model;
               word_suggestions = cfg.features.ai.chat.wordSuggestions;
             };
-            renew_command = cfg.features.ai.renewCommand;
           };
           session = {
             inherit (cfg.features.session) actions confirm commands;
@@ -522,17 +521,6 @@
                   "claude";
               defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
               description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
-            };
-            renewCommand = lib.mkOption {
-              type = lib.types.str;
-              default = cfg.features.ai.chat.command;
-              defaultText = lib.literalExpression "features.ai.chat.command";
-              example = lib.literalExpression "lib.getExe pkgs.claude-code";
-              description = ''
-                Claude Code command island runs (`auth status`) to renew an expired Claude login,
-                by name on the PATH or as a full path. It runs unattended from the service, so point
-                it at a binary that never waits for input, such as Claude Code without wrappers.
-              '';
             };
             claudeCode.enable = lib.mkOption {
               type = lib.types.bool;

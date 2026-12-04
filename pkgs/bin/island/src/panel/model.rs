@@ -675,10 +675,11 @@ impl Block {
                 }
             }
             // Folding changes its height, so the panel is measured again as it folds.
-            Block::Player(view) => {
-                (view.stopped.len(), (view.fold.clamp(0.0, 1.0) * 64.0).round() as u8)
-                    .hash(hasher)
-            }
+            Block::Player(view) => (
+                view.stopped.len(),
+                (view.fold.clamp(0.0, 1.0) * 64.0).round() as u8,
+            )
+                .hash(hasher),
             Block::Card(title, size, blocks) => {
                 (title.is_some(), size).hash(hasher);
                 for block in blocks {

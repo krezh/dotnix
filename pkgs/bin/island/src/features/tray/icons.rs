@@ -57,7 +57,9 @@ impl Icons {
 
     /// Whether the app `key` stays in the bar.
     pub fn in_bar(&self, key: &str) -> bool {
-        self.shown.get(key).is_none_or(|spring| spring.target() > 0.5)
+        self.shown
+            .get(key)
+            .is_none_or(|spring| spring.target() > 0.5)
     }
 
     /// How much of its place the fold takes, from 0 to 1.

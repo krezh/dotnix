@@ -27,8 +27,8 @@ use crate::{
     panel::{Grow, Handler, Point, SharedString},
     spring::SpringConfig,
     theme::{
-        CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CRUST, SHEET_OPACITY,
-        SHEET_SHADOW_ALPHA, SHEET_SHADOW_DROP, SHEET_SHADOW_SIGMA, SURFACE, TINT,
+        CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CRUST, RAISED_UNDER_ALPHA,
+        SHEET_OPACITY, SHEET_SHADOW_ALPHA, SHEET_SHADOW_DROP, SHEET_SHADOW_SIGMA, SURFACE, TINT,
     },
     ui::{CONTROL_RADIUS, PANEL_RADIUS},
 };
@@ -659,6 +659,14 @@ pub fn surface_sprites(
     }
     let raised_from = !surface.drops && rest.is_none();
     let glass = if raised_from { 1.0 } else { shown_cover };
+    if raised_from {
+        out.push(Sprite::shape(
+            rect,
+            faded(tinted(CRUST, RAISED_UNDER_ALPHA), resting),
+            radius,
+            2.0,
+        ));
+    }
     out.push(
         Sprite::shape(rect, [0.0; 4], radius, 2.0)
             .carded(faded(color(TINT), glass), true)

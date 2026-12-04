@@ -160,7 +160,7 @@ impl Ai {
     }
 }
 
-fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str, renew: &str) -> bool {
+fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str) -> bool {
     if state.redeem.busy {
         return false;
     }
@@ -175,11 +175,10 @@ fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str, renew: &s
     state.redeem.busy = true;
     state.redeem.failed = None;
     let replies = sender.clone();
-    let renew = renew.to_owned();
     if let Err(error) = thread::Builder::new()
         .name("ai-redeem".to_owned())
         .spawn(move || {
-            let _ = replies.send(Message::Redeemed(sources::redeem(&grant, &renew)));
+            let _ = replies.send(Message::Redeemed(sources::redeem(&grant)));
         })
     {
         state.redeem.busy = false;
@@ -280,16 +279,15 @@ fn chat(
     }
 }
 
-fn begin(state: &mut State, sources: &[Source], renew: &str, sender: &Sender<Message>) -> usize {
+fn begin(state: &mut State, sources: &[Source], sender: &Sender<Message>) -> usize {
     state.attempted_at = Some(time::now_ms());
     state.refreshing = !sources.is_empty();
     for &source in sources {
         let replies = sender.clone();
-        let renew = renew.to_owned();
         if let Err(error) = thread::Builder::new()
             .name(format!("ai-{}", source.name()))
             .spawn(move || {
-                let result = sources::fetch(source, &renew, |identity, snapshot| {
+                let result = sources::fetch(source, |identity, snapshot| {
                     let _ = replies.send(Message::Snapshot(identity, snapshot));
                 });
                 let _ = replies.send(Message::Read(source, result));
@@ -370,12 +368,7 @@ fn work(
     let mut posted = Posted::default();
     let mut conversation = Conversation::default();
     let mut chatted = Instant::now();
-    let mut in_flight = begin(
-        &mut state,
-        &settings.sources,
-        &settings.renew_command,
-        sender,
-    );
+    let mut in_flight = begin(&mut state, &settings.sources, sender);
     let mut next_poll = Instant::now() + interval;
     let mut queued = false;
     // Refresh asked for by hand, which asks the usage API whenever it allows.
@@ -544,7 +537,7 @@ fn work(
                 changed = chat(&mut state, &mut conversation, settings, sender, message);
             }
             Ok(Message::Redeem(provider)) => {
-                changed = redeem(&mut state, sender, &provider, &settings.renew_command);
+                changed = redeem(&mut state, sender, &provider);
             }
             Ok(Message::Redeemed(result)) => {
                 state.redeem.busy = false;
@@ -610,7 +603,7 @@ fn work(
                 claude_heard = instant;
                 claude_reset = reset.or(claude_reset);
             }
-            in_flight = begin(&mut state, &asking, &settings.renew_command, sender);
+            in_flight = begin(&mut state, &asking, sender);
             next_poll = instant + interval;
             queued = false;
             by_hand = false;

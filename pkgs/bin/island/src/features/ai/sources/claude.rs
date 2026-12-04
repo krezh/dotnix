@@ -35,7 +35,6 @@ struct Login {
 }
 
 pub(super) fn fetch(
-    program: &str,
     publish_cached: impl FnOnce(Option<String>, Option<Provider>),
 ) -> Result<SourceReport, Failure> {
     let now = time::now_ms();
@@ -63,11 +62,7 @@ pub(super) fn fetch(
             }
         });
     publish_cached(identity, snapshot);
-    if login.check_expiry(now).is_err() {
-        login = renew(program, now)?;
-        // Account identity must survive token refreshes, including environment-token logins.
-        identify(&AGENT, &mut login)?;
-    }
+    login.check_expiry(now)?;
     let usage = get(&AGENT, USAGE_URL, &login.token)?;
     let report = parse(&usage, &login, now)?;
     if login.identity().is_some() {
@@ -140,22 +135,6 @@ impl Login {
             Ok(())
         }
     }
-}
-
-/// Has Claude Code renew an expired login: checking its auth status refreshes the OAuth token and
-/// rewrites the credentials file, which is then read again. `program` is that Claude Code.
-fn renew(program: &str, now: i64) -> Result<Login, String> {
-    match run::output(program, &["auth", "status", "--json"], TIMEOUT) {
-        Ok(output) if output.success => {}
-        Ok(output) => tracing::warn!(
-            "cannot renew Claude login: claude auth status failed: {}",
-            output.stderr
-        ),
-        Err(error) => tracing::warn!("cannot renew Claude login: {error}"),
-    }
-    let login = discover()?;
-    login.check_expiry(now)?;
-    Ok(login)
 }
 
 fn discover() -> Result<Login, String> {
@@ -683,15 +662,11 @@ fn request_id() -> String {
     format!("island-{nanos:x}-{:x}-{count:x}", std::process::id())
 }
 
-/// Spends `grant`, saying why not when Claude refuses it. `program` renews an expired login.
-pub(in crate::features::ai) fn redeem(grant: &Grant, program: &str) -> Result<(), String> {
-    let now = time::now_ms();
+/// Spends `grant`, saying why not when Claude refuses it.
+pub(in crate::features::ai) fn redeem(grant: &Grant) -> Result<(), String> {
     let mut login = discover()?;
     identify(&AGENT, &mut login).map_err(|failure| failure.message)?;
-    if login.check_expiry(now).is_err() {
-        login = renew(program, now)?;
-        identify(&AGENT, &mut login).map_err(|failure| failure.message)?;
-    }
+    login.check_expiry(time::now_ms())?;
     if !valid_id(&login.organization_id, 128) {
         return Err("cannot use the reset: this Claude login names no organization".to_owned());
     }

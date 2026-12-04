@@ -39,7 +39,10 @@ pub fn spans(shares: &[f32], width: f32) -> Vec<(f32, f32)> {
     shares
         .iter()
         .map(|share| {
-            let span = (at * unit, ((at + share) * unit - GAP * share).max(at * unit));
+            let span = (
+                at * unit,
+                ((at + share) * unit - GAP * share).max(at * unit),
+            );
             at += share;
             span
         })
@@ -98,7 +101,12 @@ pub fn draw(rim: &Rim, body: [f32; 4], radius: f32, opacity: f32) -> Vec<Sprite>
         let (from, to) = (left + from, left + to);
         out.push(rise((from, to), bottom, tinted(BLUE, RISE_ALPHA)));
         out.push(Sprite::glow(
-            [from - HALO, y - HALO, to - from + 2.0 * HALO, THICK + 2.0 * HALO],
+            [
+                from - HALO,
+                y - HALO,
+                to - from + 2.0 * HALO,
+                THICK + 2.0 * HALO,
+            ],
             tinted(BLUE, LIGHT_HALO_ALPHA),
             THICK / 2.0,
             HALO,
@@ -124,7 +132,12 @@ pub fn draw(rim: &Rim, body: [f32; 4], radius: f32, opacity: f32) -> Vec<Sprite>
 fn rise((from, to): (f32, f32), bottom: f32, color: [f32; 4]) -> Sprite {
     let reach = RISE + RISE_CORE;
     Sprite::glow(
-        [from - RISE, bottom - reach, to - from + 2.0 * RISE, 2.0 * reach],
+        [
+            from - RISE,
+            bottom - reach,
+            to - from + 2.0 * RISE,
+            2.0 * reach,
+        ],
         color,
         RISE_CORE,
         RISE,

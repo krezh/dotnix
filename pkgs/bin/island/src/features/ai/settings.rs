@@ -39,9 +39,6 @@ pub(super) struct Settings {
     pub(super) alerts: Alerts,
     pub(super) sessions: Sessions,
     pub(super) chat: Chat,
-    /// Claude Code that renews an expired login, by name on the PATH or as a full path. It runs
-    /// unattended, so it must not wait for input.
-    pub(super) renew_command: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -108,7 +105,6 @@ impl Default for Settings {
             alerts: Alerts::default(),
             sessions: Sessions::default(),
             chat: Chat::default(),
-            renew_command: "claude".to_owned(),
         }
     }
 }
@@ -193,9 +189,6 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
             "chat.terminal must contain a nonempty program followed by optional arguments"
                 .to_owned(),
         );
-    }
-    if settings.renew_command.trim().is_empty() {
-        return Err("renew_command must not be empty".to_owned());
     }
     if settings
         .chat

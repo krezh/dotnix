@@ -115,8 +115,11 @@ impl Carry {
                 },
             );
         }
-        self.flights
-            .retain(|key, flight| homes.get(key.as_str()).is_some_and(|mark| mark.home == flight.to));
+        self.flights.retain(|key, flight| {
+            homes
+                .get(key.as_str())
+                .is_some_and(|mark| mark.home == flight.to)
+        });
         let now = Instant::now();
         self.last
             .retain(|key, seen| !homes.contains_key(key.as_str()) && now - seen.at < LINGER);
@@ -136,8 +139,7 @@ impl Carry {
     /// Whether the picture of `key` at `home` is left out: the key lives elsewhere, or is on its
     /// way there.
     pub fn hides(&self, key: &str, home: Home) -> bool {
-        self.flights.contains_key(key)
-            || self.last.get(key).is_some_and(|seen| seen.home != home)
+        self.flights.contains_key(key) || self.last.get(key).is_some_and(|seen| seen.home != home)
     }
 
     /// Each picture on its way, between where it set off and its mark this frame.
@@ -161,7 +163,14 @@ impl Carry {
             let opacity = mix(flight.from.1, mark.opacity, along).clamp(0.0, 1.0);
             flight.shown = (rect, opacity);
             let first = out.len();
-            painter.picture(gpu, &flight.picture, Framing::Contain, mark.rect, scale, out);
+            painter.picture(
+                gpu,
+                &flight.picture,
+                Framing::Contain,
+                mark.rect,
+                scale,
+                out,
+            );
             let [x, y, w, h] = mark.rect;
             let (sx, sy) = (rect[2] / w.max(0.01), rect[3] / h.max(0.01));
             for sprite in &mut out[first..] {

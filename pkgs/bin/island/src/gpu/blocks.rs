@@ -54,7 +54,7 @@ use crate::{
         ACCENT, ACCENT_TINT_ALPHA, CARD_ALPHA, CARD_BORDER_ALPHA, CONTROL_ALPHA, CRITICAL, CRUST,
         GREEN, HOVER_ALPHA, NOTIFICATION_ALPHA, ON_ACCENT, OVERLAY0, OVERLAY1, OVERLAY2, PEACH,
         POPOVER_OPACITY, RED, SELECTED_ALPHA, SUBTEXT1, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1,
-        TEXT, TINT, TRACK_ALPHA, YELLOW, with_alpha,
+        TEXT, TINT, TRACK_ALPHA, YELLOW, lifted, with_alpha,
     },
     ui::{
         BLOCK_GAP, CARD_PAD, CONTROL_H, CONTROL_RADIUS, FIGURE_SIZE, HEADER_GAP, HEADER_H,
@@ -172,10 +172,10 @@ pub(super) fn control(rest: Option<Rest>, radius: f32) -> Node {
     }
 }
 
-/// What a control rests on: raised glass, or the accent's tint while `active`.
+/// What a control rests on: raised glass, lit in the accent while `active`.
 pub(super) fn resting(active: bool) -> Rest {
     if active {
-        Rest::Fill(surface_fill(true))
+        Rest::Lit(ACCENT)
     } else {
         Rest::Raised
     }
@@ -1024,7 +1024,7 @@ impl Blocks<'_, '_> {
         let tabs = if views.tabs.is_empty() {
             div()
         } else {
-            tabs(views.tabs, views.selected, views.on_select)
+            self.strip(views.tabs, views.selected, views.on_select, false)
         };
         let back = views.back.map(|handler| {
             control(None, CONTROL_RADIUS)
@@ -1390,17 +1390,23 @@ impl Blocks<'_, '_> {
         }
         let incoming = if dealt { 1.0 - swap } else { 0.0 };
         covers.push(
-            cover(view.cover.clone(), tint, art_side, art_radius, art_side * 0.32)
-                .absolute()
-                .left(art_at + dir * DEAL_FROM * incoming)
-                .top(art_at)
-                .casts(art_radius)
-                .glows(
-                    tinted(tint, alpha(ART_GLOW_ALPHA / 255.0 * lit * open)),
-                    art_radius,
-                )
-                .turned((dir * DEAL_TURN * incoming).to_radians())
-                .opacity(lerp(PAUSED_ART, 1.0, lit)),
+            cover(
+                view.cover.clone(),
+                tint,
+                art_side,
+                art_radius,
+                art_side * 0.32,
+            )
+            .absolute()
+            .left(art_at + dir * DEAL_FROM * incoming)
+            .top(art_at)
+            .casts(art_radius)
+            .glows(
+                tinted(tint, alpha(ART_GLOW_ALPHA / 255.0 * lit * open)),
+                art_radius,
+            )
+            .turned((dir * DEAL_TURN * incoming).to_radians())
+            .opacity(lerp(PAUSED_ART, 1.0, lit)),
         );
 
         let leaving = view.leaving;
@@ -1424,8 +1430,7 @@ impl Blocks<'_, '_> {
                 .color(tone);
             match old.filter(|_| swap < 1.0) {
                 Some(old) => {
-                    let share = ((swap - index as f32 * LINE_STAGGER)
-                        / (1.0 - 2.0 * LINE_STAGGER))
+                    let share = ((swap - index as f32 * LINE_STAGGER) / (1.0 - 2.0 * LINE_STAGGER))
                         .clamp(0.0, 1.0);
                     holder
                         .child(
@@ -1594,10 +1599,7 @@ impl Blocks<'_, '_> {
             );
 
         let shown = |toggled: &Option<Toggle>| if toggled.is_some() { 1.0 - live } else { 0.0 };
-        let (shuffle_w, repeat_w) = (
-            TOGGLE * shown(&view.shuffle),
-            TOGGLE * shown(&view.repeat),
-        );
+        let (shuffle_w, repeat_w) = (TOGGLE * shown(&view.shuffle), TOGGLE * shown(&view.repeat));
         let gap_by = |side: f32| GAP * (side / TOGGLE);
         let total = shuffle_w
             + gap_by(shuffle_w)
@@ -1628,7 +1630,11 @@ impl Blocks<'_, '_> {
         x += 38.0 + GAP;
         let play_x = x;
         x += 48.0 + GAP;
-        controls.push(placed(round(view.next, 38.0, None, TEXT, view.on_next), x, 38.0));
+        controls.push(placed(
+            round(view.next, 38.0, None, TEXT, view.on_next),
+            x,
+            38.0,
+        ));
         x += 38.0 + gap_by(repeat_w);
         if let Some(toggled) = view.repeat {
             controls.push(placed(toggle(toggled, tint, repeat_w), x, repeat_w));
@@ -1645,7 +1651,11 @@ impl Blocks<'_, '_> {
             .left(play_mid.0 - play_side / 2.0)
             .top(play_mid.1 - play_side / 2.0)
             .size(play_side)
-            .child(play_glyph(view.paused, (play_side * 0.42).round(), glyph_tint))
+            .child(play_glyph(
+                view.paused,
+                (play_side * 0.42).round(),
+                glyph_tint,
+            ))
             .on_click(view.on_play);
 
         let wash = lerp(PAUSED_GLOW_ALPHA, GLOW_ALPHA, lit) / 255.0 * open;
@@ -1678,14 +1688,19 @@ impl Blocks<'_, '_> {
             .child(text(view.caption).nowrap());
         let rows_top = caption_h + card_h + ROW_GAP;
         let count = view.stopped.len() as f32;
-        let rows = view.stopped.into_iter().filter(|_| fold > GONE).enumerate().map(|(index, row)| {
-            stopped_row(row)
-                .absolute()
-                .left(0.0)
-                .w(width)
-                .top(rows_top + index as f32 * (ROW_H + ROW_GAP) + ROW_RISE * open)
-                .opacity(fold)
-        });
+        let rows = view
+            .stopped
+            .into_iter()
+            .filter(|_| fold > GONE)
+            .enumerate()
+            .map(|(index, row)| {
+                stopped_row(row)
+                    .absolute()
+                    .left(0.0)
+                    .w(width)
+                    .top(rows_top + index as f32 * (ROW_H + ROW_GAP) + ROW_RISE * open)
+                    .opacity(fold)
+            });
         div()
             .w(width)
             .h(caption_h + card_h + count * (ROW_H + ROW_GAP) * fold)
@@ -1706,12 +1721,15 @@ impl Blocks<'_, '_> {
         let mut pill_w = 0.0;
         let mut x = 0.0;
         for (index, tab) in labels.into_iter().enumerate() {
-            let label = self
-                .painting
-                .painter
-                .line(&tab.label, SMALL_SIZE, SEMIBOLD, self.painting.scale)
-                .width
-                .ceil();
+            let label = if tab.glyph.is_some() {
+                STRIP_GLYPH
+            } else {
+                self.painting
+                    .painter
+                    .line(&tab.label, SMALL_SIZE, SEMIBOLD, self.painting.scale)
+                    .width
+                    .ceil()
+            };
             let count = tab.count.as_ref().map(|count| {
                 self.painting
                     .painter
@@ -1729,6 +1747,7 @@ impl Blocks<'_, '_> {
             }
             x += width + STRIP_TAB_GAP;
             let select = on_select.clone();
+            let tint = if picked { TEXT } else { SUBTEXT1 };
             let mut node = control(None, ROW_RADIUS)
                 .flex_none()
                 .w(width)
@@ -1736,7 +1755,7 @@ impl Blocks<'_, '_> {
                 .gap(COUNT_GAP)
                 .text_size(SMALL_SIZE)
                 .weight(SEMIBOLD)
-                .color(if picked { TEXT } else { SUBTEXT1 })
+                .color(tint)
                 .when(picked, Node::unlit)
                 .children(tab.dot.map(|tint| {
                     div()
@@ -1744,8 +1763,11 @@ impl Blocks<'_, '_> {
                         .flex_none()
                         .mr(STRIP_DOT_GAP - COUNT_GAP)
                         .bg(color(tint), PILL)
-                }))
-                .child(text(tab.label.clone()).nowrap());
+                }));
+            node = match tab.glyph {
+                Some(path) => node.child(glyph(path, STRIP_GLYPH, tint)).tip(tab.label),
+                None => node.child(text(tab.label).nowrap()),
+            };
             if let Some(count) = tab.count {
                 node = node.child(
                     div()
@@ -2012,7 +2034,7 @@ fn button_node(button: Button) -> Node {
     let (rest, tint) = match (button.bare, lit) {
         (true, true) => (None, ACCENT),
         (true, false) => (None, default_fg),
-        (false, true) => (Some(resting(true)), ACCENT),
+        (false, true) => (Some(resting(true)), lifted(ACCENT)),
         (false, false) => (Some(Rest::Raised), default_fg),
     };
     let side = if button.bare { HEADER_H } else { ICON_BUTTON };
@@ -2124,10 +2146,7 @@ fn tabs(
         .left(pill_at)
         .w(tab_w)
         .h(HEADER_H)
-        .depth(
-            Depth::Raised(tinted(TINT, TABS_BASE_ALPHA)),
-            ROW_RADIUS,
-        )
+        .depth(Depth::Raised(tinted(TINT, TABS_BASE_ALPHA)), ROW_RADIUS)
         .chosen_glass(ROW_RADIUS)
         .eases(Easing::Edge { right: false }, pill_at, PILL_SPRING)
         .eases(Easing::Edge { right: true }, pill_at + tab_w, PILL_SPRING);
@@ -3207,7 +3226,13 @@ fn cover(cover: Cover, tint: u32, side: f32, radius: f32, glyph_side: f32) -> No
 }
 
 /// A round transport button: raised glass, filled with `fill` instead, or dim without an action.
-fn round(path: Option<PathBuf>, size: f32, fill: Option<u32>, tint: u32, action: Option<Handler>) -> Node {
+fn round(
+    path: Option<PathBuf>,
+    size: f32,
+    fill: Option<u32>,
+    tint: u32,
+    action: Option<Handler>,
+) -> Node {
     const GLYPH_SHARE: f32 = 0.42;
     let mark = path.map(|path| glyph(path, (size * GLYPH_SHARE).round(), tint));
     match action {
@@ -3226,9 +3251,7 @@ fn round(path: Option<PathBuf>, size: f32, fill: Option<u32>, tint: u32, action:
             .items_center()
             .justify_center()
             .bg(tinted(TINT, PLAYER_OFF_ALPHA), PILL)
-            .children(
-                mark.map(|mark| mark.opacity(PLAYER_OFF_OPACITY)),
-            ),
+            .children(mark.map(|mark| mark.opacity(PLAYER_OFF_OPACITY))),
     }
 }
 
@@ -3240,26 +3263,24 @@ fn toggle(toggle: Toggle, tint: u32, side: f32) -> Node {
     let on = toggle.on.clamp(0.0, 1.0);
     let mark = crate::theme::mix(TEXT, tint, on);
     let alpha = (f32::from(PLAYER_ON_ALPHA) * on).round() as u8;
-    let corner = toggle.corner.filter(|(_, grown)| *grown > 0.01).map(|(words, grown)| {
-        div()
-            .absolute()
-            .right(6.0 * share)
-            .bottom(4.0 * share)
-            .text_size(CORNER_SIZE * grown * share)
-            .weight(BOLD)
-            .color(tint)
-            .opacity(grown)
-            .child(text(words).nowrap())
-    });
+    let corner = toggle
+        .corner
+        .filter(|(_, grown)| *grown > 0.01)
+        .map(|(words, grown)| {
+            div()
+                .absolute()
+                .right(6.0 * share)
+                .bottom(4.0 * share)
+                .text_size(CORNER_SIZE * grown * share)
+                .weight(BOLD)
+                .color(tint)
+                .opacity(grown)
+                .child(text(words).nowrap())
+        });
     control(Some(Rest::Raised), PILL)
         .size(side)
         .flex_none()
-        .child(
-            div()
-                .absolute()
-                .inset(0.0)
-                .bg(tinted(tint, alpha), PILL),
-        )
+        .child(div().absolute().inset(0.0).bg(tinted(tint, alpha), PILL))
         .children(toggle.glyph.map(|path| glyph(path, 16.0 * share, mark)))
         .children(corner)
         .tip(toggle.label)
@@ -3693,7 +3714,7 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
             let tint = own.unwrap_or(if labelled { TEXT } else { SUBTEXT1 });
             let lit = button.active;
             let rest = match (lit, own) {
-                (true, Some(own)) => Rest::Fill(color(own)),
+                (true, Some(own)) => Rest::Lit(own),
                 (true, None) => resting(true),
                 (false, Some(own)) if labelled => Rest::Fill(tinted(own, ACCENT_TINT_ALPHA)),
                 (false, _) => Rest::Raised,
@@ -3701,10 +3722,8 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
             let edge = own
                 .filter(|_| labelled && !lit)
                 .map(|own| tinted(own, CARD_BORDER_ALPHA));
-            let shown = if lit && own.is_some() {
-                ON_ACCENT
-            } else if lit {
-                ACCENT
+            let shown = if lit {
+                lifted(own.unwrap_or(ACCENT))
             } else {
                 tint
             };

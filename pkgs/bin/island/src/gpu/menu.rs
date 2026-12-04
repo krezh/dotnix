@@ -630,7 +630,12 @@ impl Menu {
                 }
                 if !self.current().children.is_empty() {
                     out.push(Sprite::shape(
-                        [x + PAD, bottom + PAD + STRIP_H + 4.0, width - 2.0 * PAD, 1.0],
+                        [
+                            x + PAD,
+                            bottom + PAD + STRIP_H + 4.0,
+                            width - 2.0 * PAD,
+                            1.0,
+                        ],
                         tinted(SURFACE1, CONTROL_ALPHA),
                         0.0,
                         2.0,

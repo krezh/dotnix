@@ -51,8 +51,14 @@ fn the_light_sits_over_the_active_workspace() {
 #[test]
 fn switching_glides_the_light_to_the_new_workspace() {
     let mut track = Track::default();
-    track.update(Some(&monitor(&[(1, true, false), (2, true, false)], 1)), false);
-    track.update(Some(&monitor(&[(1, true, false), (2, true, false)], 2)), true);
+    track.update(
+        Some(&monitor(&[(1, true, false), (2, true, false)], 1)),
+        false,
+    );
+    track.update(
+        Some(&monitor(&[(1, true, false), (2, true, false)], 2)),
+        true,
+    );
     assert_eq!(track.rim().unwrap().light, (0.0, 1.0));
     assert!(!track.is_settled());
     settle(&mut track);
@@ -62,7 +68,10 @@ fn switching_glides_the_light_to_the_new_workspace() {
 #[test]
 fn one_workspace_hides_the_rim() {
     let mut track = Track::default();
-    track.update(Some(&monitor(&[(1, true, false), (2, true, false)], 1)), false);
+    track.update(
+        Some(&monitor(&[(1, true, false), (2, true, false)], 1)),
+        false,
+    );
     track.update(Some(&monitor(&[(1, true, false)], 1)), true);
     settle(&mut track);
     let rim = track.rim().unwrap();
@@ -73,7 +82,10 @@ fn one_workspace_hides_the_rim() {
 #[test]
 fn an_urgent_workspace_pulses_slowly() {
     let mut track = Track::default();
-    track.update(Some(&monitor(&[(1, true, false), (2, true, true)], 1)), false);
+    track.update(
+        Some(&monitor(&[(1, true, false), (2, true, true)], 1)),
+        false,
+    );
     assert_eq!(track.rim().unwrap().lengths[1].tone, Tone::Alarm);
     assert!(!track.is_settled());
     assert!(track.is_drifting());

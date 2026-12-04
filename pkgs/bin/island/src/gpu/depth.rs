@@ -23,7 +23,7 @@ const BUTTON_LIGHT_ALPHA: u8 = 0x17;
 #[derive(Clone, Copy)]
 pub enum Depth {
     /// A strip's track: a groove with a shade inside its top edge, a dark ring and a light line
-    /// under its bottom edge.
+    /// round its edge.
     Sunken,
     /// What is picked in a strip, standing on the track with this under its glass, so the groove
     /// does not show through. The glass gives it its light along the top.
@@ -40,13 +40,15 @@ impl Depth {
     /// Drawn before the shape's fill.
     pub fn under(self, rect: [f32; 4], radius: f32) -> Vec<Sprite> {
         match self {
-            Self::Sunken => vec![Sprite::drop_shadow(
-                rect,
-                tinted(TINT, LIP_ALPHA),
-                radius,
-                LINE_SIGMA,
-                1.0,
-            )],
+            Self::Sunken => {
+                let [x, y, w, h] = rect;
+                vec![Sprite::ring(
+                    [x - 1.0, y - 1.0, w + 2.0, h + 2.0],
+                    tinted(TINT, LIP_ALPHA),
+                    radius + 1.0,
+                    2.0,
+                )]
+            }
             Self::Raised(base) => vec![
                 Sprite::drop_shadow(rect, black(FAR_SHADOW), radius, FAR_SIGMA, FAR_DROP),
                 Sprite::drop_shadow(rect, black(NEAR_SHADOW), radius, NEAR_SIGMA, 1.0),

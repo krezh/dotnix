@@ -27,15 +27,13 @@ impl From<String> for Failure {
 
 pub(super) use claude::redeem;
 
-/// `renew` is the Claude Code command that renews an expired Claude login.
 pub(super) fn fetch(
     source: Source,
-    renew: &str,
     publish_cached: impl FnOnce(Option<String>, Option<Provider>),
 ) -> Result<SourceReport, Failure> {
     match source {
         Source::Omp => omp::fetch().map_err(Failure::from),
-        Source::Claude => claude::fetch(renew, publish_cached),
+        Source::Claude => claude::fetch(publish_cached),
     }
 }
 

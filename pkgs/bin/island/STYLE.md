@@ -52,9 +52,11 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A card (`card_surface()`, and a switch tile) is glass at rest on a darker fill, through `.card()`:
   a light tint fading down it, a fine rim and a shine along its top, over a crust layer, lifted off
   the panel by one even shadow its own size. No outline outside it.
-- A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is the same glass,
-  stronger, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active, it
-  takes the accent's tint instead.
+- A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is nearly clear
+  glass on a thin crust layer, so it reads over a light wallpaper: its rim and the light along its
+  top carry it, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active or
+  the main action, it is the same glass lit in its colour, the accent unless it has its own
+  (`Rest::Lit`), its words that colour lightened (`theme::lifted`). Never a solid fill.
 - A dropdown's chip ends in a chevron. Its list grows out of the chip as the chip's own glass, easing
   to a slightly lighter tint over the panel's surface, with a deeper shadow. The chosen row is still
   gray glass (`chosen()`) with white words and a check; the pointer's blue glass glides over the rest.
