@@ -5,7 +5,7 @@
 let
   pname = "kopiur";
   # renovate: datasource=github-releases depName=home-operations/kopiur
-  version = "0.11.3";
+  version = "0.11.4";
 
   selectSystem =
     attrs:
@@ -20,7 +20,7 @@ let
   };
 
   hash = selectSystem {
-    x86_64-linux = "sha256-5qpZhyhGx2xT7GShIOBit3khKZHK+tygA/Ex7KCLhHU=";
+    x86_64-linux = "sha256-FQ6Tk3kxdsu5J2DsoZT/XU6m6lg9NLMGKh3r26gSGvQ=";
     aarch64-linux = "sha256-d7HE3mHWmAb7Md7hzQ8wItokKUFGIAlH57R8PjHUWjk=";
     x86_64-darwin = "sha256-MA799tgJpMaEwgvZVRHVPKu5rYOgoeYA8+gdeHy7wGI=";
     aarch64-darwin = "sha256-ISsxEvzez1F/+aYAOcTS/fajRUM4JB4CqBBSA8sp2dg=";
