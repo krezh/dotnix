@@ -41,6 +41,7 @@ fn atlas(device: &wgpu::Device, side: u32) -> (wgpu::Texture, wgpu::TextureView)
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8Unorm,
+        texture_binding_view_dimension: None,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1206,7 +1207,6 @@ impl Gpu {
         .map_err(|error| format!("no graphics adapter: {error}"))?;
         info!(adapter = adapter.get_info().name, "drawing with wgpu");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))

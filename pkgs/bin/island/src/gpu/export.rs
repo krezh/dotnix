@@ -25,12 +25,8 @@ pub struct Images {
 
 impl Images {
     pub fn offer(device: &wgpu::Device, queue: &wgpu::Queue) {
-        let exporter = device
-            .features()
-            .contains(wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF)
-            // Only reads what the device supports.
-            .then(|| unsafe { Exporter::new(device) })
-            .flatten();
+        // Only reads what the device supports.
+        let exporter = unsafe { Exporter::new(device) };
         share::offer(Box::new(Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -71,6 +67,7 @@ impl share::Maker for Images {
             format: wgpu::TextureFormat::Bgra8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         self.queue.write_texture(
             texture.as_image_copy(),
@@ -100,6 +97,17 @@ impl Exporter {
     /// Uses the device's own Vulkan handles only to ask what it supports.
     unsafe fn new(device: &wgpu::Device) -> Option<Self> {
         let hal = unsafe { device.as_hal::<Vulkan>() }?;
+        let enabled = hal.enabled_device_extensions();
+        if ![
+            khr::external_memory_fd::NAME,
+            ext::external_memory_dma_buf::NAME,
+            ext::image_drm_format_modifier::NAME,
+        ]
+        .iter()
+        .all(|name| enabled.contains(name))
+        {
+            return None;
+        }
         let raw = hal.raw_device();
         let instance = hal.shared_instance().raw_instance();
         let physical = hal.raw_physical_device();
@@ -268,6 +276,7 @@ impl Exporter {
                     usage: wgpu::wgt::TextureUses::RESOURCE,
                     memory_flags: wgpu::hal::MemoryFlags::empty(),
                     view_formats: Vec::new(),
+                    texture_binding_view_dimension: None,
                 },
                 None,
                 TextureMemory::Dedicated(memory),
@@ -288,8 +297,10 @@ impl Exporter {
                     format: wgpu::TextureFormat::Bgra8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::wgt::TextureUses::UNINITIALIZED,
+                true,
             )
         };
         Ok(Shared {
