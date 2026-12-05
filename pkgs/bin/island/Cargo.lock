@@ -1060,7 +1060,7 @@ dependencies = [
  "libc",
  "libpulse-binding",
  "molt-core",
- "naga 31.0.0",
+ "naga 31.0.1",
  "notify",
  "pollster",
  "raw-window-handle",
@@ -1369,9 +1369,9 @@ dependencies = [
 
 [[package]]
 name = "naga"
-version = "31.0.0"
+version = "31.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa4d35b47f75bd73acdbb3e40206440eed51735fd239734e11fae6e39fd9f55c"
+checksum = "17ba9a16a6cd50901d4f029de1ad351bd014bcc23d883c66f1911b0f27b7f508"
 dependencies = [
  "arrayvec",
  "bit-set 0.11.1",
