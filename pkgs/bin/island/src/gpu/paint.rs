@@ -420,7 +420,12 @@ fn halved(rgba: &[u8], side: usize) -> Vec<u8> {
 /// A symbol's coverage, drawn twice the size and halved so its curves come out smooth.
 fn symbol_coverage(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     let text = String::from_utf8_lossy(bytes).replace("currentColor", "#ffffff");
-    let tree = usvg::Tree::from_data(text.as_bytes(), &usvg::Options::default()).ok()?;
+    let tree = usvg::Tree::from_data(
+        text.as_bytes(),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .ok()?;
     let size = tree.size();
     let detailed = side * 2;
     let mut pixmap = tiny_skia::Pixmap::new(detailed, detailed)?;
