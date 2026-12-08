@@ -96,7 +96,12 @@ pub fn decode(path: &Path) -> Option<RgbaImage> {
             .ok()
             .map(|image| image.to_rgba8());
     }
-    let tree = usvg::Tree::from_data(&std::fs::read(path).ok()?, &usvg::Options::default()).ok()?;
+    let tree = usvg::Tree::from_data(
+        &std::fs::read(path).ok()?,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .ok()?;
     let size = tree.size();
     let (width, height) = (size.width() * SVG_DETAIL, size.height() * SVG_DETAIL);
     let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)?;
