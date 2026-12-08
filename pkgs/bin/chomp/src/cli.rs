@@ -119,6 +119,9 @@ pub struct Args {
     #[arg(long, hide = true, requires = "recording_service")]
     pub recording_output: Option<PathBuf>,
 
+    #[arg(long, hide = true, requires = "recording_service")]
+    pub recording_mode: Option<crate::capture::RecordingMode>,
+
     /// Zipline server URL (overrides config)
     #[arg(long, short = 'u')]
     pub zipline_url: Option<String>,

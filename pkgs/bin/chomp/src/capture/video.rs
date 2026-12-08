@@ -8,7 +8,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use wayland_client::Connection;
 
-use super::video_ipc::{self, RecordingCommand, RecordingListener, RecordingReply};
+use super::video_ipc::{
+    self, RecordingCommand, RecordingListener, RecordingMode, RecordingReply, RecordingStatus,
+    RecordingTarget,
+};
 use crate::cli::{RecordingOptions, Settings};
 use crate::compositor::{
     Screencopy, get_outputs,
@@ -21,12 +24,12 @@ const TARGET_BITS_PER_PIXEL: f64 = 0.35;
 const MIN_BITRATE_MB: u64 = 5;
 const MAX_BITRATE_MB: u64 = 25;
 
-pub fn recording(_settings: &Settings) -> Result<Option<PathBuf>> {
+pub fn recording(_settings: &Settings) -> Result<Option<RecordingStatus>> {
     if !video_ipc::socket_exists()? {
         return Ok(None);
     }
     match video_ipc::request(RecordingCommand::Status)? {
-        RecordingReply::Status { output, .. } => Ok(Some(output)),
+        RecordingReply::Status(status) => Ok(Some(status)),
         RecordingReply::Stopped { .. } => {
             anyhow::bail!("Recorder returned an invalid status reply")
         }
@@ -42,22 +45,24 @@ pub fn stop_recording(_settings: &Settings) -> Result<StoppedRecording> {
     anyhow::ensure!(video_ipc::socket_exists()?, "No recording active");
     match video_ipc::request(RecordingCommand::Stop)? {
         RecordingReply::Stopped { output, clipboard } => Ok(StoppedRecording { output, clipboard }),
-        RecordingReply::Status { .. } => anyhow::bail!("Recorder returned an invalid stop reply"),
+        RecordingReply::Status(_) => anyhow::bail!("Recorder returned an invalid stop reply"),
     }
 }
 
 pub fn start_recording(
     settings: &Settings,
+    mode: RecordingMode,
     geometry: Option<&str>,
     monitor: Option<&str>,
     output_file: &Path,
     to_clipboard: bool,
 ) -> Result<()> {
     if video_ipc::socket_exists()? {
-        if let Ok(RecordingReply::Status { output, .. }) =
-            video_ipc::request(RecordingCommand::Status)
-        {
-            anyhow::bail!("A recording is already active at {}", output.display());
+        if let Ok(RecordingReply::Status(status)) = video_ipc::request(RecordingCommand::Status) {
+            anyhow::bail!(
+                "A recording is already active at {}",
+                status.output.display()
+            );
         }
     }
 
@@ -68,6 +73,8 @@ pub fn start_recording(
         .arg("--recording-service")
         .arg("--recording-output")
         .arg(&output_file)
+        .arg("--recording-mode")
+        .arg(mode.as_str())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     if let Some(cursor) = settings.cursor {
@@ -93,14 +100,15 @@ pub fn start_recording(
         {
             anyhow::bail!("Native recorder exited during startup with {status}");
         }
-        if let Ok(RecordingReply::Status { output, .. }) =
-            video_ipc::request(RecordingCommand::Status)
-        {
-            if output == output_file {
+        if let Ok(RecordingReply::Status(status)) = video_ipc::request(RecordingCommand::Status) {
+            if status.output == output_file {
                 return Ok(());
             }
             let _ = child.kill();
-            anyhow::bail!("A recording is already active at {}", output.display());
+            anyhow::bail!(
+                "A recording is already active at {}",
+                status.output.display()
+            );
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -112,22 +120,28 @@ pub fn start_recording(
 
 pub fn run_recording_service(
     settings: Settings,
+    mode: RecordingMode,
     geometry: Option<String>,
     monitor: Option<String>,
     output: PathBuf,
 ) -> Result<()> {
     let connection = Connection::connect_to_env().context("Failed to connect to Wayland")?;
     let outputs = get_outputs(&connection)?;
-    let target = match (geometry, monitor) {
+    let target = match (geometry, &monitor) {
         (Some(geometry), None) => Rect::from_geometry_string(&geometry)?,
         (None, Some(monitor)) => {
             outputs
                 .iter()
-                .find(|output| output.name == monitor)
+                .find(|output| &output.name == monitor)
                 .with_context(|| format!("Output {monitor} was not found"))?
                 .logical
         }
         _ => anyhow::bail!("The native recorder requires one geometry or output"),
+    };
+    let recording_target = RecordingTarget {
+        mode,
+        geometry: target.to_geometry_string(),
+        monitor,
     };
     let covering = find_outputs_for_rect(&outputs, target)?;
     if covering.len() == 1
@@ -140,15 +154,36 @@ pub fn run_recording_service(
             overlap.width,
             overlap.height,
         );
-        match record_dmabuf(&connection, output_info, local, &settings, &output) {
+        match record_dmabuf(
+            &connection,
+            output_info,
+            local,
+            &settings,
+            &output,
+            recording_target.clone(),
+        ) {
             Ok(()) => Ok(()),
             Err(error) => {
                 log::warn!("DMA-BUF recording unavailable, using SHM capture: {error:#}");
-                record_composited(&connection, &outputs, target, &settings, &output)
+                record_composited(
+                    &connection,
+                    &outputs,
+                    target,
+                    &settings,
+                    &output,
+                    recording_target,
+                )
             }
         }
     } else {
-        record_composited(&connection, &outputs, target, &settings, &output)
+        record_composited(
+            &connection,
+            &outputs,
+            target,
+            &settings,
+            &output,
+            recording_target,
+        )
     }
 }
 
@@ -158,6 +193,7 @@ fn record_dmabuf(
     local: Rect,
     settings: &Settings,
     output: &Path,
+    recording_target: RecordingTarget,
 ) -> Result<()> {
     let mut capture = VideoCapture::new(connection, settings.recording.cursor)?;
     let (width, height, fourcc) = capture.probe_region(&output_info.output, local)?;
@@ -176,10 +212,11 @@ fn record_dmabuf(
         Path::new(&settings.replay.dri_device),
     )?;
     let mut writer = VideoWriter::new(output, encoder.parameters(), encoder.time_base())?;
-    let control = RecordingListener::bind()?;
+    let control =
+        RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
     let mut stop_client = loop {
-        if let Some(client) = control.poll(output, settings.request.to_clipboard())? {
+        if let Some(client) = control.poll()? {
             break client;
         }
         let started = Instant::now();
@@ -205,6 +242,7 @@ fn record_composited(
     target: Rect,
     settings: &Settings,
     output: &Path,
+    recording_target: RecordingTarget,
 ) -> Result<()> {
     let mut capture = Screencopy::new(connection, settings.recording.cursor)?;
     let first = super::capture_region(&mut capture, outputs, target)?;
@@ -223,12 +261,13 @@ fn record_composited(
         Path::new(&settings.replay.dri_device),
     )?;
     let mut writer = VideoWriter::new(output, encoder.parameters(), encoder.time_base())?;
-    let control = RecordingListener::bind()?;
+    let control =
+        RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
     let epoch = Instant::now();
     writer.write(encoder.encode_image(&first, 0)?)?;
     let mut stop_client = loop {
-        if let Some(client) = control.poll(output, settings.request.to_clipboard())? {
+        if let Some(client) = control.poll()? {
             break client;
         }
         let started = Instant::now();

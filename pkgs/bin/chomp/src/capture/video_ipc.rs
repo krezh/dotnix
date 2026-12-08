@@ -6,9 +6,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const PROTOCOL_VERSION: u16 = 1;
+const PROTOCOL_VERSION: u16 = 2;
 const MAX_MESSAGE_SIZE: usize = 64 * 1024;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -18,14 +18,44 @@ pub enum RecordingCommand {
     Stop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingMode {
+    Area,
+    Window,
+    Screen,
+}
+
+impl RecordingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::Window => "window",
+            Self::Screen => "screen",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingTarget {
+    pub mode: RecordingMode,
+    pub geometry: String,
+    pub monitor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingStatus {
+    pub output: PathBuf,
+    pub clipboard: bool,
+    pub started_at_ms: u64,
+    #[serde(flatten)]
+    pub target: RecordingTarget,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordingReply {
-    Status {
-        output: PathBuf,
-        #[serde(default)]
-        clipboard: bool,
-    },
+    Status(RecordingStatus),
     Stopped {
         output: PathBuf,
         #[serde(default)]
@@ -83,10 +113,11 @@ pub fn request(command: RecordingCommand) -> Result<RecordingReply> {
 pub struct RecordingListener {
     listener: UnixListener,
     path: PathBuf,
+    status: RecordingStatus,
 }
 
 impl RecordingListener {
-    pub fn bind() -> Result<Self> {
+    pub fn bind(output: &Path, clipboard: bool, target: RecordingTarget) -> Result<Self> {
         let path = socket_path()?;
         let directory = path
             .parent()
@@ -113,17 +144,30 @@ impl RecordingListener {
             .with_context(|| format!("Failed to bind {}", path.display()))?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
-        Ok(Self { listener, path })
+        let started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .context("System clock is before the Unix epoch")?
+            .as_millis() as u64;
+        Ok(Self {
+            listener,
+            path,
+            status: RecordingStatus {
+                output: output.to_path_buf(),
+                clipboard,
+                started_at_ms,
+                target,
+            },
+        })
     }
 
-    pub fn poll(&self, output: &Path, clipboard: bool) -> Result<Option<UnixStream>> {
+    pub fn poll(&self) -> Result<Option<UnixStream>> {
         let (mut stream, _) = match self.listener.accept() {
             Ok(client) => client,
             Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(None),
             Err(error) => return Err(error).context("Failed to accept recording client"),
         };
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let result = self.handle(&mut stream, output, clipboard);
+        let result = self.handle(&mut stream);
         match result {
             Ok(Some(stream)) => Ok(Some(stream)),
             Ok(None) => Ok(None),
@@ -134,12 +178,7 @@ impl RecordingListener {
         }
     }
 
-    fn handle(
-        &self,
-        stream: &mut UnixStream,
-        output: &Path,
-        clipboard: bool,
-    ) -> Result<Option<UnixStream>> {
+    fn handle(&self, stream: &mut UnixStream) -> Result<Option<UnixStream>> {
         let credentials =
             getsockopt(&*stream, PeerCredentials).context("Failed to inspect recording client")?;
         let current_uid = unsafe { libc::geteuid() };
@@ -149,13 +188,7 @@ impl RecordingListener {
         );
         match read_request(stream)? {
             RecordingCommand::Status => {
-                write_reply(
-                    stream,
-                    Ok(RecordingReply::Status {
-                        output: output.to_path_buf(),
-                        clipboard,
-                    }),
-                )?;
+                write_reply(stream, Ok(RecordingReply::Status(self.status.clone())))?;
                 Ok(None)
             }
             RecordingCommand::Stop => Ok(Some(stream.try_clone()?)),
@@ -233,3 +266,7 @@ fn read_message<T: for<'de> Deserialize<'de>>(stream: &mut UnixStream) -> Result
     stream.read_exact(&mut payload)?;
     serde_json::from_slice(&payload).context("Failed to decode recording IPC message")
 }
+
+#[cfg(test)]
+#[path = "video_ipc_test.rs"]
+mod tests;

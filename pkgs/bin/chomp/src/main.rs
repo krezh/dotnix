@@ -77,6 +77,7 @@ fn main() -> Result<()> {
     let recording_geometry = args.recording_geometry.clone();
     let recording_monitor = args.recording_monitor.clone();
     let recording_output = args.recording_output.clone();
+    let recording_mode = args.recording_mode;
     let settings = args.resolve(config);
 
     env_logger::Builder::from_default_env()
@@ -94,6 +95,7 @@ fn main() -> Result<()> {
     if recording_service {
         return capture::run_recording_service(
             settings,
+            recording_mode.context("--recording-mode is required")?,
             recording_geometry,
             recording_monitor,
             recording_output.context("--recording-output is required")?,
@@ -225,10 +227,22 @@ fn handle_upload(settings: &Settings, file_path: &Path, notifier: &ui::Notifier)
 /// Handles --status flag to show recording status.
 fn handle_status(settings: &Settings) -> Result<()> {
     match capture::recording(settings)? {
-        Some(file) => {
+        Some(status) => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis() as u64)
+                .unwrap_or(status.started_at_ms);
+            let elapsed = now_ms.saturating_sub(status.started_at_ms) / 1000;
             println!("🔴 Recording in progress");
-            println!("📁 Output: {}", file.display());
-            println!("Run chomp -m video-<mode> to stop");
+            println!("📁 Output: {}", status.output.display());
+            println!(
+                "⏱️ Elapsed: {:02}:{:02}:{:02}",
+                elapsed / 3600,
+                elapsed / 60 % 60,
+                elapsed % 60
+            );
+            println!("🎯 Mode: {} ({})", status.target.mode.as_str(), status.target.geometry);
+            println!("Run chomp -m video-{} to stop", status.target.mode.as_str());
         }
         None => println!("⏹️ No recording active"),
     }
@@ -268,6 +282,12 @@ fn handle_video_mode(
     target_monitor: Option<&str>,
     to_clipboard: bool,
 ) -> Result<()> {
+    let recording_mode = match mode {
+        capture::CaptureMode::VideoArea => capture::RecordingMode::Area,
+        capture::CaptureMode::VideoWindow => capture::RecordingMode::Window,
+        capture::CaptureMode::VideoScreen => capture::RecordingMode::Screen,
+        _ => unreachable!(),
+    };
     let (geometry, monitor): (Option<String>, Option<String>) = match mode {
         capture::CaptureMode::VideoArea => match pre_geometry.take() {
             Some(geo) => (Some(geo), None),
@@ -301,18 +321,14 @@ fn handle_video_mode(
 
     capture::start_recording(
         settings,
+        recording_mode,
         geometry.as_deref(),
         monitor.as_deref(),
         &output_file,
         to_clipboard,
     )?;
 
-    let mode_name = match mode {
-        capture::CaptureMode::VideoArea => "area",
-        capture::CaptureMode::VideoWindow => "window",
-        capture::CaptureMode::VideoScreen => "screen",
-        _ => unreachable!(),
-    };
+    let mode_name = recording_mode.as_str();
 
     notifier.send_info(&format!("Recording {}, run again to stop", mode_name));
     println!(
