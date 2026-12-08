@@ -15,6 +15,7 @@ pub use screenshot::{
     save_captured_image,
 };
 pub use video::{recording, run_recording_service, start_recording, stop_recording};
+pub use video_ipc::RecordingMode;
 
 use anyhow::{Context, Result};
 

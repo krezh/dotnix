@@ -28,10 +28,10 @@
         enable = true;
         package = opencodeWrapped;
 
-        tui = {
-          scroll_speed = 3;
-          scroll_acceleration = {
-            enabled = true;
+        cli = {
+          scroll = {
+            speed = 3;
+            acceleration = true;
           };
         };
 
