@@ -5,16 +5,16 @@
 pkgs.rustPlatform.buildRustPackage rec {
   pname = "sofka";
   # renovate: datasource=github-releases depName=nklmilojevic/sofka
-  version = "0.43.0";
+  version = "0.44.0";
 
   src = pkgs.fetchFromGitHub {
     owner = "nklmilojevic";
     repo = "sofka";
     tag = "v${version}";
-    hash = "sha256-ZBmEl8SvCCp5hYhOtORzxZMQtC0H+v/Aw/Fi51vwUlY=";
+    hash = "sha256-ApRfw6tgSV5kQKgM3YwlecU53XhEyNvvqWMdnoFo0fY=";
   };
 
-  cargoHash = "sha256-3Xi7v3V5zd/MRQx7mv/wkPf3M2mKFOe4wqALEC0V/bU=";
+  cargoHash = "sha256-6xG0lH/6zu6ycZYtuBqg4ET0NPcxzQ9eY+w8s9YgBEA=";
 
   nativeBuildInputs = [ pkgs.pkg-config ];
 
