@@ -140,7 +140,7 @@
     };
 
     kauth = {
-      url = "github:krezh/kauth/0.4.2";
+      url = "github:krezh/kauth/0.5.0";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         go-overlay.follows = "go-overlay";
