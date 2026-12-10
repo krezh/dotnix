@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 nix-changelog = { path = "../../nix-changelog", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
