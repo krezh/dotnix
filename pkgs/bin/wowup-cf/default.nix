@@ -5,10 +5,10 @@
 let
   pname = "wowup-cf";
   # renovate: datasource=github-releases depName=WowUp/WowUp.CF
-  version = "2.25.5";
+  version = "2.26.0";
   src = pkgs.fetchurl {
     url = "https://github.com/WowUp/WowUp.CF/releases/download/v${version}/WowUp-CF-${version}.AppImage";
-    hash = "sha256-OHeSxDwTWd3DXmeBAAoG/w/Dj7VXhdwCmn2X9PE6SDk=";
+    hash = "sha256-rJkYrVLZxqo06dvYH4MDQjiMmi0egqdpStIiHe3eDU4=";
   };
 
   appimageContents = pkgs.appimageTools.extract { inherit pname version src; };
