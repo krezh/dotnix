@@ -79,7 +79,7 @@ use crate::{
     key::{Key, Modifier},
     math::{color, smoothstep},
     menu::MenuNode,
-    merge::{MAX_DROPS, Merge},
+    merge::{MAX_DROPS, Merge, Split},
     panel::{Block, Handler, SharedString, Ui},
     panels,
     rim::Rim,
@@ -310,6 +310,10 @@ pub struct Island {
     carried: HashMap<Widget, (Drawn, bool)>,
     /// The droplets splitting off the bar, as the shader takes them.
     chain: Chain,
+    /// The same droplets, for the regions the compositor takes.
+    splits: Vec<Split>,
+    /// The drop of glass below a widget drawn this frame, as the shader takes it.
+    drip_shape: [f32; 4],
     last_frame: Option<Instant>,
     started: Instant,
     /// Panels still to be laid out unseen, so their first opening has its text and icons made;
@@ -459,6 +463,8 @@ impl Island {
             cache: HashMap::new(),
             carried: HashMap::new(),
             chain: NO_CHAIN,
+            splits: Vec::new(),
+            drip_shape: [0.0; 4],
             last_frame: None,
             started: Instant::now(),
             warm: None,
@@ -2109,6 +2115,8 @@ impl Island {
             self.placed.clear();
             self.bubble.unplace();
             self.chain = NO_CHAIN;
+            self.splits.clear();
+            self.drip_shape = [0.0; 4];
             return sprites;
         }
 
@@ -2125,10 +2133,12 @@ impl Island {
             .bubble
             .chain(body, self.look.bubble, room, (open, shaped), scale);
         self.chain = chain_of(&chain);
+        self.splits.clone_from(&chain);
         let drip = self.drip.take();
         if let Some(drip) = &drip {
             self.chain[2 * MAX_DROPS] = drip.shape;
         }
+        self.drip_shape = drip.as_ref().map_or([0.0; 4], |drip| drip.shape);
         let merge = merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
         let corner = (radius, power);
         if strength > 0.0 {
@@ -2825,14 +2835,13 @@ impl Island {
             .stand
             .regions(self.body, corner, self.scale)
             .unwrap_or_else(|| {
-                let whole = |rect: [f32; 4]| rect.map(|value| value.round() as i32);
-                let mut rows = match self.merge {
-                    Some(merge) => crate::merge::rows(self.body, corner, merge),
-                    None => crate::merge::region(whole(self.body), self.look.corner),
+                let dripping = self.drip_shape[2] > 0.01;
+                let rows = if self.merge.is_some() || !self.splits.is_empty() || dripping {
+                    let merge = self.merge.unwrap_or_default();
+                    crate::merge::rows(self.body, corner, merge, &self.splits, self.drip_shape)
+                } else {
+                    crate::merge::region(crate::merge::pixels_within(self.body), self.look.corner)
                 };
-                for rect in self.bubble.glass_rects() {
-                    rows.extend(crate::merge::region(whole(rect), corner));
-                }
                 let (x, y) = self.stand.shift(self.scale);
                 let (x, y) = (x.round() as i32, y.round() as i32);
                 let on_surface = |[left, top, w, h]: [i32; 4]| [left + x, top + y, w, h];

@@ -264,6 +264,8 @@ pub struct WarningsCard {
     pub empty: Option<&'static str>,
     pub toggle: Option<&'static str>,
     pub more: Option<String>,
+    /// The button's label and every warning, one per line; `None` while there are none.
+    pub copy: Option<(&'static str, String)>,
 }
 
 pub enum Side {
@@ -788,14 +790,13 @@ fn downloads(build: &Build, units: &dyn Units) -> DownloadsCard {
     }
 }
 
-fn warnings(build: &Build) -> WarningsCard {
-    let count = build.warnings.len();
-    let open = build.warnings_open;
+/// The warnings card, listing every warning when `open` and the first few otherwise.
+pub fn warnings_card(warnings: &[String], open: bool) -> WarningsCard {
+    let count = warnings.len();
     let hidden = count.saturating_sub(WARNING_PREVIEW);
     WarningsCard {
         title: format!("Warnings · {count}"),
-        shown: build
-            .warnings
+        shown: warnings
             .iter()
             .take(if open { count } else { WARNING_PREVIEW })
             .cloned()
@@ -803,6 +804,7 @@ fn warnings(build: &Build) -> WarningsCard {
         empty: (count == 0).then_some("Warnings appear here as nix reports them"),
         toggle: (count > WARNING_PREVIEW).then_some(if open { "Show less" } else { "Show all" }),
         more: (hidden > 0 && !open).then(|| format!("+ {hidden} more")),
+        copy: (count > 0).then(|| ("Copy", warnings.join("\n"))),
     }
 }
 
@@ -877,7 +879,7 @@ pub fn view(
         list: list(build, limit, now, units),
         log: log(build, log_lines),
         side,
-        warnings: warnings(build),
+        warnings: warnings_card(&build.warnings, build.warnings_open),
         hint,
         actions,
     }

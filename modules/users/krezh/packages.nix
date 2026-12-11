@@ -25,7 +25,7 @@
         hyperfine
         infisical
         hcloud
-        hister
+        nogon
 
         # Networking
         speedtest-cli

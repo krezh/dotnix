@@ -78,7 +78,6 @@
             profile = "high-quality";
             hwdec = "auto-safe";
             vo = "gpu-next";
-            target-colorspace-hint = "no";
             video-sync = "display-resample";
             interpolation = true;
             tscale = "oversample";
@@ -91,6 +90,7 @@
             sub-pos = 95;
             sub-auto = "fuzzy";
             keep-open = true;
+            wayland-content-type = "none";
           };
 
           bindings = {

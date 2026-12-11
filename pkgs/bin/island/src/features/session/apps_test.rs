@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use super::{open_for_test, should_term, still_open};
-use crate::features::session::{hyprland::Client, process::Identity};
+use crate::{features::session::process::Identity, wm::Client};
 
 fn identity(started: u64) -> Identity {
     Identity { pid: 1234, started }

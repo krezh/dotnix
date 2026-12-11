@@ -17,8 +17,11 @@ fn uses_the_protocol_window_handle_for_toplevel_capture() {
     .unwrap();
 
     assert_eq!(windows.len(), 1);
-    assert_eq!(windows[0].address, 0x5a672d726da0);
-    assert_eq!(windows[0].capture_handle, 0x2d72_6da0);
+    assert_eq!(windows[0].address, "0x5a672d726da0");
+    assert_eq!(
+        windows[0].capture_handle,
+        CaptureHandle::Hyprland(0x2d72_6da0)
+    );
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use futures::channel::mpsc::UnboundedReceiver;
 use tracing::warn;
 
-use super::{backend::try_start, hyprland};
+use super::{backend::try_start, hyprland, umbriel};
 use crate::wm::Snapshot;
 
 macro_rules! compositors {
@@ -20,4 +20,4 @@ macro_rules! compositors {
     };
 }
 
-compositors![hyprland::Hyprland];
+compositors![hyprland::Hyprland, umbriel::Umbriel];

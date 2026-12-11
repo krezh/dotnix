@@ -10,7 +10,7 @@ use molt_core::{
 };
 
 use super::{
-    build::{header, route, status},
+    build::{header, route, status, warnings},
     format::IslandUnits,
     inputs::{body_h, row},
     parts::{frame, hue},
@@ -246,8 +246,9 @@ fn titled(
 }
 
 fn side(shown: &ReviewView, p: &PanelCx<'_>) -> Vec<Block> {
+    let warnings = shown.warnings.as_ref().map(|card| warnings(card, None));
     if let Some(card) = &shown.activation {
-        return vec![activation(card)];
+        return std::iter::once(activation(card)).chain(warnings).collect();
     }
     let closure = &shown.closure;
     let mut blocks = Vec::new();
@@ -353,6 +354,7 @@ fn side(shown: &ReviewView, p: &PanelCx<'_>) -> Vec<Block> {
             blocks,
         ));
     }
+    cards.extend(warnings);
     cards
 }
 

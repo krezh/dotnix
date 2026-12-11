@@ -3,7 +3,7 @@ use serde::Deserialize;
 use super::Action;
 
 /// An argv per action, run instead of asking logind, or for logging out instead of exiting
-/// Hyprland; empty does the usual.
+/// the compositor; empty does the usual.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Commands {

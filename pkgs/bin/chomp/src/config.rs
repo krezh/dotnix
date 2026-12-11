@@ -357,6 +357,10 @@ pub struct ReplayConfig {
     pub retain_after_exit_seconds: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hyprland_tag: Option<String>,
+    /// App IDs instant replay follows under umbriel. One ending in `*`
+    /// matches every app ID starting with the rest of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub umbriel_app_ids: Vec<String>,
     pub dri_device: String,
 }
 
@@ -410,6 +414,7 @@ impl Default for ReplayConfig {
             duration_seconds: 30,
             retain_after_exit_seconds: 120,
             hyprland_tag: None,
+            umbriel_app_ids: Vec::new(),
             dri_device: "/dev/dri/renderD128".to_string(),
         }
     }
@@ -581,14 +586,22 @@ impl Config {
             (5..=600).contains(&self.capture.replay.duration_seconds),
             "capture.replay.duration_seconds must be between 5 and 600"
         );
-        if self.capture.replay.enabled {
+        let replay = &self.capture.replay;
+        anyhow::ensure!(
+            replay
+                .umbriel_app_ids
+                .iter()
+                .all(|app_id| !app_id.trim_end_matches('*').trim().is_empty()),
+            "capture.replay.umbriel_app_ids must not hold empty app IDs"
+        );
+        if replay.enabled {
             anyhow::ensure!(
-                self.capture
-                    .replay
+                replay
                     .hyprland_tag
                     .as_ref()
-                    .is_some_and(|tag| !tag.trim().is_empty()),
-                "capture.replay.hyprland_tag is required when instant replay is enabled"
+                    .is_some_and(|tag| !tag.trim().is_empty())
+                    || !replay.umbriel_app_ids.is_empty(),
+                "capture.replay.hyprland_tag or capture.replay.umbriel_app_ids is required when instant replay is enabled"
             );
         }
         anyhow::ensure!(

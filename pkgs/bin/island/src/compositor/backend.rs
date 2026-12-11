@@ -1,12 +1,18 @@
 //! What a compositor provides, [`Compositor`], and the one island runs on, reached through
 //! [`backend`].
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    os::unix::net::UnixStream,
+    sync::{Arc, OnceLock},
+};
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use tracing::{info, warn};
 
-use crate::{features::Feed, wm::Snapshot};
+use crate::{
+    features::Feed,
+    wm::{Client, Layer, Snapshot},
+};
 
 pub trait Compositor: Send + Sync + Sized + 'static {
     const NAME: &'static str;
@@ -44,6 +50,30 @@ pub trait Compositor: Send + Sync + Sized + 'static {
     fn surface_origin(&self, _monitor: &str) -> Option<(i32, i32)> {
         None
     }
+
+    /// The compositor's own process, which leaving the session watches and never signals.
+    fn process(&self) -> Result<i32, String> {
+        Err(format!("{} cannot name its process", Self::NAME))
+    }
+
+    /// Every window, with the process behind it.
+    fn clients(&self) -> Result<Vec<Client>, String> {
+        Err(format!("{} cannot list its windows", Self::NAME))
+    }
+
+    fn layers(&self) -> Result<Vec<Layer>, String> {
+        Err(format!("{} cannot list its layers", Self::NAME))
+    }
+
+    /// Ends the session, as logging out does.
+    fn exit(&self) -> Result<(), String> {
+        Err(format!("{} cannot end the session", Self::NAME))
+    }
+
+    /// A socket that turns readable as windows come and go, read only to know something changed.
+    fn window_changes(&self) -> Result<UnixStream, String> {
+        Err(format!("{} cannot say when its windows change", Self::NAME))
+    }
 }
 
 pub trait Backend: Send + Sync {
@@ -54,6 +84,11 @@ pub trait Backend: Send + Sync {
     fn focused_class(&self) -> Option<String>;
     fn focused_monitor(&self) -> Option<String>;
     fn surface_origin(&self, monitor: &str) -> Option<(i32, i32)>;
+    fn process(&self) -> Result<i32, String>;
+    fn clients(&self) -> Result<Vec<Client>, String>;
+    fn layers(&self) -> Result<Vec<Layer>, String>;
+    fn exit(&self) -> Result<(), String>;
+    fn window_changes(&self) -> Result<UnixStream, String>;
 }
 
 impl<C: Compositor> Backend for C {
@@ -83,6 +118,26 @@ impl<C: Compositor> Backend for C {
 
     fn surface_origin(&self, monitor: &str) -> Option<(i32, i32)> {
         Compositor::surface_origin(self, monitor)
+    }
+
+    fn process(&self) -> Result<i32, String> {
+        Compositor::process(self)
+    }
+
+    fn clients(&self) -> Result<Vec<Client>, String> {
+        Compositor::clients(self)
+    }
+
+    fn layers(&self) -> Result<Vec<Layer>, String> {
+        Compositor::layers(self)
+    }
+
+    fn exit(&self) -> Result<(), String> {
+        Compositor::exit(self)
+    }
+
+    fn window_changes(&self) -> Result<UnixStream, String> {
+        Compositor::window_changes(self)
     }
 }
 

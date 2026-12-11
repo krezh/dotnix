@@ -11,6 +11,7 @@
       flavor = "mocha";
       accent = "blue";
       cache.enable = true;
+      sources.palette = inputs.catppuccin-palette;
     };
   };
 }

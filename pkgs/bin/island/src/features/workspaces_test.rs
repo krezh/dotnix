@@ -15,12 +15,12 @@ fn monitor(ids: &[(i64, bool, bool)], active: i64) -> Monitor {
         width: 2560,
         height: 1440,
         focused: true,
-        active: Some(active),
+        active: Some(active.to_string()),
         fullscreen: false,
         workspaces: ids
             .iter()
             .map(|&(id, occupied, urgent)| Workspace {
-                id,
+                id: id.to_string(),
                 occupied,
                 urgent,
             })

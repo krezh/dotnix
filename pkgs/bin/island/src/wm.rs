@@ -1,6 +1,7 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspace {
-    pub id: i64,
+    /// The compositor's own name for it, kept while it lives; only ever compared.
+    pub id: String,
     pub occupied: bool,
     pub urgent: bool,
 }
@@ -15,22 +16,24 @@ pub struct Monitor {
     pub width: i32,
     pub height: i32,
     pub focused: bool,
-    pub active: Option<i64>,
+    /// A [`Workspace`]'s id.
+    pub active: Option<String>,
     pub fullscreen: bool,
     pub workspaces: Vec<Workspace>,
 }
 
-/// Where a window is: a numbered workspace, or a special one by its name.
+/// Where a window is: a workspace, by its [`Workspace`] id and the name it shows, or a special
+/// one by its name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
-    Workspace(i64),
+    Workspace { id: String, name: String },
     Special(String),
 }
 
 impl Place {
     pub fn label(&self) -> String {
         match self {
-            Place::Workspace(id) => format!("Workspace {id}"),
+            Place::Workspace { name, .. } => format!("Workspace {name}"),
             Place::Special(name) if name == "special" => "Special workspace".to_owned(),
             Place::Special(name) => format!("Special workspace · {name}"),
         }
@@ -54,6 +57,24 @@ pub struct Window {
     pub height: i32,
     pub floating: bool,
     pub urgent: bool,
+}
+
+/// A window as leaving the session sees it: what to ask to close, and the process behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Client {
+    /// As [`Window::address`].
+    pub address: String,
+    pub class: String,
+    pub title: String,
+    /// Zero or less when the compositor does not know it.
+    pub pid: i32,
+}
+
+/// A layer surface, such as a bar or wallpaper, as leaving the session sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layer {
+    pub namespace: String,
+    pub pid: i32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

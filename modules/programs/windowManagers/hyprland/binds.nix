@@ -31,7 +31,7 @@
       screenshot.run = "${lib.getExe pkgs.chomp}";
       replay.run = "${lib.getExe pkgs.chomp} --replay save";
       windowScreenshot.run = "${lib.getExe pkgs.chomp} --mode image-window";
-      fileManager = mkProg pkgs.nautilus;
+      fileManager = mkProg config.programs.luciole.package;
       passwords = mkProg pkgs.proton-pass;
       sysMonitor = mkProg pkgs.resources;
       hyprlock.run = "${lib.getExe config.programs.hyprlock.package} --grace 0";

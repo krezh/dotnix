@@ -406,13 +406,6 @@ impl Bubble {
         self.out_rects().collect()
     }
 
-    /// Where its glass is, for the screen behind to blur.
-    pub fn glass_rects(&self) -> Vec<[f32; 4]> {
-        self.out_rects()
-            .filter(|rect| rect[2] >= 1.0 && rect[3] >= 0.5)
-            .collect()
-    }
-
     fn out_rects(&self) -> impl Iterator<Item = [f32; 4]> + '_ {
         self.drops
             .iter()

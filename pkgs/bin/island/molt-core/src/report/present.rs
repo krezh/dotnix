@@ -3,7 +3,9 @@
 use std::time::Instant;
 
 use crate::build::Target;
-use crate::build::present::{Status, Step, StepProgress, StepState, step_tip, switch_name};
+use crate::build::present::{
+    Status, Step, StepProgress, StepState, WarningsCard, step_tip, switch_name, warnings_card,
+};
 use crate::protocol::ActivationMode;
 use crate::report::config_diff::{ConfigChange, ConfigContent};
 use crate::report::flow::{Outcome, Review};
@@ -141,7 +143,7 @@ pub struct ReviewView {
     pub activation: Option<ActivationCard>,
     pub buttons: Vec<ActivateButton>,
     pub minimize: Option<&'static str>,
-    pub warnings: Vec<String>,
+    pub warnings: Option<WarningsCard>,
     pub status: Status,
     /// The build's steps, then switching.
     pub steps: Vec<Step>,
@@ -827,7 +829,8 @@ pub fn view(review: &Review, units: &dyn Units) -> ReviewView {
         activation: activation(review),
         buttons,
         minimize: review.activating().then_some("Minimize"),
-        warnings: report.warnings.clone(),
+        warnings: (!report.warnings.is_empty())
+            .then(|| warnings_card(&report.warnings, true)),
         status: status(review, Instant::now(), units),
         steps: steps(review, Instant::now(), units),
     }
