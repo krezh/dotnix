@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
-use super::super::{Compositor, detect_compositor};
+use super::super::{CaptureHandle, Compositor, TaggedWindow, detect_compositor};
 
 #[derive(Deserialize)]
 struct HyprctlWindow {
@@ -44,16 +44,6 @@ struct HyprctlMonitor {
     height: i32,
     scale: f64,
     transform: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaggedWindow {
-    pub address: u64,
-    pub capture_handle: u32,
-    pub geometry: [i32; 4],
-    pub class: String,
-    pub title: String,
-    pub focus_history_id: i64,
 }
 
 /// Sends a command to Hyprland's socket and returns the JSON response.
@@ -164,14 +154,12 @@ fn parse_tagged_windows(response: &str, tag: &str) -> Result<Vec<TaggedWindow>> 
                 .any(|candidate| candidate.trim_end_matches('*') == tag)
         })
         .map(|window| {
-            let address = window.address.strip_prefix("0x").unwrap_or(&window.address);
-            let address = u64::from_str_radix(address, 16)
+            let hex = window.address.strip_prefix("0x").unwrap_or(&window.address);
+            let address = u64::from_str_radix(hex, 16)
                 .with_context(|| format!("Invalid Hyprland window address {}", window.address))?;
-            let capture_handle = address as u32;
             Ok(TaggedWindow {
-                address,
-                capture_handle,
-                geometry: [window.at[0], window.at[1], window.size[0], window.size[1]],
+                address: window.address,
+                capture_handle: CaptureHandle::Hyprland(address as u32),
                 class: window.class,
                 title: window.title,
                 focus_history_id: window.focus_history_id,

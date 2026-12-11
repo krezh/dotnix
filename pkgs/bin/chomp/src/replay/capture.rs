@@ -14,8 +14,56 @@ use wayland_client::Connection;
 use super::hardware::HardwareEncoder;
 use super::ipc::{ReplayStatus, ServiceState};
 use crate::cli::Settings;
-use crate::compositor::backend::hyprland::TaggedWindow;
-use crate::compositor::{self, protocol::hyprland_toplevel::HyprlandToplevelCapture};
+use crate::compositor::{
+    self, CaptureHandle, Compositor, TaggedWindow,
+    protocol::{
+        foreign_toplevel::ForeignToplevelCapture, hyprland_toplevel::HyprlandToplevelCapture,
+    },
+};
+use crate::replay::hardware::HardwareFrame;
+
+/// The toplevel capture protocol of the running compositor.
+enum ToplevelCapture {
+    Hyprland(HyprlandToplevelCapture),
+    Foreign(ForeignToplevelCapture),
+}
+
+impl ToplevelCapture {
+    fn new(connection: &Connection, compositor: Compositor) -> Result<Self> {
+        match compositor {
+            Compositor::Hyprland => Ok(Self::Hyprland(HyprlandToplevelCapture::new(connection)?)),
+            _ => Ok(Self::Foreign(ForeignToplevelCapture::new(connection)?)),
+        }
+    }
+
+    fn probe_hardware(&mut self, handle: &CaptureHandle) -> Result<(u32, u32, u32)> {
+        match (self, handle) {
+            (Self::Hyprland(capture), CaptureHandle::Hyprland(handle)) => {
+                capture.probe_hardware(*handle)
+            }
+            (Self::Foreign(capture), CaptureHandle::Foreign(identifier)) => {
+                capture.probe_hardware(identifier)
+            }
+            _ => anyhow::bail!("The window's handle does not fit the capture protocol"),
+        }
+    }
+
+    fn capture_hardware(
+        &mut self,
+        handle: &CaptureHandle,
+        hardware: &HardwareFrame,
+    ) -> Result<(i64, bool)> {
+        match (self, handle) {
+            (Self::Hyprland(capture), CaptureHandle::Hyprland(handle)) => {
+                capture.capture_hardware(*handle, hardware)
+            }
+            (Self::Foreign(capture), CaptureHandle::Foreign(identifier)) => {
+                capture.capture_hardware(identifier, hardware)
+            }
+            _ => anyhow::bail!("The window's handle does not fit the capture protocol"),
+        }
+    }
+}
 
 pub struct SavedReplay {
     pub path: PathBuf,
@@ -198,14 +246,7 @@ impl ReplayController {
         if self.worker.is_some() {
             return Ok(());
         }
-        anyhow::ensure!(
-            self.settings
-                .replay
-                .hyprland_tag
-                .as_ref()
-                .is_some_and(|tag| !tag.trim().is_empty()),
-            "capture.replay.hyprland_tag is required to start instant replay"
-        );
+        compositor::check_replay(compositor::detect_compositor(), &self.settings.replay)?;
 
         let duration = Duration::from_secs(self.settings.replay.duration_seconds as u64);
         let shared = Arc::new(Mutex::new(SharedCapture {
@@ -353,21 +394,18 @@ fn capture_loop(
     stop: &AtomicBool,
 ) -> Result<()> {
     let connection = Connection::connect_to_env().context("Failed to connect to Wayland")?;
-    let mut capture = HyprlandToplevelCapture::new(&connection)?;
+    let running = compositor::detect_compositor();
+    compositor::check_replay(running, &settings.replay)?;
+    let mut capture = ToplevelCapture::new(&connection, running)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
     let mut encoder: Option<HardwareEncoder> = None;
-    let mut current_address = None;
+    let mut current_address: Option<String> = None;
     let mut target_missing_since = None;
 
     while !stop.load(Ordering::Acquire) {
         let loop_started = Instant::now();
-        let tag = settings
-            .replay
-            .hyprland_tag
-            .as_deref()
-            .context("capture.replay.hyprland_tag is required")?;
-        let windows = compositor::backend::hyprland::get_tagged_windows(tag)?;
-        let selected = select_target(&windows, current_address);
+        let windows = compositor::replay_windows(running, &settings.replay)?;
+        let selected = select_target(&windows, current_address.as_deref());
 
         let Some(window) = selected else {
             let missing_since = target_missing_since.get_or_insert_with(Instant::now);
@@ -395,15 +433,15 @@ fn capture_loop(
         };
 
         target_missing_since = None;
-        let target_changed = current_address != Some(window.address);
+        let target_changed = current_address.as_deref() != Some(window.address.as_str());
         if target_changed {
-            let (width, height, fourcc) = match capture.probe_hardware(window.capture_handle) {
+            let (width, height, fourcc) = match capture.probe_hardware(&window.capture_handle) {
                 Ok(probe) => probe,
                 Err(error) => {
                     let mut state = shared.lock().unwrap_or_else(|lock| lock.into_inner());
                     state.status.state = ServiceState::WaitingForTarget;
                     state.status.target = Some(format!(
-                        "{} — {} (0x{:x})",
+                        "{} — {} ({})",
                         window.class, window.title, window.address
                     ));
                     state.status.target_app = Some(window.class.clone());
@@ -437,14 +475,14 @@ fn capture_loop(
             state.parameters = Some(next.parameters());
             state.time_base = next.time_base();
             state.status.target = Some(format!(
-                "{} — {} (0x{:x})",
+                "{} — {} ({})",
                 window.class, window.title, window.address
             ));
             state.status.target_app = Some(window.class.clone());
             state.status.target_title = Some(window.title.clone());
             state.status.message = None;
             encoder = Some(next);
-            current_address = Some(window.address);
+            current_address = Some(window.address.clone());
         }
 
         let captured = {
@@ -452,7 +490,7 @@ fn capture_loop(
                 .as_mut()
                 .context("Replay encoder was not initialized")?;
             let hardware_frame = encoder.allocate_capture_frame()?;
-            match capture.capture_hardware(window.capture_handle, &hardware_frame) {
+            match capture.capture_hardware(&window.capture_handle, &hardware_frame) {
                 Ok((timestamp, y_inverted)) => Some((
                     encoder.encode(hardware_frame, timestamp, y_inverted)?,
                     timestamp,
@@ -487,20 +525,23 @@ fn capture_loop(
     Ok(())
 }
 
-fn select_target(windows: &[TaggedWindow], current_address: Option<u64>) -> Option<&TaggedWindow> {
+fn select_target<'a>(
+    windows: &'a [TaggedWindow],
+    current_address: Option<&str>,
+) -> Option<&'a TaggedWindow> {
     windows
         .iter()
         .filter(|window| window.focus_history_id >= 0)
         .min_by_key(|window| {
             (
                 window.focus_history_id,
-                Some(window.address) != current_address,
+                Some(window.address.as_str()) != current_address,
             )
         })
         .or_else(|| {
             windows
                 .iter()
-                .find(|window| Some(window.address) == current_address)
+                .find(|window| Some(window.address.as_str()) == current_address)
         })
         .or_else(|| windows.first())
 }

@@ -452,7 +452,7 @@ fn side(shown: &BuildView, height: f32, p: &PanelCx<'_>) -> Vec<Block> {
     }
 }
 
-fn warnings(card_view: &WarningsCard, p: &PanelCx<'_>) -> Block {
+pub(super) fn warnings(card_view: &WarningsCard, on_toggle: Option<Handler>) -> Block {
     let mut blocks: Vec<Block> = card_view
         .shown
         .iter()
@@ -479,19 +479,25 @@ fn warnings(card_view: &WarningsCard, p: &PanelCx<'_>) -> Block {
     if let Some(more) = &card_view.more {
         blocks.push(Block::caption(more.clone(), OVERLAY2));
     }
-    let trail = card_view
-        .toggle
-        .map(|toggle| {
-            Trail::Button(TrailButton {
-                label: Some(toggle.into()),
-                glyph: None,
-                turned: false,
-                tint: None,
-                on_click: p.call(|molt: &Molt| molt.build(Msg::ToggleWarnings)),
-            })
-        })
-        .into_iter()
-        .collect();
+    let mut trail = Vec::new();
+    if let Some((label, text)) = card_view.copy.clone() {
+        trail.push(Trail::Button(TrailButton {
+            label: Some(label.into()),
+            glyph: None,
+            turned: false,
+            tint: None,
+            on_click: on(move |_| crate::copy::text(text.clone())),
+        }));
+    }
+    if let (Some(toggle), Some(on_click)) = (card_view.toggle, on_toggle) {
+        trail.push(Trail::Button(TrailButton {
+            label: Some(toggle.into()),
+            glyph: None,
+            turned: false,
+            tint: None,
+            on_click,
+        }));
+    }
     card(
         "molt-build-warnings",
         &card_view.title,
@@ -574,7 +580,10 @@ pub(super) fn build(
     let shown_warnings = shown.warnings.shown.len().max(1) as f32;
     let warnings_h = 2.0 * RAISED_PAD + 24.0 + shown_warnings * (34.0 + RAISED_GAP);
     let mut column = side(&shown, body - warnings_h - GRID_GAP, p);
-    column.push(warnings(&shown.warnings, p));
+    column.push(warnings(
+        &shown.warnings,
+        Some(p.call(|molt: &Molt| molt.build(Msg::ToggleWarnings))),
+    ));
     let lead = shown.hint.map(|hint| RowLead::Note(hint.into()));
     let buttons = shown
         .actions

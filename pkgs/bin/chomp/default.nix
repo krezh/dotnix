@@ -8,6 +8,7 @@ pkgs.craneLib.buildPackage rec {
     fileset = lib.fileset.unions [
       (pkgs.craneLib.fileset.commonCargoSources ./.)
       ./protocols/hyprland-toplevel-export-v1.xml
+      ./assets/chomp.svg
     ];
   };
   strictDeps = true;
@@ -57,6 +58,8 @@ pkgs.craneLib.buildPackage rec {
   ];
 
   postInstall = ''
+    install -Dm444 assets/chomp.svg $out/share/icons/hicolor/scalable/apps/chomp.svg
+
     wrapProgram $out/bin/chomp \
       --prefix PATH : ${
         lib.makeBinPath [

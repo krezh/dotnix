@@ -57,6 +57,7 @@ impl Notifier {
     pub fn await_action(title: &str, message: &str, url: &str) {
         let notification = Notification::new()
             .appname(crate::APP_NAME)
+            .icon(crate::APP_NAME)
             .summary(title)
             .body(message)
             .urgency(Urgency::Normal)
@@ -79,6 +80,7 @@ impl Notifier {
     fn send(&self, app_name: &str, message: &str, urgency: Urgency) {
         if let Err(e) = Notification::new()
             .appname(crate::APP_NAME)
+            .icon(crate::APP_NAME)
             .summary(app_name)
             .body(message)
             .urgency(urgency)

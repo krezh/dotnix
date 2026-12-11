@@ -20,6 +20,11 @@
           };
           capture.replay = {
             hyprlandTag = "games";
+            umbrielAppIds = [
+              "gamescope"
+              "steam_proton"
+              "steam_app_*"
+            ];
             durationSeconds = 60;
           };
         };

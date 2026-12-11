@@ -318,7 +318,8 @@ impl Stand {
         }
         let (x, y) = self.shift(scale);
         let whole = [0.0, 0.0, self.size.0, self.size.1];
-        let shown = [body[0] + x, body[1] + y, body[2], body[3]].map(|value| value.round() as i32);
+        let placed = [body[0] + x, body[1] + y, body[2], body[3]];
+        let shown = placed.map(|value| value.round() as i32);
         let input = if self.takes_input() {
             vec![whole.map(|value| value.round() as i32)]
         } else {
@@ -327,7 +328,7 @@ impl Stand {
         let blur = if self.off.is_some() {
             Vec::new()
         } else {
-            crate::merge::region(shown, corner)
+            crate::merge::region(crate::merge::pixels_within(placed), corner)
         };
         Some((input, blur))
     }

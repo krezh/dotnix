@@ -23,7 +23,7 @@ enum State {
 }
 
 struct Mark {
-    id: i64,
+    id: String,
     state: State,
     presence: Spring,
 }
@@ -53,13 +53,13 @@ impl Default for Track {
 impl Track {
     fn update(&mut self, monitor: Option<&Monitor>, animate: bool) {
         let workspaces = monitor.map_or(&[][..], |monitor| &monitor.workspaces[..]);
-        let active = monitor.and_then(|monitor| monitor.active);
+        let active = monitor.and_then(|monitor| monitor.active.as_deref());
 
-        let order: Vec<i64> = self.marks.iter().map(|mark| mark.id).collect();
+        let order: Vec<String> = self.marks.iter().map(|mark| mark.id.clone()).collect();
         let mut old = std::mem::take(&mut self.marks);
         let mut next: Vec<Mark> = Vec::with_capacity(workspaces.len() + old.len());
         for workspace in workspaces {
-            let state = if Some(workspace.id) == active {
+            let state = if Some(workspace.id.as_str()) == active {
                 State::Active
             } else if workspace.urgent {
                 State::Urgent
@@ -79,7 +79,7 @@ impl Track {
                     let mut presence = Spring::new(0.0, SHAPE_SPRING, EPSILON);
                     presence.retarget(1.0, SHAPE_SPRING);
                     Mark {
-                        id: workspace.id,
+                        id: workspace.id.clone(),
                         state,
                         presence,
                     }
@@ -92,7 +92,7 @@ impl Track {
             gone.presence.retarget(0.0, SHAPE_SPRING);
             let at = order
                 .iter()
-                .position(|id| *id == gone.id)
+                .position(|id| id == &gone.id)
                 .and_then(|index| {
                     order[..index]
                         .iter()

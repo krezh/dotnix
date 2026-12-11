@@ -774,11 +774,19 @@ impl LayerShellHandler for App {
             island.resized(configure.new_size, self.gpu.as_ref());
             island.dirty = true;
         }
+        let holes = self
+            .holder()
+            .map(|island| (island.output.clone(), island.holes()));
         if let (Some(cover), Some(gpu)) = (
             self.covers.iter_mut().find(|cover| &cover.layer == layer),
             &self.gpu,
         ) {
             cover.size = configure.new_size;
+            let own = holes
+                .as_ref()
+                .filter(|(output, _)| *output == cover.output)
+                .map_or(&[][..], |(_, holes)| holes.as_slice());
+            cover.take_pointer_around(own, &self.compositor);
             if cover.surface.is_none()
                 && let Some(window) = NonNull::new(cover.layer.wl_surface().id().as_ptr().cast())
             {

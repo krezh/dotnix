@@ -7,7 +7,7 @@
       defaultVideoPlayer = "mpv.desktop";
       defaultAudioPlayer = "mpv.desktop";
       defaultTextEditor = "dev.zed.Zed.desktop";
-      defaultFileManager = "org.gnome.Nautilus.desktop";
+      defaultFileManager = "dev.noctalia.luciole.desktop";
       defaultArchiveManager = "org.gnome.FileRoller.desktop";
       defaultMailClient = "proton-mail.desktop";
 

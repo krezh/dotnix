@@ -39,6 +39,7 @@
           ai = {
             mascot = "lively";
           };
+          clipboard.persist = true;
           calendar.calendars = [
             {
               name = "Proton";

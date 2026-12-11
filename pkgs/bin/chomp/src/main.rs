@@ -4,7 +4,8 @@
 //! - Interactive area selection with live preview
 //! - Window and screen capture modes
 //! - Native VA-API screen recording
-//! - Native hardware-encoded instant replay for tagged Hyprland game windows
+//! - Native hardware-encoded instant replay for game windows, picked by a
+//!   Hyprland tag or by umbriel app ID
 //! - OCR text extraction with Tesseract
 //! - Configurable appearance
 //! - Multi-monitor support

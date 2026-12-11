@@ -1,5 +1,5 @@
 //! Leaving the session on a thread of its own: asking logind whether the action is allowed now,
-//! finding the open apps, closing them as Hyprland and their processes say they have gone, then,
+//! finding the open apps, closing them as the compositor and their processes say they have gone, then,
 //! after the island has switched off, the action.
 
 use std::{
@@ -17,7 +17,7 @@ use tracing::{info, warn};
 use super::{
     Action,
     apps::Apps,
-    hyprland::Events,
+    changes::Changes,
     logind,
     process::{self, Bell},
     settings::Settings,
@@ -240,7 +240,7 @@ fn close(
     settings: &Settings,
 ) -> Result<Ended, String> {
     let started = Instant::now();
-    let mut events: Option<Events> = apps.hyprland().events().ok();
+    let mut events: Option<Changes> = apps.changes().ok();
     apps.close()?;
     loop {
         let open: Vec<String> = apps.open().iter().map(|app| app.key.clone()).collect();
@@ -252,7 +252,7 @@ fn close(
         let until = [apps.next_ask(), linger].into_iter().flatten().min();
         let mut fds = apps.fds();
         fds.push(bell.fd());
-        fds.extend(events.as_ref().map(Events::fd));
+        fds.extend(events.as_ref().map(Changes::fd));
         process::wait(&fds, until)?;
         bell.quiet();
         if events.as_mut().is_some_and(|events| !events.drain()) {
@@ -318,14 +318,14 @@ pub fn command(action: Action, settings: &Settings) -> bool {
     true
 }
 
-/// Runs the action once the apps have closed: its own command, or exiting Hyprland to log out, or
-/// logind.
+/// Runs the action once the apps have closed: its own command, or the compositor exiting to log
+/// out, or logind.
 fn finish(action: Action, settings: &Settings, apps: &Apps) -> Result<(), String> {
     if command(action, settings) {
         return Ok(());
     }
     match action {
-        Action::Logout => apps.hyprland().exit(),
+        Action::Logout => apps.exit(),
         _ => logind(action).map_err(|error| error.to_string()),
     }?;
     info!(action = action.word(), "asked to end the session");

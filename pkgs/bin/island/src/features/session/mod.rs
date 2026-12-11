@@ -3,8 +3,8 @@
 
 mod action;
 mod apps;
+mod changes;
 mod feature;
-mod hyprland;
 mod local;
 mod logind;
 mod popup;

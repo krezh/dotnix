@@ -23,6 +23,7 @@
         { id = "oeakphpfoaeggagmgphfejmfjbhjfhhh"; } # YT Tweaks
         { id = "ffabmkklhbepgcgfonabamgnfafbdlkn"; } # GitZip for github
         { id = "fcoeoabgfenejglbffodgkkbkcdhcgfn"; } # Claude
+        { id = "dpaefegpjhgeplnkomgbcmmlffkijbgp"; } # Kagi Summarizer
       ];
     };
   };

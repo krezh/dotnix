@@ -114,8 +114,9 @@
             };
 
             render = {
-              direct_scanout = 0;
+              direct_scanout = 2;
               new_render_scheduling = false;
+              cm_auto_hdr = 0;
             };
 
             # plugin.scrolloverview = {

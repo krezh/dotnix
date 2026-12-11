@@ -129,7 +129,7 @@ fn the_top_of_the_bar_stays_flat_however_soft_the_blend() {
 #[test]
 fn a_softer_blend_widens_where_they_meet() {
     let width = |blend: f32| {
-        rows(BODY, CORNER, hanging(blend))
+        rows(BODY, CORNER, hanging(blend), &[], [0.0; 4])
             .into_iter()
             .find(|row| row[1] <= 48 && row[1] + row[3] > 48)
             .map_or(0, |row| row[2])
@@ -140,7 +140,7 @@ fn a_softer_blend_widens_where_they_meet() {
 
 #[test]
 fn the_rows_cover_the_bar_and_the_menu() {
-    let found = rows(BODY, CORNER, hanging(12.0));
+    let found = rows(BODY, CORNER, hanging(12.0), &[], [0.0; 4]);
     let covers = |x: i32, y: i32| {
         found
             .iter()
@@ -205,7 +205,7 @@ fn a_rounded_region_never_steps_out_past_its_edge() {
 #[test]
 fn the_rows_never_step_out_past_the_edge() {
     let merge = hanging(12.0);
-    for [rx, ry, rw, rh] in rows(BODY, CORNER, merge) {
+    for [rx, ry, rw, rh] in rows(BODY, CORNER, merge, &[], [0.0; 4]) {
         for row in ry..ry + rh {
             for at_x in [rx, rx + rw - 1] {
                 let at = (at_x as f32 + 0.5, row as f32 + 0.5);
@@ -214,4 +214,59 @@ fn the_rows_never_step_out_past_the_edge() {
             }
         }
     }
+}
+
+#[test]
+fn the_rows_keep_out_of_a_waist_and_cover_the_droplet() {
+    let chain = [drop(-40.0, 10.0, 0.0)];
+    let found = rows(BAR, CORNER, Merge::default(), &chain, [0.0; 4]);
+    let covers = |x: i32, y: i32| {
+        found
+            .iter()
+            .any(|[l, t, w, h]| x >= *l && x < l + w && y >= *t && y < t + h)
+    };
+    assert!(covers(-30, 29), "the droplet");
+    assert!(covers(300, 29), "the bar");
+    assert!(covers(0, 29), "the middle of the waist");
+    assert!(!covers(0, 12), "above the waist");
+    assert!(!covers(0, 45), "below the waist");
+    for [rx, ry, rw, rh] in found {
+        for row in ry..ry + rh {
+            for at_x in rx..rx + rw {
+                let at = (at_x as f32 + 0.5, row as f32 + 0.5);
+                let d = reach(at, &chain);
+                assert!(d <= 0.0, "pixel {at_x},{row} sticks out by {d}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_rows_cover_a_drop_of_glass_below_the_bar() {
+    let drip = [300.0, 62.0, 10.0, 6.0];
+    let found = rows(BAR, CORNER, Merge::default(), &[], drip);
+    let covers = |x: i32, y: i32| {
+        found
+            .iter()
+            .any(|[l, t, w, h]| x >= *l && x < l + w && y >= *t && y < t + h)
+    };
+    assert!(covers(300, 62), "the drop");
+    assert!(covers(300, 29), "the bar");
+    assert!(!covers(330, 62), "beside the drop");
+    for [rx, ry, rw, rh] in found {
+        for row in ry..ry + rh {
+            for at_x in rx..rx + rw {
+                let at = (at_x as f32 + 0.5, row as f32 + 0.5);
+                let d = with_drip(at, distance(at, BAR, CORNER, Merge::default()), drip);
+                assert!(d <= 0.0, "pixel {at_x},{row} sticks out by {d}");
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_pixels_within_a_rect_never_reach_past_it() {
+    assert_eq!(pixels_within([10.0, 20.0, 100.6, 40.4]), [10, 20, 100, 40]);
+    assert_eq!(pixels_within([10.4, 20.5, 100.0, 40.0]), [11, 21, 99, 39]);
+    assert_eq!(pixels_within([10.0, 20.0, 0.4, 0.4]), [10, 20, 0, 0]);
 }

@@ -13,14 +13,9 @@ pub mod generated {
     wayland_scanner::generate_client_code!("./protocols/hyprland-toplevel-export-v1.xml");
 }
 
-use std::io::ErrorKind;
-use std::time::{Duration, Instant};
-
 use anyhow::{Context, Result};
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, WEnum,
-    backend::WaylandError,
-    delegate_noop,
+    Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
     globals::GlobalListContents,
     protocol::{wl_buffer, wl_registry, wl_shm},
 };
@@ -33,9 +28,8 @@ use self::generated::{
     hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
     hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
 };
+use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer};
 use crate::replay::hardware::HardwareFrame;
-
-const COPY_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct CaptureState {
     width: Option<u32>,
@@ -225,8 +219,6 @@ impl HyprlandToplevelCapture {
         handle: u32,
         hardware: &HardwareFrame,
     ) -> Result<(i64, bool)> {
-        use std::os::fd::BorrowedFd;
-
         self.state.reset_frame();
         let qh = self.event_queue.handle();
         let frame = self.manager.capture_toplevel(0, handle, &qh, ());
@@ -244,37 +236,15 @@ impl HyprlandToplevelCapture {
                 .state
                 .dmabuf_format
                 .context("Hyprland did not offer DMA-BUF toplevel capture")?;
-            let descriptor = hardware.descriptor();
-            anyhow::ensure!(
-                descriptor.nb_layers == 1,
-                "Multi-layer DMA-BUF is unsupported"
-            );
-            let params = self.dmabuf.create_params(&qh, ());
-            let layer = &descriptor.layers[0];
-            for plane_index in 0..layer.nb_planes {
-                let plane = &layer.planes[plane_index as usize];
-                let object = &descriptor.objects[plane.object_index as usize];
-                let fd = unsafe { BorrowedFd::borrow_raw(object.fd) };
-                params.add(
-                    fd,
-                    plane_index as u32,
-                    plane.offset as u32,
-                    plane.pitch as u32,
-                    (object.format_modifier >> 32) as u32,
-                    object.format_modifier as u32,
-                );
-            }
-            let buffer = params.create_immed(
-                width as i32,
-                height as i32,
-                format,
-                zwp_linux_buffer_params_v1::Flags::empty(),
-                &qh,
-                (),
-            );
+            let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, format)?;
             let result = (|| {
                 frame.copy(&buffer, 1);
-                self.wait_for_copy()?;
+                dispatch_until(
+                    &mut self.event_queue,
+                    &mut self.state,
+                    COPY_TIMEOUT,
+                    |state| state.ready || state.failed,
+                )?;
                 anyhow::ensure!(!self.state.failed, "Hyprland rejected DMA-BUF capture");
                 let timestamp = self
                     .state
@@ -288,45 +258,5 @@ impl HyprlandToplevelCapture {
         })();
         frame.destroy();
         result
-    }
-
-    /// Hyprland answers a copy only once the window renders again, so a window
-    /// that stops drawing or closes mid-copy would otherwise hang forever.
-    fn wait_for_copy(&mut self) -> Result<()> {
-        use std::os::fd::AsRawFd;
-
-        let deadline = Instant::now() + COPY_TIMEOUT;
-        loop {
-            self.event_queue.dispatch_pending(&mut self.state)?;
-            if self.state.ready || self.state.failed {
-                return Ok(());
-            }
-            self.event_queue.flush()?;
-            let Some(guard) = self.event_queue.prepare_read() else {
-                continue;
-            };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            anyhow::ensure!(!remaining.is_zero(), "Timed out waiting for toplevel frame");
-            let mut poll_fd = libc::pollfd {
-                fd: guard.connection_fd().as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
-            match unsafe { libc::poll(&mut poll_fd, 1, timeout_ms) } {
-                0 => {}
-                ready if ready > 0 => match guard.read() {
-                    Ok(_) => {}
-                    Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error).context("Failed to read Wayland events"),
-                },
-                _ => {
-                    let error = std::io::Error::last_os_error();
-                    if error.kind() != ErrorKind::Interrupted {
-                        return Err(error).context("Failed to poll the Wayland connection");
-                    }
-                }
-            }
-        }
     }
 }

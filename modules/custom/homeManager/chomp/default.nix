@@ -211,13 +211,28 @@
                       description = "Seconds the final replay remains available after a game exits.";
                     };
                     hyprlandTag = lib.mkOption {
-                      type = lib.types.nonEmptyStr;
+                      type = lib.types.nullOr lib.types.nonEmptyStr;
+                      default = null;
                       description = ''
                         Hyprland window tag selecting eligible replay targets.
                         Replay follows the most recently focused tagged window,
                         including games opened by a tagged launcher. Switching
                         targets starts a fresh replay buffer; focusing an
                         untagged window does not switch the target.
+                      '';
+                    };
+                    umbrielAppIds = lib.mkOption {
+                      type = lib.types.listOf (lib.types.strMatching "[^*]+[*]?");
+                      default = [ ];
+                      example = [
+                        "gamescope"
+                        "steam_app_*"
+                      ];
+                      description = ''
+                        App IDs selecting eligible replay targets under umbriel.
+                        An entry ending in `*` matches every app ID starting
+                        with the rest of it. Replay follows the focused matching
+                        window and keeps it while focus is elsewhere.
                       '';
                     };
                     driDevice = lib.mkOption {
@@ -366,6 +381,15 @@
       };
 
       config = lib.mkIf cfg.enable {
+        assertions = [
+          {
+            assertion =
+              cfg.capture.replay.enabled
+              -> (cfg.capture.replay.hyprlandTag != null || cfg.capture.replay.umbrielAppIds != [ ]);
+            message = "homeModules.chomp.capture.replay needs hyprlandTag or umbrielAppIds when enabled.";
+          }
+        ];
+
         home.packages = [ cfg.package ];
 
         xdg.configFile."chomp/config.json".source = jsonFormat.generate "chomp-config.json" {
@@ -398,8 +422,11 @@
               retain_after_exit_seconds = cfg.capture.replay.retainAfterExitSeconds;
               dri_device = cfg.capture.replay.driDevice;
             }
-            // lib.optionalAttrs cfg.capture.replay.enabled {
+            // lib.optionalAttrs (cfg.capture.replay.enabled && cfg.capture.replay.hyprlandTag != null) {
               hyprland_tag = cfg.capture.replay.hyprlandTag;
+            }
+            // lib.optionalAttrs (cfg.capture.replay.enabled && cfg.capture.replay.umbrielAppIds != [ ]) {
+              umbriel_app_ids = cfg.capture.replay.umbrielAppIds;
             };
           }
           // lib.optionalAttrs (cfg.capture.delay != null) { inherit (cfg.capture) delay; };

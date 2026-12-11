@@ -11,13 +11,11 @@
           monitor =
             if osConfig.networking.hostName == "thor" then
               mkMonitors {
-                # vrr = 2 (fullscreen-only) pinned the OTG to vmax/vmin 16364 whenever a
-                # window went fullscreen, driving the panel at ~24 Hz instead of 240.
                 "DP-1" = {
                   mode = "2560x1440@239.97";
                   position = "0x0";
                   scale = 1.0;
-                  vrr = 0;
+                  vrr = 3;
                 };
                 "DP-2" = "2560x1440@144, 2560x0, 1.0";
               }

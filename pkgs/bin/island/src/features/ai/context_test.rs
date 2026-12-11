@@ -10,7 +10,10 @@ fn window(class: &str, title: &str) -> Window {
         id: "1".to_owned(),
         class: class.to_owned(),
         title: title.to_owned(),
-        place: Place::Workspace(1),
+        place: Place::Workspace {
+            id: "1".to_owned(),
+            name: "1".to_owned(),
+        },
         monitor: "DP-1".to_owned(),
         x: 0,
         y: 0,

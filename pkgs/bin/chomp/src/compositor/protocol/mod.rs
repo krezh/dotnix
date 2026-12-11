@@ -2,10 +2,12 @@
 //!
 //! Compositor-agnostic Wayland protocol implementations that work across all compositors.
 
+pub mod foreign_toplevel;
 pub mod hyprland_toplevel;
 pub mod outputs;
 mod screencopy;
 mod shm;
+mod toplevel_frame;
 mod video_capture;
 
 pub use outputs::get_outputs;

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::{Client, Layers, check_address, parse_lock};
+use super::{RawClient, RawLayers, check_address, parse_lock};
 
 #[test]
 fn reads_hyprlands_process_from_its_lock() {
@@ -20,12 +20,12 @@ fn takes_only_window_addresses_safe_in_a_dispatcher() {
 
 #[test]
 fn refuses_windows_and_layers_it_cannot_read() {
-    assert!(serde_json::from_str::<Vec<Client>>("{}").is_err());
+    assert!(serde_json::from_str::<Vec<RawClient>>("{}").is_err());
     assert!(
-        serde_json::from_str::<Vec<Client>>(
+        serde_json::from_str::<Vec<RawClient>>(
             r#"[{"address":"0x1","class":"x","title":"x","pid":"12"}]"#
         )
         .is_err()
     );
-    assert!(serde_json::from_str::<HashMap<String, Layers>>(r#"{"DP-1":{}}"#).is_err());
+    assert!(serde_json::from_str::<HashMap<String, RawLayers>>(r#"{"DP-1":{}}"#).is_err());
 }

@@ -95,13 +95,20 @@ fn rejects_invalid_semantic_values() {
 }
 
 #[test]
-fn replay_requires_an_explicit_hyprland_tag() {
+fn replay_requires_a_tag_or_app_ids() {
     let mut config = Config::default();
     config.capture.replay.enabled = true;
     assert!(config.clone().validate().is_err());
 
-    config.capture.replay.hyprland_tag = Some("games".to_string());
-    assert!(config.validate().is_ok());
+    let mut tagged = config.clone();
+    tagged.capture.replay.hyprland_tag = Some("games".to_string());
+    assert!(tagged.validate().is_ok());
+
+    config.capture.replay.umbriel_app_ids = vec!["steam_app_*".to_string()];
+    assert!(config.clone().validate().is_ok());
+
+    config.capture.replay.umbriel_app_ids.push("*".to_string());
+    assert!(config.validate().is_err());
 }
 #[test]
 fn keybinds_detect_replay_save_collision_and_length() {

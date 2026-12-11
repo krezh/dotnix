@@ -5,9 +5,13 @@
 mod backend;
 pub mod hyprctl;
 mod hyprland;
+mod hyprland_session;
 mod registry;
+mod umbriel;
+mod umbriel_ipc;
+mod umbriel_session;
 mod windows;
 
-pub use backend::{Compositor, backend};
+pub use backend::{Backend, Compositor, backend};
 pub use registry::start;
 pub use windows::{on_change, windows};

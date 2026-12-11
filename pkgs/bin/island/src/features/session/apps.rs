@@ -5,12 +5,17 @@
 use std::{
     collections::{HashMap, HashSet},
     os::fd::RawFd,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use super::{
-    hyprland::{Client, Hyprland, check_address},
+    changes::Changes,
     process::{self, Identity, Process},
+};
+use crate::{
+    compositor::{self, Backend},
+    wm::Client,
 };
 
 /// How often windows still open are asked again.
@@ -29,7 +34,7 @@ pub struct Open {
 }
 
 pub struct Apps {
-    hyprland: Hyprland,
+    backend: Arc<dyn Backend>,
     open: Vec<Open>,
     processes: HashMap<Identity, Process>,
     compositor: Process,
@@ -39,16 +44,17 @@ pub struct Apps {
 }
 
 impl Apps {
-    /// Every window, every layer's process, and every other process Hyprland started, but for
-    /// island and whatever it runs under, and Xwayland.
+    /// Every window, every layer's process, and every other process the compositor started, but
+    /// for island and whatever it runs under, and Xwayland.
     pub fn find() -> Result<Self, String> {
-        let hyprland = Hyprland::find()?;
-        let compositor = Process::open(hyprland.pid)?.ok_or("Hyprland is no longer running")?;
+        let backend = compositor::backend().ok_or("island follows no compositor")?;
+        let pid = backend.process()?;
+        let compositor = Process::open(pid)?.ok_or("the compositor is no longer running")?;
         let mut kept = process::ancestors()?;
-        kept.insert(hyprland.pid);
-        let clients = hyprland.clients()?;
-        let layers = hyprland.layers()?;
-        let children = process::children_of(hyprland.pid)?;
+        kept.insert(pid);
+        let clients = clients(backend.as_ref())?;
+        let layers = backend.layers()?;
+        let children = process::children_of(pid)?;
         let mut open: Vec<Open> = clients
             .iter()
             .filter(|client| !kept.contains(&client.pid))
@@ -64,12 +70,7 @@ impl Apps {
             .collect();
         let windowed = windowed(&clients);
         let mut alone = HashSet::new();
-        for layer in layers
-            .into_values()
-            .flat_map(|monitor| monitor.levels.into_values())
-            .flatten()
-        {
-            check_address(&layer.address)?;
+        for layer in layers {
             if layer.pid <= 0 {
                 return Err(format!("layer {} names no process", layer.namespace));
             }
@@ -79,7 +80,7 @@ impl Apps {
             {
                 open.push(Open {
                     key: format!("pid-{}", layer.pid),
-                    address: layer.address,
+                    address: String::new(),
                     class: layer.namespace,
                     title: String::new(),
                     pid: layer.pid,
@@ -134,10 +135,10 @@ impl Apps {
             (&left.class, &left.title, left.pid).cmp(&(&right.class, &right.title, right.pid))
         });
         if !compositor.alive()? {
-            return Err("Hyprland exited while its apps were being found".to_owned());
+            return Err("the compositor exited while its apps were being found".to_owned());
         }
         Ok(Self {
-            hyprland,
+            backend,
             open,
             processes,
             compositor,
@@ -151,8 +152,14 @@ impl Apps {
         &self.open
     }
 
-    pub fn hyprland(&self) -> &Hyprland {
-        &self.hyprland
+    /// The compositor's word each time its windows change.
+    pub fn changes(&self) -> Result<Changes, String> {
+        Changes::follow(self.backend.as_ref())
+    }
+
+    /// Ends the session through the compositor, as logging out does.
+    pub fn exit(&self) -> Result<(), String> {
+        self.backend.exit()
     }
 
     /// Every app has closed, or been killed.
@@ -160,7 +167,7 @@ impl Apps {
         self.open.is_empty() || self.forced
     }
 
-    /// What to wait on: each process still followed, and Hyprland's own.
+    /// What to wait on: each process still followed, and the compositor's own.
     pub fn fds(&self) -> Vec<RawFd> {
         self.processes
             .values()
@@ -177,9 +184,9 @@ impl Apps {
     /// Asks what is open to close, and sees what has: windows are asked again every `ASK_AGAIN`.
     pub fn close(&mut self) -> Result<(), String> {
         if !self.compositor.alive()? {
-            return Err("Hyprland exited before its apps had closed".to_owned());
+            return Err("the compositor exited before its apps had closed".to_owned());
         }
-        let clients = self.hyprland.clients()?;
+        let clients = clients(self.backend.as_ref())?;
         let mut living = HashSet::new();
         for (identity, found) in &self.processes {
             if found.alive()? {
@@ -200,7 +207,7 @@ impl Apps {
                     .identity
                     .is_none_or(|identity| living.contains(&identity))
             {
-                self.hyprland.close(&app.address)?;
+                self.backend.close_window(&app.address)?;
             }
             if let Some(identity) = app.identity
                 && should_term(identity, &living, &windowed, &self.termed, again)
@@ -242,6 +249,21 @@ impl Apps {
     pub fn forced(&mut self) {
         self.forced = true;
     }
+}
+
+/// The compositor's windows, each named once.
+fn clients(backend: &dyn Backend) -> Result<Vec<Client>, String> {
+    let clients = backend.clients()?;
+    let mut seen = HashSet::new();
+    for client in &clients {
+        if client.address.is_empty() {
+            return Err("the compositor named a window with nothing".to_owned());
+        }
+        if !seen.insert(&client.address) {
+            return Err(format!("the compositor named window {} twice", client.address));
+        }
+    }
+    Ok(clients)
 }
 
 fn windowed(clients: &[Client]) -> HashSet<i32> {

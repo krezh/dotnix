@@ -11,13 +11,13 @@ use tracing::{info, trace, warn};
 use super::{
     Compositor,
     hyprctl::{self, dispatch, lua_string, query},
-    windows,
+    hyprland_session, windows,
 };
 use crate::{
     features::Feed,
     profile,
     supervisor::Ended,
-    wm::{Monitor, Place, Snapshot, Window, Workspace},
+    wm::{Client, Layer, Monitor, Place, Snapshot, Window, Workspace},
 };
 
 #[derive(Deserialize)]
@@ -129,7 +129,10 @@ fn windows_of(clients: &[RawClient], monitors: &[RawMonitor]) -> Vec<Window> {
                 let name = client.workspace.name.trim_start_matches("special:");
                 Place::Special(if name.is_empty() { "special" } else { name }.to_owned())
             } else if id > 0 {
-                Place::Workspace(id)
+                Place::Workspace {
+                    id: id.to_string(),
+                    name: client.workspace.name.clone(),
+                }
             } else {
                 return None;
             };
@@ -170,7 +173,7 @@ struct RawLayer {
 
 /// `clients` when already read, so they are not asked for twice.
 fn snapshot(
-    urgent: &BTreeSet<i64>,
+    urgent: &BTreeSet<String>,
     raw_monitors: Vec<RawMonitor>,
     clients: Option<&[RawClient]>,
 ) -> io::Result<Snapshot> {
@@ -199,33 +202,34 @@ fn snapshot(
     let monitors = raw_monitors
         .into_iter()
         .map(|monitor| {
-            let mut workspaces: Vec<Workspace> = raw_workspaces
+            let mut workspaces: Vec<(i64, &RawWorkspace)> = raw_workspaces
                 .iter()
                 .filter(|workspace| workspace.monitor == monitor.name)
-                .filter_map(|workspace| {
-                    let id = workspace.id?;
-                    if id <= 0 {
-                        return None;
-                    }
-                    Some(Workspace {
-                        id,
+                .filter_map(|workspace| Some((workspace.id.filter(|id| *id > 0)?, workspace)))
+                .collect();
+            workspaces.sort_by_key(|(id, _)| *id);
+            let workspaces = workspaces
+                .into_iter()
+                .map(|(id, workspace)| {
+                    let id = id.to_string();
+                    Workspace {
                         occupied: workspace.windows > 0,
                         urgent: urgent.contains(&id),
-                    })
+                        id,
+                    }
                 })
                 .collect();
-            workspaces.sort_by_key(|workspace| workspace.id);
             let active = monitor.active_workspace.id;
             let (width, height) = monitor.logical_size();
             Monitor {
                 fullscreen: active.is_some_and(|active| fullscreen.contains(&active)),
+                active: active.map(|active| active.to_string()),
                 x: monitor.x,
                 y: monitor.y,
                 width,
                 height,
                 name: monitor.name,
                 focused: monitor.focused,
-                active,
                 workspaces,
             }
         })
@@ -305,12 +309,12 @@ impl Follower<'_> {
         windows::set(&self.windows);
     }
 
-    fn urgent_workspaces(&self) -> BTreeSet<i64> {
+    fn urgent_workspaces(&self) -> BTreeSet<String> {
         self.windows
             .iter()
             .filter(|window| self.urgent.contains(bare(&window.address)))
-            .filter_map(|window| match window.place {
-                Place::Workspace(id) => Some(id),
+            .filter_map(|window| match &window.place {
+                Place::Workspace { id, .. } => Some(id.clone()),
                 Place::Special(_) => None,
             })
             .collect()
@@ -357,16 +361,16 @@ impl Follower<'_> {
         let Ok(mut current) = snapshot(&self.urgent_workspaces(), monitors, clients) else {
             return true;
         };
-        let shown: Vec<i64> = current
+        let shown: Vec<&str> = current
             .monitors
             .iter()
-            .filter_map(|monitor| monitor.active)
+            .filter_map(|monitor| monitor.active.as_deref())
             .collect();
         let windows = &self.windows;
         let seen = |address: &String| {
             windows.iter().any(|window| {
                 bare(&window.address) == address
-                    && matches!(window.place, Place::Workspace(id) if shown.contains(&id))
+                    && matches!(&window.place, Place::Workspace { id, .. } if shown.contains(&id.as_str()))
             })
         };
         let before = self.urgent.len();
@@ -503,6 +507,7 @@ impl Compositor for Hyprland {
     }
 
     fn close_window(&self, address: &str) -> Result<(), String> {
+        hyprland_session::check_address(address)?;
         dispatch(&format!(
             "hl.dsp.window.close({{window = {}}})",
             window(address)
@@ -545,5 +550,25 @@ impl Compositor for Hyprland {
             .flatten()
             .find(|layer| layer.namespace == profile::namespace() && layer.pid == pid)
             .map(|layer| (layer.x, layer.y))
+    }
+
+    fn process(&self) -> Result<i32, String> {
+        hyprland_session::process()
+    }
+
+    fn clients(&self) -> Result<Vec<Client>, String> {
+        hyprland_session::clients()
+    }
+
+    fn layers(&self) -> Result<Vec<Layer>, String> {
+        hyprland_session::layers()
+    }
+
+    fn exit(&self) -> Result<(), String> {
+        hyprland_session::exit()
+    }
+
+    fn window_changes(&self) -> Result<UnixStream, String> {
+        hyprland_session::window_changes()
     }
 }
