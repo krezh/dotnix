@@ -5,10 +5,12 @@
 mod backend;
 pub mod hyprctl;
 mod hyprland;
+mod hyprland_binds;
 mod hyprland_session;
 mod registry;
 mod umbriel;
-mod umbriel_ipc;
+mod umbriel_binds;
+pub(crate) mod umbriel_ipc;
 mod umbriel_session;
 mod windows;
 

@@ -89,6 +89,16 @@ pub fn memory(migrations: &[&str]) -> Connection {
     db
 }
 
+/// The keyring was asked to unlock and stayed locked, so the owners wait for it.
+pub fn refused() -> bool {
+    REFUSED.load(Ordering::Relaxed)
+}
+
+/// The next open asks the keyring to unlock again, as when the user asks for it.
+pub fn ask_again() {
+    REFUSED.store(false, Ordering::Relaxed);
+}
+
 /// Asks the keyring to unlock once. Once its prompt is dismissed or left unanswered, the owners'
 /// retries only look whether it has been unlocked since, such as at the next login, so the prompt
 /// does not come back again and again.

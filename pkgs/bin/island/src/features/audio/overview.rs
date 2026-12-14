@@ -137,7 +137,7 @@ fn sound_card(audio: &Audio, state: &AudioState, p: &PanelCx<'_>) -> Option<Bloc
         .filter_map(|target| picker(audio, state, target, p))
         .collect();
     if !pickers.is_empty() {
-        blocks.push(Block::Row(pickers));
+        blocks.push(Block::Row(crate::components::card::GAP, pickers));
     }
     let title = Title::from("Sound")
         .glyph(p.glyph("tab-audio"), MAUVE)

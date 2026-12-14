@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::build::{GcRoot, Target};
 use crate::closure::ClosureDiff;
 use crate::units::Hue;
@@ -20,7 +22,7 @@ use config_diff::ConfigDiff;
 
 pub use services::{ServiceGroup, service_impact};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChangeStatus {
     Added,
     Removed,
@@ -56,7 +58,7 @@ impl ChangeStatus {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Change {
     pub status: ChangeStatus,
     pub name: String,
@@ -95,7 +97,7 @@ pub struct ReportMetadata {
     pub gc_root: Arc<GcRoot>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Report {
     pub target: Target,
     pub flake: String,
@@ -106,7 +108,9 @@ pub struct Report {
     /// has moved since, unless to this report's own output.
     pub profile: PathBuf,
     pub output: PathBuf,
-    _gc_root: Arc<GcRoot>,
+    /// None in a report read back from history.
+    #[serde(skip)]
+    _gc_root: Option<Arc<GcRoot>>,
     pub changes: Vec<Change>,
     pub paths: Option<(i64, i64, i64, i64)>,
     pub sizes: Option<(i64, i64)>,
@@ -136,7 +140,7 @@ pub fn report_from_diff(metadata: ReportMetadata, diff: ClosureDiff) -> Report {
         baseline,
         profile,
         output,
-        _gc_root: gc_root,
+        _gc_root: Some(gc_root),
         changes: diff.changes,
         paths: Some(diff.paths),
         sizes: Some(diff.sizes),

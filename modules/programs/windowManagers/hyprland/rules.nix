@@ -44,7 +44,7 @@
           layer_rule = expandRules [
             {
               match.namespace = [
-                "^(slumber-screensaver)$"
+                "^(island-screensaver)$"
                 "^(hyprpicker)$"
                 "^(logout_dialog)$"
                 "^(chomp-selection)$"
@@ -57,7 +57,7 @@
               no_anim = true;
             }
             {
-              match.namespace = "^(island|island-preview)$";
+              match.namespace = "^(island|island-preview|island-lock)$";
               no_anim = true;
             }
           ];

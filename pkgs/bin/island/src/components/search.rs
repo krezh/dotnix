@@ -1,6 +1,7 @@
 //! A search field over a list of results, with an optional preview of the selected one beside it,
 //! such as apps to launch or clipboard history to paste. The results may be filtered by a strip of
-//! tabs under the field and parted into labelled groups.
+//! tabs under the field and parted into labelled groups, or shown all at once as a sheet of cards,
+//! a choice at the field's end switching between the two.
 
 use std::{path::PathBuf, rc::Rc};
 
@@ -10,10 +11,11 @@ use crate::{
     components::{
         chip::Chip,
         item::Trail,
+        keycap::Keys,
         table::Table,
         tabs::{Select, TabLabel},
     },
-    panel::{Code, Handler, IconButton, Ui},
+    panel::{Code, Handler, IconButton, Segments, Ui},
     spring::SpringConfig,
 };
 
@@ -34,6 +36,10 @@ pub struct SearchRow {
     pub section: Option<SharedString>,
     /// A small glyph after the words, in its color, such as a pin.
     pub mark: Option<(PathBuf, u32)>,
+    /// Small glyphs right after the name, in their colors, such as how a keybind behaves.
+    pub flags: Vec<(PathBuf, u32)>,
+    /// The detail is code, such as a command, and shows in mono.
+    pub detail_mono: bool,
     /// At the row's end, such as how old what it names is.
     pub trail: Vec<Trail>,
     pub selected: bool,
@@ -88,12 +94,22 @@ pub enum Preview {
         values: Vec<(SharedString, SharedString)>,
     },
     Files(Vec<FileRow>),
+    /// Keys large on a sunken stage over the name they stand for, then what they do: either
+    /// labelled values, or every key of a family beside what it does.
+    Keys {
+        keys: Keys,
+        name: SharedString,
+        values: Vec<(SharedString, SharedString)>,
+        members: Vec<(Keys, SharedString)>,
+    },
     Empty,
 }
 
 pub struct SearchPreview {
     /// Naming what the selected result is.
     pub tag: Option<Chip>,
+    /// After the tag, more about it, such as how it behaves.
+    pub chips: Vec<Chip>,
     pub detail: SharedString,
     /// At the far end of the heading, such as a pin.
     pub mark: Option<(PathBuf, u32)>,
@@ -140,4 +156,41 @@ pub struct SearchView {
     /// The results as rows of cells under headings in place of `rows`, such as files with their
     /// sizes.
     pub table: Option<Table>,
+    /// At the field's end, before the segments, a quiet word on where the results come from.
+    pub note: Option<(Option<PathBuf>, SharedString)>,
+    /// At the field's end, a choice between ways of showing the results, each named by its glyph.
+    pub segments: Option<Segments>,
+    /// Every result at once, in cards for its groups laid out in columns, in place of `rows` and
+    /// the preview.
+    pub sheet: Option<Sheet>,
+}
+
+/// Results shown all at once: a card for each group, the cards shared between columns of about
+/// the same height.
+pub struct Sheet {
+    pub cards: Vec<SheetCard>,
+    /// The keys moved the selection last, so the sheet scrolls to keep it in view; otherwise the
+    /// wheel scrolls it.
+    pub follow: bool,
+    /// The wheel over a sheet that follows the selection, by rows.
+    pub on_scroll: Scroll,
+}
+
+pub struct SheetCard {
+    pub title: SharedString,
+    pub icon: RowIcon,
+    pub count: SharedString,
+    pub rows: Vec<SheetRow>,
+}
+
+pub struct SheetRow {
+    pub name: SharedString,
+    /// Small glyphs right after the name, in their colors.
+    pub flags: Vec<(PathBuf, u32)>,
+    pub trail: Vec<Trail>,
+    pub selected: bool,
+    /// Under the selected row: quiet monospaced words, such as what it runs, and a button.
+    pub line: Option<(SharedString, IconButton)>,
+    pub on_click: Handler,
+    pub on_hover: Handler,
 }

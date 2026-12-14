@@ -5,7 +5,8 @@ use std::{collections::HashSet, time::Instant};
 
 use chrono::{Datelike, Days, Local, Months, NaiveDate, Weekday};
 
-use super::{agenda, motion::Motion, palette, state::State};
+use super::{agenda, motion::Motion, state::State};
+use crate::palette;
 use crate::{
     components::measure::Measure,
     features,

@@ -2,13 +2,13 @@ use std::{
     cell::Cell,
     fs,
     path::PathBuf,
-    sync::{Arc, Barrier},
+    sync::{Arc, Barrier, atomic::Ordering},
     thread,
 };
 
 use rusqlite::{Connection, ErrorCode};
 
-use super::{Owner, PLAIN_HEADER, open_at, unlock};
+use super::{Owner, PLAIN_HEADER, REFUSED, ask_again, open_at, refused, unlock};
 use crate::testing;
 
 fn scratch(name: &str) -> PathBuf {
@@ -72,6 +72,14 @@ fn an_owner_tries_again_after_failing_to_open() {
 
     let open = || Connection::open_in_memory().map_err(|error| error.to_string());
     owner.shared(open, "work", works).unwrap();
+}
+
+#[test]
+fn asking_again_forgets_a_refusal() {
+    REFUSED.store(true, Ordering::Relaxed);
+    assert!(refused());
+    ask_again();
+    assert!(!refused());
 }
 
 #[test]

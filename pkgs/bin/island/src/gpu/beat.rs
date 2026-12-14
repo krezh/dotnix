@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use crate::time::read_clock;
+
 /// A frame shown longer ago than this says nothing of when the next will be.
 const STALE: Duration = Duration::from_secs(1);
 
@@ -26,7 +28,7 @@ impl Beat {
         let (Some(clock), Some(shown)) = (self.clock, self.shown) else {
             return Duration::ZERO;
         };
-        read_clock(clock).map_or(Duration::ZERO, |now| ahead_of(shown, now))
+        read_clock(clock as libc::clockid_t).map_or(Duration::ZERO, |now| ahead_of(shown, now))
     }
 }
 
@@ -44,21 +46,6 @@ pub fn ahead_of(shown: Shown, now: Duration) -> Duration {
     let frames = since.as_nanos().div_ceil(shown.refresh.as_nanos()).max(1);
     let next = shown.at + Duration::from_nanos((shown.refresh.as_nanos() * frames) as u64);
     next - now
-}
-
-fn read_clock(clock: u32) -> Option<Duration> {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // `now` lives past the call, and the clock is only read.
-    if unsafe { libc::clock_gettime(clock as libc::clockid_t, &mut now) } != 0 {
-        return None;
-    }
-    Some(Duration::new(
-        u64::try_from(now.tv_sec).ok()?,
-        u32::try_from(now.tv_nsec).ok()?,
-    ))
 }
 
 #[cfg(test)]

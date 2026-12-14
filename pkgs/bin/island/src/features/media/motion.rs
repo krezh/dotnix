@@ -4,11 +4,7 @@
 //! the card folding into a row when nothing plays. Every spring is critically damped, so nothing
 //! overshoots.
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    time::Instant,
-};
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 use super::mpris::{Players, Repeat, Track};
 use crate::{
@@ -108,9 +104,9 @@ pub fn tint_of(track: &Track) -> u32 {
 }
 
 fn fraction(track: &Track) -> f32 {
-    track
-        .length
-        .map_or(0.0, |length| (track.position_now() / length.max(1.0)) as f32)
+    track.length.map_or(0.0, |length| {
+        (track.position_now() / length.max(1.0)) as f32
+    })
 }
 
 impl Motion {
@@ -272,8 +268,7 @@ impl Motion {
             }
             let was = fraction(&seen.track);
             let now = fraction(&track);
-            let jumped = changed
-                || (seen.track.position_now() - track.position_now()).abs() > JUMP;
+            let jumped = changed || (seen.track.position_now() - track.position_now()).abs() > JUMP;
             if jumped && animate && seen.track.length.is_some() {
                 self.head.reset(self.head.value() + was - now);
                 self.head.retarget(0.0, MOTION);
@@ -282,8 +277,16 @@ impl Motion {
         self.skip = 0.0;
         self.followed = Some(track.player.clone());
         self.set_tint(tint_of(&track), animate);
-        Self::set(&mut self.lit, if track.playing { 1.0 } else { 0.0 }, animate);
-        Self::set(&mut self.paused, if track.playing { 0.0 } else { 1.0 }, animate);
+        Self::set(
+            &mut self.lit,
+            if track.playing { 1.0 } else { 0.0 },
+            animate,
+        );
+        Self::set(
+            &mut self.paused,
+            if track.playing { 0.0 } else { 1.0 },
+            animate,
+        );
         Self::set(
             &mut self.live,
             if track.length.is_none() { 1.0 } else { 0.0 },
@@ -292,7 +295,11 @@ impl Motion {
         Self::set(&mut self.fold, if stopped { 1.0 } else { 0.0 }, animate);
         Self::set(
             &mut self.shuffle,
-            if track.shuffle == Some(true) { 1.0 } else { 0.0 },
+            if track.shuffle == Some(true) {
+                1.0
+            } else {
+                0.0
+            },
             animate,
         );
         let repeat = track.repeat.unwrap_or(Repeat::Off);

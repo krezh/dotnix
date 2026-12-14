@@ -34,7 +34,7 @@
       fileManager = mkProg config.programs.luciole.package;
       passwords = mkProg pkgs.proton-pass;
       sysMonitor = mkProg pkgs.resources;
-      hyprlock.run = "${lib.getExe config.programs.hyprlock.package} --grace 0";
+      lock.run = "${lib.getExe config.homeModules.island.package} lock --grace 0";
       # shell.run = "${lib.getExe config.programs.noctalia.package} msg";
       shell.run = "${lib.getExe config.homeModules.island.package} ctl";
       mail.run = lib.getExe pkgs.protonmail-desktop;
@@ -79,7 +79,7 @@
               desc = "Session Menu";
             };
             "${mainMod} + L" = {
-              rule = exec hyprlock.run;
+              rule = exec lock.run;
               desc = "Lockscreen";
             };
             "${mainMod} + R" = {
@@ -100,6 +100,10 @@
             "${mainMod} + C" = {
               rule = exec "${shell.run} toggle ai chat";
               desc = "AI chat";
+            };
+            "${mainMod} + K" = {
+              rule = exec "${shell.run} toggle keybinds";
+              desc = "Keybinds";
             };
             "${mainMod} + B" = {
               rule = exec "${shell.run} toggle which-key browser";

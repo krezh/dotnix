@@ -165,7 +165,11 @@ pub fn with_drip((x, y): (f32, f32), d: f32, [dx, dy, radius, blend]: [f32; 4]) 
     if radius <= 0.01 {
         return d;
     }
-    smooth_min(d, ((x - dx).powi(2) + (y - dy).powi(2)).sqrt() - radius, blend)
+    smooth_min(
+        d,
+        ((x - dx).powi(2) + (y - dy).powi(2)).sqrt() - radius,
+        blend,
+    )
 }
 
 /// The rows of whole pixels the bar, its menu, the droplets in `chain` and the drop of glass
@@ -184,7 +188,9 @@ pub fn rows(
     let [dx, dy, dr, dblend] = drip;
     let dripping = dr > 0.01;
     let dreach = dr + dblend;
-    let bottom = (my + mh).max(y + h).max(if dripping { dy + dreach } else { y });
+    let bottom = (my + mh)
+        .max(y + h)
+        .max(if dripping { dy + dreach } else { y });
     let shown: Vec<Split> = chain
         .iter()
         .filter(|split| split.width >= 0.5)

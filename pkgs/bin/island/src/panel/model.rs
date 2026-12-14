@@ -317,7 +317,8 @@ pub enum Split {
 
 pub enum Block {
     Card(Option<card::Title>, card::Size, Vec<Block>),
-    Row(Vec<Block>),
+    /// Side by side, this far apart.
+    Row(f32, Vec<Block>),
     /// This many equal columns, filled a row at a time; cells line up at the top.
     Grid(usize, Vec<Block>),
     /// Equal columns side by side, parted by hairlines, such as figures in a strip.
@@ -430,6 +431,7 @@ impl Block {
         text: impl Into<SharedString>,
     ) -> Self {
         Block::Empty(EmptyView {
+            tint: None,
             glyph,
             title: title.into(),
             text: text.into(),
@@ -451,7 +453,7 @@ impl Block {
         match self {
             Block::Transcript(_) => true,
             Block::Card(_, _, blocks)
-            | Block::Row(blocks)
+            | Block::Row(_, blocks)
             | Block::Columns(_, blocks)
             | Block::Grid(_, blocks)
             | Block::Divided(blocks)
@@ -519,7 +521,13 @@ impl Block {
                     block.hash_shape(hasher);
                 }
             }
-            Block::Row(blocks) | Block::Divided(blocks) => {
+            Block::Row(gap, blocks) => {
+                gap.to_bits().hash(hasher);
+                for block in blocks {
+                    block.hash_shape(hasher);
+                }
+            }
+            Block::Divided(blocks) => {
                 for block in blocks {
                     block.hash_shape(hasher);
                 }

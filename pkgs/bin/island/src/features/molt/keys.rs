@@ -35,6 +35,8 @@ fn field(state: &Updates, view: &View) -> Option<Field> {
         (Focus::Filter, Screen::Search) => Field::SearchQuery,
         (Focus::Filter, Screen::Cleanup) => Field::CleanupFilter,
         (Focus::Filter, Screen::Build(target)) => build_filter(state, target),
+        (Focus::Filter, Screen::History) => Field::HistoryFilter,
+        (Focus::Filter, Screen::Saved) => Field::SavedFilter,
         (Focus::Filter, Screen::Home | Screen::Notes(_) | Screen::Diff(..)) => return None,
     })
 }

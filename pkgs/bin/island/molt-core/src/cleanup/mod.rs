@@ -98,7 +98,10 @@ pub fn clean(
                     }),
                     CleanupKind::Games => games::clean_leftovers(group, cancellation, freed),
                     CleanupKind::GamePrefixes => games::clean_prefixes(group, cancellation, freed),
-                    _ => filesystem::clean_group(group, cancellation, freed),
+                    CleanupKind::Development => development::clean(group, cancellation, freed),
+                    CleanupKind::Caches => caches::clean(group, cancellation, freed),
+                    CleanupKind::Trash => trash::clean(group, cancellation, freed),
+                    CleanupKind::Nix | CleanupKind::Journals => Ok(0),
                 };
                 let _ = sender.send(CleanupEvent::Finished(kind, result));
             });

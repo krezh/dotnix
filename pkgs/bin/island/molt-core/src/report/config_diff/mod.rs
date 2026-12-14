@@ -13,6 +13,8 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
+
 use crate::build::Target;
 use crate::report::ChangeStatus;
 use diff::line_diff;
@@ -29,7 +31,7 @@ const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const COMPARE_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DEPTH: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DiffLineKind {
     Hunk,
     Context,
@@ -37,13 +39,13 @@ pub enum DiffLineKind {
     Added,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ConfigContent {
     Text {
         lines: Vec<DiffLine>,
@@ -53,7 +55,7 @@ pub enum ConfigContent {
     Binary,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConfigChange {
     /// `Added`, `Removed`, or `Changed`.
     pub status: ChangeStatus,
@@ -64,7 +66,7 @@ pub struct ConfigChange {
     pub content: ConfigContent,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ConfigDiff {
     pub changes: Vec<ConfigChange>,
     /// Files whose only difference is the store paths they mention.

@@ -28,6 +28,8 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
                 mono: false,
                 section: None,
                 mark: None,
+                flags: Vec::new(),
+                detail_mono: false,
                 trail: Vec::new(),
                 selected: position == search.selected,
                 on_click: p.on_island::<Launcher>(move |launcher, ui| {
@@ -60,6 +62,9 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
             beside: Vec::new(),
             focused: true,
             on_focus: None,
+            sheet: None,
+            note: None,
+            segments: None,
             table: None,
         })],
     })

@@ -1,4 +1,68 @@
 {
+  flake.modules.nixos.modules =
+    {
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
+    let
+      requested = lib.filterAttrs (
+        _: home: home.homeModules.island.login.enable or false
+      ) config.home-manager.users;
+      greeted = lib.filterAttrs (_: home: home.homeModules.island.enable or false) requested;
+      user = lib.head (lib.attrNames greeted);
+      home = greeted.${user};
+      island = home.homeModules.island;
+      umbriel = home.programs.umbriel.settings;
+      state = "/var/cache/island-greet";
+      umbrielConfig = (pkgs.formats.toml { }).generate "island-login-umbriel.toml" (
+        lib.recursiveUpdate {
+          general.show_cheatsheet = false;
+          input.keyboard = umbriel.input.keyboard or { };
+          output = umbriel.output or { };
+        } island.login.umbrielSettings
+      );
+      greet = lib.escapeShellArgs [
+        (lib.getExe island.package)
+        "greet"
+        "--user"
+        user
+        "--sessions"
+        "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions"
+        "--config"
+        "${home.xdg.configFile."island/config.toml".source}"
+      ];
+    in
+    {
+      config = lib.mkMerge [
+        {
+          assertions = lib.mapAttrsToList (name: home: {
+            assertion = home.homeModules.island.enable or false;
+            message = "homeModules.island.login.enable for ${name} needs homeModules.island.enable.";
+          }) requested;
+        }
+        (lib.mkIf (greeted != { }) {
+          assertions = [
+            {
+              assertion = lib.length (lib.attrNames greeted) == 1;
+              message = "island's login screen shows one user, but homeModules.island.login is on for ${lib.concatStringsSep ", " (lib.attrNames greeted)}.";
+            }
+          ];
+
+          services.greetd = {
+            enable = true;
+            settings.default_session.command = "${lib.getExe config.programs.umbriel.package} -c ${umbrielConfig} -s ${lib.escapeShellArg greet}";
+          };
+
+          systemd.tmpfiles.rules = [
+            "d ${state} 0755 greeter greeter - -"
+            "d ${state}/${user} 0750 ${user} greeter - -"
+          ];
+        })
+      ];
+    };
+
   flake.modules.homeManager.modules =
     {
       config,
@@ -25,6 +89,7 @@
         "visualizer"
         "network"
         "bluetooth"
+        "workspaces"
       ];
       sessionActions = [
         "lock"
@@ -74,7 +139,7 @@
           default = null;
           description = "${description} Unset, island's default applies, and the panel can change it where it offers a control for it.";
         };
-      calendarColor = lib.types.enum [
+      namedColor = lib.types.enum [
         "mauve"
         "sapphire"
         "peach"
@@ -99,7 +164,7 @@
             example = "/run/secrets/calendar/work";
             description = "Path to a file holding the calendar's ICS link, such as a sops-nix secret.";
           };
-          color = unset calendarColor "The calendar's color.";
+          color = unset namedColor "The calendar's color.";
           show = unset lib.types.bool "Whether the calendar's events show.";
           syncSeconds = lib.mkOption {
             type = lib.types.nullOr (lib.types.ints.between 60 86400);
@@ -110,6 +175,14 @@
       };
       withoutNulls = lib.filterAttrsRecursive (_: value: value != null);
       calendar = cfg.features.calendar;
+      wallpaper = config.homeModules.awww-random;
+      wallpaperKinds = {
+        slide_left = "left";
+        slide_right = "right";
+        slide_up = "top";
+        slide_down = "bottom";
+        instant = "none";
+      };
       configFile = toml.generate "island.toml" {
         bar = {
           inherit (cfg.bar)
@@ -196,6 +269,9 @@
             latency_target = cfg.features.network.latencyTarget;
             dns_probe = cfg.features.network.dnsProbe;
           };
+          workspaces = {
+            special_colors = cfg.features.workspaces.specialColors;
+          };
           clock = withoutNulls {
             inherit (calendar) enable;
             sync_seconds = calendar.syncSeconds;
@@ -230,6 +306,29 @@
             sync_seconds = cfg.features.gotify.syncSeconds;
           };
         };
+        lock = {
+          inherit (cfg.lock)
+            blur
+            tint
+            grace
+            transition
+            ;
+          flow = cfg.lock.flow;
+          before_sleep = cfg.lock.beforeSleep;
+        };
+        screensaver = withoutNulls {
+          inherit (cfg.screensaver)
+            fps
+            speed
+            opacity
+            blur
+            clock
+            fade
+            ;
+          clock_drift = cfg.screensaver.clockDrift;
+          span_outputs = cfg.screensaver.spanOutputs;
+          motion_threshold = cfg.screensaver.motionThreshold;
+        };
         log = {
           inherit (cfg.log) level;
         };
@@ -237,7 +336,7 @@
     in
     {
       options.homeModules.island = {
-        enable = lib.mkEnableOption "island, a dynamic island status bar and notification daemon for Hyprland";
+        enable = lib.mkEnableOption "island, a dynamic island status bar and notification daemon for Hyprland and umbriel";
 
         package = lib.mkOption {
           type = lib.types.package;
@@ -276,7 +375,7 @@
           rim = lib.mkOption {
             type = lib.types.enum [ "workspaces" ];
             default = "workspaces";
-            description = "Feature shown along the island's bottom rim, which also answers scrolling over the bar where no widget does.";
+            description = "Feature shown along the island's bottom rim, which also answers scrolling over the bar where no widget does. With workspaces, special workspaces show along the top edge.";
           };
         };
 
@@ -319,6 +418,148 @@
           };
         };
 
+        screensaver = {
+          fps = lib.mkOption {
+            type = lib.types.nullOr (lib.types.ints.between 15 240);
+            default = null;
+            description = "The most frames a second, rounded on each output to a whole divisor of its refresh rate. Null draws one for every refresh.";
+          };
+          speed = lib.mkOption {
+            type = lib.types.numbers.between 0 10;
+            default = 1;
+            description = "How fast the waves go.";
+          };
+          opacity = lib.mkOption {
+            type = lib.types.numbers.between 0 1;
+            default = 0;
+            description = "How dark the session behind the waves is.";
+          };
+          blur = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the compositor blurs the session behind the waves.";
+          };
+          clock = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the time and the date show.";
+          };
+          clockDrift = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the time and the date wander slowly, so nothing stands still for hours.";
+          };
+          spanOutputs = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the waves are one scene across all outputs instead of one on each.";
+          };
+          motionThreshold = lib.mkOption {
+            type = lib.types.numbers.nonnegative;
+            default = 5;
+            description = "How far the pointer moves before that ends the screensaver, in pixels.";
+          };
+          fade = lib.mkOption {
+            type = lib.types.numbers.nonnegative;
+            default = 0.6;
+            description = "Seconds the screensaver takes to come in.";
+          };
+        };
+        login = {
+          enable = lib.mkEnableOption "island's login screen for this user, shown in umbriel through greetd in place of a display manager";
+          umbrielSettings = lib.mkOption {
+            inherit (toml) type;
+            default = { };
+            description = "Further umbriel settings for the login screen, beside the outputs and keyboard taken from programs.umbriel.settings.";
+          };
+        };
+        lock = {
+          blur = lib.mkOption {
+            type = lib.types.numbers.nonnegative;
+            default = 36;
+            description = "How softly the lock screen's glass blurs the wallpaper, in pixels on a screen 900 pixels tall.";
+          };
+          tint = lib.mkOption {
+            type = lib.types.numbers.between 0 1;
+            default = 0.4;
+            description = "How dark the lock screen's glass is.";
+          };
+          grace = lib.mkOption {
+            type = lib.types.numbers.nonnegative;
+            default = 0;
+            description = "Seconds after locking in which any key or movement unlocks again; `island lock --grace` sets it for one lock.";
+          };
+          flow = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the wallpaper behind the lock screen's glass slowly flows, with the screensaver's waves in it, rather than lying still.";
+          };
+          beforeSleep = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the screen is locked before the machine sleeps, which waits for it.";
+          };
+          transition = {
+            kind = lib.mkOption {
+              type = lib.types.enum [
+                "none"
+                "simple"
+                "fade"
+                "left"
+                "right"
+                "top"
+                "bottom"
+                "wipe"
+                "wave"
+                "grow"
+                "center"
+                "outer"
+              ];
+              default = wallpaperKinds.${wallpaper.settings.transition} or wallpaper.settings.transition;
+              defaultText = lib.literalExpression "config.homeModules.awww-random.settings.transition";
+              description = "awww's transition, so a wallpaper changing behind the lock screen changes the same way.";
+            };
+            position = lib.mkOption {
+              type = lib.types.enum [
+                "center"
+                "top"
+                "bottom"
+                "left"
+                "right"
+                "top-left"
+                "top-right"
+                "bottom-left"
+                "bottom-right"
+              ];
+              default = lib.replaceStrings [ "_" ] [ "-" ] wallpaper.settings.transitionPos;
+              defaultText = lib.literalExpression "config.homeModules.awww-random.settings.transitionPos";
+              description = "Where grow starts and outer ends.";
+            };
+            angle = lib.mkOption {
+              type = lib.types.numbers.between 0 360;
+              default = 45;
+              description = "Angle of wipe and wave in degrees, as awww takes it.";
+            };
+            seconds = lib.mkOption {
+              type = lib.types.numbers.nonnegative;
+              default = 3;
+              description = "How long the transition takes.";
+            };
+            fps = lib.mkOption {
+              type = lib.types.numbers.positive;
+              default = wallpaper.settings.transitionFPS;
+              defaultText = lib.literalExpression "config.homeModules.awww-random.settings.transitionFPS";
+              description = "Frames per second awww draws it at.";
+            };
+            step = lib.mkOption {
+              type = lib.types.numbers.between 1 255;
+              default = wallpaper.settings.transitionStep;
+              defaultText = lib.literalExpression "config.homeModules.awww-random.settings.transitionStep";
+              description = "How much nearer its new color a pixel comes each frame.";
+            };
+          };
+        };
+
         log.level = lib.mkOption {
           type = lib.types.str;
           default = "info";
@@ -351,6 +592,16 @@
             type = lib.types.numbers.between 0 1;
             default = 0.5;
             description = "Strength of the music glow behind the bar while media plays; 0 turns it off.";
+          };
+
+          workspaces.specialColors = lib.mkOption {
+            type = lib.types.attrsOf namedColor;
+            default = { };
+            example = {
+              special = "mauve";
+              music = "peach";
+            };
+            description = "Color of each special workspace or scratchpad, by its name, along the island's top edge and for its name while it is open; one left out takes a color picked from its name. The workspaces widget shows the open one's name.";
           };
 
           system.storage = {
@@ -405,7 +656,7 @@
               lib.mkOption {
                 type = lib.types.listOf lib.types.str;
                 default = [ ];
-                description = "Command (argv) run for ${action} instead of asking logind, or, for logout, instead of exiting Hyprland; logout, reboot and shutdown run it only once every app has closed. Empty does the usual.";
+                description = "Command (argv) run for ${action} instead of asking logind, or, for logout, instead of exiting the compositor; logout, reboot and shutdown run it only once every app has closed. Empty does the usual.";
               }
             );
           };
@@ -512,15 +763,35 @@
               default = 60;
               description = "Seconds a request waits for an answer in island before it goes back to the terminal. Keep it below the hook's own timeout.";
             };
-            chat.command = lib.mkOption {
-              type = lib.types.str;
-              default =
-                if config.programs.claude-code.enable then
-                  lib.getExe config.programs.claude-code.package
-                else
-                  "claude";
-              defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
-              description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
+            chat = {
+              command = lib.mkOption {
+                type = lib.types.str;
+                default =
+                  if config.programs.claude-code.enable then
+                    lib.getExe config.programs.claude-code.package
+                  else
+                    "claude";
+                defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
+                description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
+              };
+              model = lib.mkOption {
+                type = lib.types.enum [
+                  "haiku"
+                  "sonnet"
+                  "opus"
+                ];
+                default = "haiku";
+                description = "Model a new chat starts with.";
+              };
+              wordSuggestions = lib.mkOption {
+                type = lib.types.bool;
+                default = false;
+                description = ''
+                  Let Haiku word the chat's suggestions. Opening an empty chat then sends Claude the
+                  focused window's title, the page or file it names, and the newest notification's app
+                  and summary. Off, the suggestions are worded locally.
+                '';
+              };
             };
             claudeCode.enable = lib.mkOption {
               type = lib.types.bool;
@@ -537,24 +808,6 @@
               default = null;
               example = lib.literalExpression "lib.getExe pkgs.claude-usage-bar";
               description = "Status line command that still draws Claude Code's status line once island has read it; null leaves it empty.";
-            };
-            chat.model = lib.mkOption {
-              type = lib.types.enum [
-                "haiku"
-                "sonnet"
-                "opus"
-              ];
-              default = "haiku";
-              description = "Model a new chat starts with.";
-            };
-            chat.wordSuggestions = lib.mkOption {
-              type = lib.types.bool;
-              default = false;
-              description = ''
-                Let Haiku word the chat's suggestions. Opening an empty chat then sends Claude the
-                focused window's title, the page or file it names, and the newest notification's app
-                and summary. Off, the suggestions are worded locally.
-              '';
             };
           };
 
@@ -786,7 +1039,10 @@
             Description = "island dynamic island status bar";
             After = [ "graphical-session.target" ];
             PartOf = [ "graphical-session.target" ];
-            ConditionEnvironment = "HYPRLAND_INSTANCE_SIGNATURE";
+            ConditionEnvironment = [
+              "|HYPRLAND_INSTANCE_SIGNATURE"
+              "|UMBRIEL_SOCKET"
+            ];
             X-Restart-Triggers = [ "${configFile}" ];
             StartLimitIntervalSec = 0;
           };

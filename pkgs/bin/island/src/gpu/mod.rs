@@ -1,6 +1,7 @@
 //! Draws the islands with wgpu.
 
 mod app;
+mod backdrop;
 mod beat;
 mod blocks;
 mod bubble;
@@ -10,8 +11,10 @@ mod cover;
 mod damage;
 mod decode;
 mod depth;
+mod drift;
 mod export;
-mod glass;
+mod faces;
+pub mod glass;
 mod island;
 mod laps;
 mod menu;
@@ -25,7 +28,17 @@ mod shapes;
 mod stand;
 mod tooltip;
 mod turn;
+mod waves;
+mod wayland;
 mod widget;
 mod wrap;
 
-pub use app::run;
+pub use app::{EffectState, run};
+pub use backdrop::{Backdrop, Canvas, Coming, Reveal, Scene, Sheet};
+pub use beat::Beat;
+pub use drift::Drift;
+pub use paint::{Fit, Framing, Painter};
+pub use renderer::{Gpu, Presented, Sprite, inside};
+pub use turn::Turn;
+pub use waves::{Clearing, Layer, Waves, WavesLook};
+pub use wayland::{KEY_PACE, Scales, Woken, doze, drain, key_of, key_pace, refresh_rate, wait};

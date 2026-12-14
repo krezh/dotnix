@@ -22,8 +22,13 @@ pub fn state() -> Option<PathBuf> {
     base("XDG_STATE_HOME", ".local/state").map(|base| base.join(profile::folder()))
 }
 
+/// Where every program keeps its cache.
+pub fn shared_cache() -> Option<PathBuf> {
+    base("XDG_CACHE_HOME", ".cache")
+}
+
 pub fn cache() -> Option<PathBuf> {
-    base("XDG_CACHE_HOME", ".cache").map(|base| base.join(profile::folder()))
+    shared_cache().map(|base| base.join(profile::folder()))
 }
 
 pub fn runtime_root() -> Option<PathBuf> {

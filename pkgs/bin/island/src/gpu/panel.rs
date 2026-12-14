@@ -23,7 +23,7 @@ use crate::{
         search::Scroll as Rows,
         slider::OnChange,
     },
-    math::{color, mix, smoothstep},
+    math::{color, mix, mixed, smoothstep},
     panel::{Grow, Handler, Point, SharedString},
     spring::SpringConfig,
     theme::{
@@ -241,6 +241,8 @@ pub struct Hit {
     pub rect: [f32; 4],
     /// The sprite under what it holds that shows the pointer is on it.
     pub hover: Option<usize>,
+    /// The node of a field to type in, whose hover stays with it as what is typed resizes it.
+    pub typing: Option<u64>,
     pub on_click: Option<Handler>,
     pub on_right: Option<Handler>,
     pub on_hover: Option<Handler>,
@@ -559,10 +561,6 @@ pub struct Surface {
     pub hits: (usize, usize),
     /// Its rows show, so they take the pointer.
     pub live: bool,
-}
-
-pub fn mixed(from: [f32; 4], to: [f32; 4], at: f32) -> [f32; 4] {
-    [0, 1, 2, 3].map(|channel| mix(from[channel], to[channel], at))
 }
 
 /// `grown` is 0 at what opens it and 1 at the list, and may pass them; `revealed` is how far its

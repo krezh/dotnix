@@ -16,6 +16,7 @@ pub mod gallery;
 pub mod icon;
 pub mod input;
 pub mod item;
+pub mod keycap;
 pub mod ledger;
 pub mod list;
 pub mod marquee;

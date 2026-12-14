@@ -80,13 +80,14 @@ pub trait AnyFeature {
     fn name(&self) -> &'static str;
     fn widgets(&self) -> Vec<&'static str>;
     fn live_widgets(&self) -> &'static [&'static str];
-    fn present(&self, widget: &str) -> bool;
+    /// On the island whose part of it is `local`.
+    fn present(&self, widget: &str, local: Option<&dyn AnyLocal>) -> bool;
     /// Kept by island so a folding widget can still draw what it last showed.
     fn snapshot(&self) -> Rc<dyn Any>;
     fn rest_width(&self, widget: &str, spacing: f32) -> f32;
     fn widget(&self, widget: &str, snapshot: &dyn Any, w: &mut WidgetCx<'_>) -> Option<BarWidget>;
     fn glow(&self) -> Option<Vec<f32>>;
-    fn rim(&self, local: &dyn AnyLocal) -> Option<Rim>;
+    fn rims(&self, local: &dyn AnyLocal) -> Vec<Rim>;
     fn rim_scrolled(&self, delta: f32);
     fn panel<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
     fn panel_opened(&self) -> Option<Box<dyn Any>>;
@@ -123,8 +124,12 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
         F::LIVE
     }
 
-    fn present(&self, widget: &str) -> bool {
-        F::present(widget, &self.state.borrow())
+    fn present(&self, widget: &str, local: Option<&dyn AnyLocal>) -> bool {
+        let state = self.state.borrow();
+        match local.and_then(|local| local.as_any().downcast_ref::<F::Local>()) {
+            Some(local) => F::present_on(widget, &state, local),
+            None => F::present(widget, &state),
+        }
     }
 
     fn snapshot(&self) -> Rc<dyn Any> {
@@ -146,9 +151,9 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
         F::glow(&self.state.borrow(), &self.live.borrow()).map(<[f32]>::to_vec)
     }
 
-    fn rim(&self, local: &dyn AnyLocal) -> Option<Rim> {
-        let local = local.as_any().downcast_ref::<F::Local>()?;
-        F::rim(&self.state.borrow(), local)
+    fn rims(&self, local: &dyn AnyLocal) -> Vec<Rim> {
+        let local = local.as_any().downcast_ref::<F::Local>();
+        local.map_or_else(Vec::new, |local| F::rims(&self.state.borrow(), local))
     }
 
     fn rim_scrolled(&self, delta: f32) {

@@ -346,8 +346,18 @@ impl<S: Subscriber> Layer<S> for Rolling {
     }
 }
 
+/// Starts logging as `ISLAND_LOG` says, or else by default; whether that said.
+pub fn start() -> bool {
+    let spec = env::var("ISLAND_LOG")
+        .ok()
+        .filter(|spec| !spec.trim().is_empty());
+    init(spec.as_deref().unwrap_or(DEFAULT));
+    catch_panics();
+    spec.is_some()
+}
+
 /// An invalid `spec` falls back to the default and is reported once logging runs.
-pub fn init(spec: &str) {
+fn init(spec: &str) {
     let (initial, invalid) = match filter(spec, None) {
         Ok(filter) => (filter, None),
         Err(error) => (
@@ -400,7 +410,7 @@ pub fn set(spec: &str) -> Result<(), String> {
 }
 
 /// So a crash on any thread is logged as an error entry instead of bare stderr text.
-pub fn catch_panics() {
+fn catch_panics() {
     std::panic::set_hook(Box::new(|info| {
         let thread = thread::current();
         let thread = thread.name().unwrap_or("unnamed");

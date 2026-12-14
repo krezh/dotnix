@@ -116,6 +116,8 @@ pub struct Updates {
     /// What the latest successful build changes, and switching to it.
     pub review: Screen<molt_core::report::flow::Review>,
     pub notes: Screen<molt_core::report::notes::Notes>,
+    /// The saved builds, read when Home or History opens, and the one opened.
+    pub history: Screen<super::saved::History>,
     /// The build whose end has been seen, so its droplet melts back into the bar.
     pub seen_build: u64,
     /// The latest switch's end has been seen.
@@ -163,6 +165,7 @@ impl Updates {
             && same(&self.build, &published.build)
             && same(&self.review, &published.review)
             && same(&self.notes, &published.notes)
+            && same(&self.history, &published.history)
             && self.report == published.report
             && self.checking == published.checking
             && self.refreshing == published.refreshing

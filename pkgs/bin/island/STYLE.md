@@ -45,6 +45,7 @@ Always format through `units.rs`, so a value reads the same everywhere.
   from one thing to the next instead, its leading edge ahead of its trailing one: mark the list
   `glides()`. Buttons, tiles and bar widgets light where they are. What is chosen in a list the
   pointer and the keys both move through is glass that always shows (`glass()`).
+- A field to type in hovers as the same glass, under the text cursor: mark it `types()`.
 - What is currently selected uses `ui::selected_fill`, the gray. It marks a choice, not the pointer.
 - A strip's picked tab is the same glass in that gray (`chosen_glass()`), its glyph or label white;
   on the top strip, while the dashboard's views are out, the picked view's glyph is accent blue. It
@@ -98,6 +99,15 @@ Always format through `units.rs`, so a value reads the same everywhere.
   and back, never let content blink to nothing, and never show two copies of the same text at once.
 - Springs do not overshoot, except a drop of the bar's glass popping out or knocking into the bar,
   which rings once as liquid does.
+- The lock's parts hang from each other: the time leads and gives a little as it lands, and the date,
+  the field and the rest are pulled along behind it. Out of the bar
+  they fall together, never passing each other. Once there they stand still; only what is
+  behind the glass goes on flowing.
+- The login screen is the lock without the bar to come out of. It comes up out of black onto the
+  wallpaper, then the time, the date and the field drop in from above together, each from further
+  up so they land as one, and the session picker and power buttons fade in with them.
+- A dropdown at the foot of the screen grows up out of its chip, keeping its foot, centred on the
+  chip as far as the screen lets it.
 - Motion matches the island's own morph: it grows evenly from its source, with content held in
   place and uncovered.
 - Something that shows in more than one place, such as a tray app's icon in the bar, the fold's

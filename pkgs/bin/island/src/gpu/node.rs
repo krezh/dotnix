@@ -79,6 +79,7 @@ struct Inherited {
     ellipsis: Option<bool>,
     mono: Option<bool>,
     strike: Option<bool>,
+    centred: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -93,6 +94,8 @@ struct Words {
     ellipsis: bool,
     mono: bool,
     strike: bool,
+    /// Each wrapped line centred in the width, rather than starting at its left.
+    centred: bool,
     /// Lines come out on whole pixels of the screen.
     scale: f32,
 }
@@ -110,6 +113,7 @@ impl Words {
             ellipsis: false,
             mono: false,
             strike: false,
+            centred: false,
         }
     }
 
@@ -146,6 +150,7 @@ impl Words {
             ellipsis: own.ellipsis.unwrap_or(self.ellipsis),
             mono: own.mono.unwrap_or(self.mono),
             strike: own.strike.unwrap_or(self.strike),
+            centred: own.centred.unwrap_or(self.centred),
         }
     }
 }
@@ -186,6 +191,7 @@ struct Answers {
     on_click: Option<Handler>,
     on_right: Option<Handler>,
     hover: Option<f32>,
+    typing: bool,
     tip: Option<SharedString>,
     on_change: Option<OnChange>,
     on_hover: Option<Handler>,
@@ -736,8 +742,21 @@ impl Node {
         self
     }
 
+    /// Each line of its wrapped words centred, such as a sentence under a centred title.
+    pub fn centred_lines(mut self) -> Self {
+        self.words.centred = Some(true);
+        self
+    }
+
     pub fn mb(mut self, value: f32) -> Self {
         self.style.margin.bottom = LengthPercentageAuto::length(value);
+        self
+    }
+
+    /// As wide as what holds it without widening it, so what is in it wraps instead.
+    pub fn yields(mut self) -> Self {
+        self.style.size.width = Dimension::length(0.0);
+        self.style.min_size.width = LengthPercentageAuto::percent(1.0);
         self
     }
 
@@ -1003,6 +1022,13 @@ impl Node {
     pub fn hover(mut self, radius: f32) -> Self {
         self.answers.hover = Some(radius);
         self
+    }
+
+    /// A field to type in, with corners `radius` round: hovers as everything does, under the text
+    /// cursor.
+    pub fn types(mut self, radius: f32) -> Self {
+        self.answers.typing = true;
+        self.hover(radius)
     }
 
     /// The hover on what it holds slides from one to the next, as along a list, rather than coming
@@ -1784,10 +1810,15 @@ impl Painting<'_> {
         );
         let first = self.built.sprites.len();
         for (row, line) in rows.iter().enumerate() {
+            let left = if words.centred {
+                rect[0] + ((room - line.width) / 2.0).max(0.0)
+            } else {
+                rect[0]
+            };
             self.painter.text(
                 self.gpu,
                 line,
-                (rect[0], top(row)),
+                (left, top(row)),
                 tint,
                 self.scale,
                 &mut self.built.sprites,
@@ -1795,7 +1826,7 @@ impl Painting<'_> {
             if words.strike {
                 let box_top = rect[1] + row as f32 * words.line();
                 let at = self.rule_at(words, box_top, RuleAt::Through);
-                self.rule(rect[0], at, line.width, tint);
+                self.rule(left, at, line.width, tint);
             }
         }
         if let Some((hit, rest)) = self.lighting
@@ -2076,6 +2107,7 @@ impl Painting<'_> {
                 clip,
                 Hit {
                     hover,
+                    typing: answers.typing.then_some(self.path),
                     on_click: answers.on_click.clone(),
                     on_right: answers.on_right.clone(),
                     on_hover: answers.on_hover.clone(),

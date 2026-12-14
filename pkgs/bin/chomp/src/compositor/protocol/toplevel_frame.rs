@@ -6,7 +6,9 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use wayland_client::{Dispatch, EventQueue, QueueHandle, backend::WaylandError, protocol::wl_buffer};
+use wayland_client::{
+    Dispatch, EventQueue, QueueHandle, backend::WaylandError, protocol::wl_buffer,
+};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,

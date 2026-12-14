@@ -6,8 +6,9 @@ use crate::{cli::Client, control::Command};
 
 use super::{
     Arrivals, Feature, Features, GlyphSpec, Surface, ai, audio, bluetooth, brightness, caffeine,
-    clipboard, clock, feature::widgets_of, gotify, headset, instance::start_one, launcher, media,
-    molt, network, notifications, session, switcher, system, tray, which_key, workspaces, zowie,
+    clipboard, clock, feature::widgets_of, gotify, headset, instance::start_one, keybinds,
+    launcher, media, molt, network, notifications, session, switcher, system, tray, which_key,
+    workspaces, zowie,
 };
 
 macro_rules! features {
@@ -210,6 +211,7 @@ features![
     clipboard::Clipboard,
     launcher::Launcher,
     which_key::WhichKey,
+    keybinds::Keybinds,
     switcher::Switcher,
     gotify::Gotify,
     system::System,

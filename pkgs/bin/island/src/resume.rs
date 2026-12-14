@@ -1,13 +1,31 @@
-//! Hears the machine wake from sleep, which timers that sleep through it do not notice.
+//! Hears the machine go to sleep and wake, which timers that sleep through it do not notice, and
+//! holds it back from sleeping.
 
-use futures::StreamExt;
+use std::os::fd::OwnedFd;
+
+use futures::{Stream, StreamExt, future::ready};
 use tracing::{debug, warn};
 use zbus::{Connection, MatchRule, MessageStream, block_on, message::Type};
 
-use crate::{logind, supervisor};
+use crate::{dbus::uncached, logind, supervisor};
 
-async fn follow(resumed: &mut impl FnMut()) -> zbus::Result<()> {
-    let connection = Connection::system().await?;
+/// Holds the machine back from sleeping, for `why`, until the returned descriptor is dropped or
+/// for as long as logind allows.
+pub async fn hold_sleep(connection: &Connection, why: &str) -> zbus::Result<OwnedFd> {
+    let held: zbus::OwnedFd = uncached(
+        connection,
+        logind::NAME,
+        logind::MANAGER_PATH,
+        logind::MANAGER,
+    )
+    .await?
+    .call("Inhibit", &("sleep", "island", why, "delay"))
+    .await?;
+    Ok(held.into())
+}
+
+/// Says `true` as the machine is about to sleep and `false` once it has woken.
+pub async fn sleeps(connection: &Connection) -> zbus::Result<impl Stream<Item = bool>> {
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(logind::NAME)
@@ -15,9 +33,21 @@ async fn follow(resumed: &mut impl FnMut()) -> zbus::Result<()> {
         .member("PrepareForSleep")
         .path(logind::MANAGER_PATH)
         .build()?;
-    let mut stream = MessageStream::for_match_rule(rule, &connection, None).await?;
-    while let Some(message) = stream.next().await {
-        if message.is_ok_and(|message| matches!(message.body().deserialize(), Ok(false))) {
+    let stream = MessageStream::for_match_rule(rule, connection, None).await?;
+    Ok(stream.filter_map(|message| {
+        ready(
+            message
+                .ok()
+                .and_then(|message| message.body().deserialize().ok()),
+        )
+    }))
+}
+
+async fn follow(resumed: &mut impl FnMut()) -> zbus::Result<()> {
+    let connection = Connection::system().await?;
+    let mut sleeps = sleeps(&connection).await?;
+    while let Some(sleeping) = sleeps.next().await {
+        if !sleeping {
             debug!("the machine woke");
             resumed();
         }

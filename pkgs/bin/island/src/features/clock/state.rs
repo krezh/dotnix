@@ -165,7 +165,7 @@ impl Calendar {
     pub fn color(&self, event: &Event) -> u32 {
         self.calendars
             .get(event.calendar)
-            .and_then(|source| super::palette::color(source.color.value))
+            .and_then(|source| crate::palette::color(source.color.value))
             .unwrap_or(crate::theme::ACCENT)
     }
 

@@ -18,7 +18,6 @@ use tracing::{debug, info, warn};
 use super::{
     events::{self, Occurrence, Window},
     fetch::{self, Failure},
-    palette,
     reminders::{self, JOIN, Lead, SNOOZE, SNOOZE_SECONDS},
     runtime::{Clock, Request},
     settings::{DEFAULT_REMINDER_MINUTES, Settings},
@@ -30,7 +29,7 @@ use crate::{
         Feature, Feed,
         notice::{self, Post, Reply},
     },
-    launch, paste, supervisor,
+    launch, palette, paste, supervisor,
     supervisor::Ended,
     time,
 };

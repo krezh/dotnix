@@ -14,5 +14,5 @@ pub use options::parse as parse_options;
 #[cfg(test)]
 pub use paint::render;
 pub use paint::{Line, Tone, colour};
-pub use program::{Client, ISLAND, LOGS, Opt, commands};
+pub use program::{Client, ISLAND, Kind, LOGS, Opt, commands};
 pub use run::{completions, print, print_error, print_help};

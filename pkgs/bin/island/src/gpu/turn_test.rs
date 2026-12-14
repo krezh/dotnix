@@ -36,3 +36,14 @@ fn trying_again_does_not_ask_the_compositor_twice() {
     turn.answered();
     assert!(turn.start());
 }
+
+#[test]
+fn a_covered_surface_draws_without_an_answer_and_still_takes_it_later() {
+    let mut turn = Turn::new();
+    assert!(turn.start());
+    turn.unseen();
+    assert!(turn.ready());
+    assert!(!turn.start());
+    turn.answered();
+    assert!(turn.start());
+}

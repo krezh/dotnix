@@ -30,6 +30,8 @@ impl Surface for Molt {
         ("molt-search", &["search"]),
         ("molt-cleanup", &["trash-2"]),
         ("molt-watchlist", &["eye"]),
+        ("molt-history", &["history"]),
+        ("molt-locked", &["lock"]),
         ("molt-pin", &["pin"]),
         ("molt-track", &["plus"]),
         ("molt-package", &["package"]),
@@ -50,6 +52,8 @@ impl Surface for Molt {
     const STAYS_OPEN: bool = true;
 
     const KEYBOARD: bool = true;
+
+    const VIEWS: &'static [&'static str] = &["history"];
 
     type Local = View;
 

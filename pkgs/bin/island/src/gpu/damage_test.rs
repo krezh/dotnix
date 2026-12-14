@@ -45,7 +45,11 @@ fn nothing_drawn_covers_nothing() {
 
 #[test]
 fn coverage_stays_on_the_surface() {
-    let covered = covered(&[shape([-50.0, -50.0, 500.0, 500.0])], &View::new([100.0, 100.0]), [100, 100]);
+    let covered = covered(
+        &[shape([-50.0, -50.0, 500.0, 500.0])],
+        &View::new([100.0, 100.0]),
+        [100, 100],
+    );
     assert_eq!(covered, Some(rect(0, 0, 100, 100)));
 }
 

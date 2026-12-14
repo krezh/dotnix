@@ -167,3 +167,25 @@ fn a_pulsing_mark_never_fades_out_altogether() {
     assert!((pulsed(0.5) - 0.45).abs() < 1e-5);
     assert_eq!(pulsed(1.0), pulsed(0.0));
 }
+
+#[test]
+fn what_yields_takes_the_width_it_is_given_without_asking_for_more() {
+    let panel = || {
+        let field = div()
+            .yields()
+            .child(text("a message far longer than the panel it is in"));
+        div()
+            .col()
+            .child(div().w(200.0).h(10.0))
+            .child(div().col().child(field))
+    };
+    let (mut taffy, laid) = layout(&panel());
+    compute(&mut taffy, laid.id);
+    let width = taffy.layout(laid.id).unwrap().size.width;
+    assert_eq!(width, 200.0);
+    // As a panel is laid out: at the width it was measured to take.
+    let (mut taffy, laid) = layout(&panel().w(width));
+    compute(&mut taffy, laid.id);
+    let field = &laid.children[1].children[0];
+    assert_eq!(taffy.layout(field.id).unwrap().size.width, width);
+}

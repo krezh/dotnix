@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tracing::{info, trace, warn};
 
 use super::{
-    Compositor,
+    Compositor, umbriel_binds,
     umbriel_ipc::{self, Event, Events, action, query},
     umbriel_session, windows,
 };
@@ -16,7 +16,7 @@ use crate::{
     features::Feed,
     profile,
     supervisor::Ended,
-    wm::{Client, Layer, Monitor, Place, Snapshot, Window, Workspace},
+    wm::{Client, Keybind, Layer, Monitor, Place, Snapshot, Special, Window, Workspace},
 };
 
 const FAMILIES: [&str; 3] = ["outputs", "workspaces", "windows"];
@@ -128,6 +128,35 @@ struct Desktop {
     windows: Option<Vec<RawWindow>>,
 }
 
+/// Each scratchpad holding windows, by name; open where one of its windows shows on `output`.
+/// umbriel does not report a scratchpad shown with no windows in it.
+fn specials_of(windows: &[RawWindow], output: &str) -> Vec<Special> {
+    let mut specials: Vec<Special> = Vec::new();
+    for window in windows
+        .iter()
+        .filter(|window| !window.scratchpad.is_empty())
+    {
+        let at = match specials
+            .iter()
+            .position(|special| special.name == window.scratchpad)
+        {
+            Some(at) => at,
+            None => {
+                specials.push(Special {
+                    name: window.scratchpad.clone(),
+                    urgent: false,
+                    open: false,
+                });
+                specials.len() - 1
+            }
+        };
+        specials[at].urgent |= window.urgent;
+        specials[at].open |= window.visible && window.output == output;
+    }
+    specials.sort_by(|a, b| a.name.cmp(&b.name));
+    specials
+}
+
 fn snapshot(outputs: &[RawOutput], workspaces: &[RawWorkspace], windows: &[RawWindow]) -> Snapshot {
     let monitors = outputs
         .iter()
@@ -163,6 +192,7 @@ fn snapshot(outputs: &[RawOutput], workspaces: &[RawWorkspace], windows: &[RawWi
                         urgent: workspace.urgent,
                     })
                     .collect(),
+                specials: specials_of(windows, &output.name),
             }
         })
         .collect();
@@ -202,7 +232,10 @@ fn windows_of(
                 let name = workspaces
                     .iter()
                     .find(|workspace| workspace.id == window.workspace)
-                    .map_or_else(|| window.workspace.clone(), |workspace| workspace.name.clone());
+                    .map_or_else(
+                        || window.workspace.clone(),
+                        |workspace| workspace.name.clone(),
+                    );
                 Place::Workspace {
                     id: window.workspace.clone(),
                     name,
@@ -242,10 +275,11 @@ struct Follower<'a> {
 impl Follower<'_> {
     fn take(&mut self, Event { event, data }: Event) {
         let read = match event.as_str() {
-            "outputs" => serde_json::from_value(data).map(|outputs| self.desktop.outputs = Some(outputs)),
-            "workspaces" => {
-                serde_json::from_value(data).map(|workspaces| self.desktop.workspaces = Some(workspaces))
+            "outputs" => {
+                serde_json::from_value(data).map(|outputs| self.desktop.outputs = Some(outputs))
             }
+            "workspaces" => serde_json::from_value(data)
+                .map(|workspaces| self.desktop.workspaces = Some(workspaces)),
             "windows" => serde_json::from_value(data).map(|windows: Vec<RawWindow>| {
                 refocus(&mut self.order, &windows);
                 self.desktop.windows = Some(windows);
@@ -406,6 +440,14 @@ impl Compositor for Umbriel {
 
     fn window_changes(&self) -> Result<UnixStream, String> {
         umbriel_session::window_changes()
+    }
+
+    fn keybinds(&self) -> Result<Vec<Keybind>, String> {
+        umbriel_binds::keybinds()
+    }
+
+    fn run_keybind(&self, run: &str) -> Result<(), String> {
+        umbriel_binds::run(run)
     }
 }
 

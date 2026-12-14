@@ -57,7 +57,10 @@ pub fn get_active_monitor() -> Result<String> {
 
 pub fn get_active_window() -> Result<String> {
     let window = query::<Window>("focused-window")?;
-    Ok(format!("{},{} {}x{}", window.x, window.y, window.w, window.h))
+    Ok(format!(
+        "{},{} {}x{}",
+        window.x, window.y, window.w, window.h
+    ))
 }
 
 /// Windows whose app ID matches one of `patterns`. A pattern ending in `*`
@@ -70,7 +73,11 @@ fn matching_windows(windows: Vec<ListedWindow>, patterns: &[String]) -> Vec<Tagg
     windows
         .into_iter()
         .filter(|window| !window.id.is_empty())
-        .filter(|window| patterns.iter().any(|pattern| app_id_matches(pattern, &window.app_id)))
+        .filter(|window| {
+            patterns
+                .iter()
+                .any(|pattern| app_id_matches(pattern, &window.app_id))
+        })
         .map(|window| TaggedWindow {
             address: window.id.clone(),
             capture_handle: CaptureHandle::Foreign(window.id),

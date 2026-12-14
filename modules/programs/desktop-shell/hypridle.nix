@@ -8,8 +8,8 @@
       ...
     }:
     let
-      hyprlock = lib.getExe config.programs.hyprlock.package;
-      slumber = lib.getExe config.homeModules.slumber.package;
+      island = lib.getExe config.homeModules.island.package;
+      lock = "${island} lock";
       dpms = lib.getExe (
         pkgs.writeShellApplication {
           name = "dpms";
@@ -48,28 +48,27 @@
           general = {
             after_sleep_cmd = "${dpms} on";
             ignore_dbus_inhibit = false;
-            lock_cmd = "${hyprlock}";
+            lock_cmd = "${lock} --grace 0";
           };
-          listener =
-            (lib.optional config.homeModules.slumber.enable {
+          listener = [
+            {
               timeout = 10 * 60;
-              on-timeout = "${slumber}";
-            })
-            ++ [
-              {
-                timeout = 15 * 60;
-                on-timeout = "${hyprlock}";
-              }
-              {
-                timeout = 20 * 60;
-                on-timeout = "${dpms} off";
-                on-resume = "${dpms} on";
-              }
-              {
-                timeout = 30 * 60;
-                on-timeout = "systemctl suspend";
-              }
-            ];
+              on-timeout = "${island} screensaver";
+            }
+            {
+              timeout = 15 * 60;
+              on-timeout = "${lock} --grace 3";
+            }
+            {
+              timeout = 20 * 60;
+              on-timeout = "${dpms} off";
+              on-resume = "${dpms} on";
+            }
+            {
+              timeout = 30 * 60;
+              on-timeout = "systemctl suspend";
+            }
+          ];
         };
       };
     };

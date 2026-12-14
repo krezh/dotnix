@@ -12,7 +12,12 @@ use super::{
     paint::{Framing, Painter},
     renderer::{Gpu, Sprite},
 };
-use crate::{math::mix, picture::Picture, spring::Spring, stage::SHAPE_SPRING};
+use crate::{
+    math::{mix, mixed},
+    picture::Picture,
+    spring::Spring,
+    stage::SHAPE_SPRING,
+};
 
 /// Where a picture shows. Where a key shows in more than one place at once, it lives in the
 /// latest of these and is hidden in the others.
@@ -69,10 +74,6 @@ struct Seen {
 pub struct Carry {
     last: HashMap<String, Seen>,
     flights: HashMap<String, Flight>,
-}
-
-fn lerp(from: [f32; 4], to: [f32; 4], at: f32) -> [f32; 4] {
-    std::array::from_fn(|index| mix(from[index], to[index], at))
 }
 
 impl Carry {
@@ -159,7 +160,7 @@ impl Carry {
                 continue;
             };
             let along = flight.along.value();
-            let rect = lerp(flight.from.0, mark.rect, along);
+            let rect = mixed(flight.from.0, mark.rect, along);
             let opacity = mix(flight.from.1, mark.opacity, along).clamp(0.0, 1.0);
             flight.shown = (rect, opacity);
             let first = out.len();

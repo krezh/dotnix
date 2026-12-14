@@ -195,7 +195,9 @@ fn capture<S: Send + 'static>(
         }
         if watched != measuring {
             measuring = watched;
-            panel.get_or_insert_with(|| Analyser::new(PANEL_BARS)).restart();
+            panel
+                .get_or_insert_with(|| Analyser::new(PANEL_BARS))
+                .restart();
             shown.show(Vec::new());
         }
         let drained = pulse::drain(&mut stream, |sample| {

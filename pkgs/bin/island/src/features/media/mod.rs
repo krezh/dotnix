@@ -8,4 +8,5 @@ mod spectrum;
 mod suggest;
 mod widget;
 
+pub use mpris::{Control, Player, Players, start};
 pub use runtime::Media;

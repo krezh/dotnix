@@ -3,7 +3,6 @@
 //! chip and cannot be changed here.
 
 use super::{
-    palette,
     panel::INNER_W,
     runtime::{Clock, Request},
     state::{Calendar, Source},
@@ -12,6 +11,7 @@ use super::{
 use crate::{
     components::card::{Look, Motion},
     features::PanelCx,
+    palette,
     panel::{
         Block, Choice, Dropdown, Field, FrameView, InputView, Item, Lead, Mark, Place, Placed,
         Tint, Trail,

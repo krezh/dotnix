@@ -5,15 +5,17 @@
 use molt_core::build::flow::Stage;
 
 use super::{
+    browse::history,
     build::build,
     cleanup::cleanup,
     home::home,
     inputs::inputs,
     notes::{diff, notes},
-    review::review,
+    review::{review, saved},
+    saved::Opened,
     search::search,
     state::Updates,
-    view::{Screen, View},
+    view::{Reviewed, Screen, View},
     watchlist::watchlist,
 };
 use crate::{
@@ -45,15 +47,36 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
                 ),
             }
         }
-        Screen::Notes(target) => match &state.notes {
-            Some(shown) => notes(shown, target, p),
+        Screen::History => history(state.history.as_deref(), view, p),
+        Screen::Saved => match opened(state) {
+            Some(opened) => saved(opened, screen, view, p),
+            None => (
+                super::parts::views(None, Some(back(p)), p),
+                vec![Block::note("Opening the build…")],
+            ),
+        },
+        Screen::Notes(reviewed) => match &state.notes {
+            Some(shown) => notes(shown, reviewed, p),
             None => (super::parts::views(None, Some(back(p)), p), Vec::new()),
         },
-        Screen::Diff(_, index) => match review {
-            Some(review) => diff(review, index, p),
-            None => (super::parts::views(None, Some(back(p)), p), Vec::new()),
-        },
+        Screen::Diff(reviewed, index) => {
+            let review = match reviewed {
+                Reviewed::Build(_) => review.map(|review| &**review),
+                Reviewed::Saved => opened(state).map(|opened| &opened.review),
+            };
+            match review {
+                Some(review) => diff(review, reviewed, index, p),
+                None => (super::parts::views(None, Some(back(p)), p), Vec::new()),
+            }
+        }
     }
+}
+
+fn opened(state: &Updates) -> Option<&Opened> {
+    state
+        .history
+        .as_ref()
+        .and_then(|history| history.opened.as_ref())
 }
 
 fn back(p: &PanelCx<'_>) -> crate::panel::Handler {

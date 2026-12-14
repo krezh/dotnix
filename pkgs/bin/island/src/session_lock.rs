@@ -6,7 +6,11 @@ use futures::StreamExt;
 use tracing::{debug, warn};
 use zbus::{Connection, MatchRule, Message, MessageStream, OwnedVariant, block_on, message::Type};
 
-use crate::{dbus::uncached, logind, supervisor};
+use crate::{
+    dbus::uncached,
+    logind,
+    supervisor::{self, Ended},
+};
 
 pub async fn locked(connection: &Connection) -> Option<bool> {
     uncached(
@@ -49,28 +53,48 @@ pub fn about_lock(message: &zbus::Result<Message>) -> bool {
 
 const LOCKED: &str = "LockedHint";
 
-async fn follow(unlocked: &mut impl FnMut()) -> zbus::Result<()> {
+/// Says whether it is locked, then each time that changes, for as long as `heard` wants more.
+pub async fn follow(mut heard: impl FnMut(bool) -> bool) -> zbus::Result<Ended> {
     let connection = Connection::system().await?;
     let mut stream = changes(&connection).await?;
     let mut last = locked(&connection).await.unwrap_or(false);
+    if !heard(last) {
+        return Ok(Ended::Unwanted);
+    }
     while let Some(message) = stream.next().await {
         if !about_lock(&message) {
             continue;
         }
         let current = locked(&connection).await.unwrap_or(last);
-        if last && !current {
-            debug!("the session unlocked");
-            unlocked();
+        if last != current {
+            debug!(locked = current, "the session lock changed");
+            last = current;
+            if !heard(current) {
+                return Ok(Ended::Unwanted);
+            }
         }
-        last = current;
     }
-    Ok(())
+    Ok(Ended::Failed("the system bus closed".to_owned()))
+}
+
+/// Says whether it is locked, then each time that changes.
+pub fn listen(mut heard: impl FnMut(bool) + Send + 'static) {
+    supervisor::spawn("island-session-lock", move || {
+        let all = |locked| {
+            heard(locked);
+            true
+        };
+        if let Err(error) = block_on(follow(all)) {
+            warn!("cannot hear the session lock: {error}");
+        }
+    });
 }
 
 pub fn listen_unlocked(mut unlocked: impl FnMut() + Send + 'static) {
-    supervisor::spawn("island-unlock", move || {
-        if let Err(error) = block_on(follow(&mut unlocked)) {
-            warn!("cannot hear the session unlock: {error}");
+    let mut was = false;
+    listen(move |locked| {
+        if std::mem::replace(&mut was, locked) && !locked {
+            unlocked();
         }
     });
 }

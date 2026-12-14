@@ -28,11 +28,15 @@ fn decode(reply: String) -> Result<Report, Mistake> {
 
 /// Hands checked `args` to the running island, and gives back its answer.
 pub fn send(args: &[String]) -> Result<Report, Mistake> {
+    let connection = block_on(Connection::session())
+        .map_err(|error| Mistake::new(Line::new().plain(format!("No session bus: {error}"))))?;
+    ask(&connection, profile::instance(), args)
+}
+
+/// Hands checked `args` to the island holding the name `island`, and gives back its answer.
+pub fn ask(connection: &Connection, island: &str, args: &[String]) -> Result<Report, Mistake> {
     let reply: String = block_on(async {
-        let connection = Connection::session()
-            .await
-            .map_err(|error| Mistake::new(Line::new().plain(format!("No session bus: {error}"))))?;
-        let proxy = Proxy::new(&connection, profile::instance(), PATH, INTERFACE)
+        let proxy = Proxy::new(connection, island, PATH, INTERFACE)
             .await
             .map_err(|_| not_running())?;
         proxy.call("Run", &(args,)).await.map_err(|_| not_running())

@@ -216,6 +216,9 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
         beside: Vec::new(),
         focused: view.focus == Focus::Filter,
         on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+        sheet: None,
+        note: None,
+        segments: None,
         table: Some(Table {
             columns: vec![
                 Column {

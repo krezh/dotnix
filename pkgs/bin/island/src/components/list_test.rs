@@ -79,7 +79,10 @@ fn scrolling_keeps_a_pointed_selection_on_the_row_under_the_pointer() {
     selection.scroll(5, 30);
     assert_eq!((selection.selected, selection.top), (8, 5));
     selection.scroll(100, 30);
-    assert_eq!((selection.selected, selection.top), (3 + 30 - ROWS, 30 - ROWS));
+    assert_eq!(
+        (selection.selected, selection.top),
+        (3 + 30 - ROWS, 30 - ROWS)
+    );
     selection.scroll(-100, 30);
     assert_eq!((selection.selected, selection.top), (3, 0));
     selection.step(1, 30);

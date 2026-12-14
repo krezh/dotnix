@@ -18,6 +18,7 @@ use raw_window_handle::{
     WaylandDisplayHandle, WaylandWindowHandle,
 };
 use tracing::{error, info, warn};
+use wayland_client::{Connection, Proxy, protocol::wl_surface::WlSurface};
 
 /// The atlas's side when the device opens; it grows once, to [`MOST_ATLAS`], before it is ever
 /// emptied to make room.
@@ -356,6 +357,45 @@ fn glass(v: Out, center: vec2<f32>, radius: f32, power: f32, pixel: f32) -> vec4
     return shade(v) * (1.0 - top) * (1.0 - bottom);
 }
 
+// A mask drawn at another size than it was made at. Nothing past its own part of the atlas counts.
+fn coverage(at: vec2<f32>, part: vec4<f32>) -> f32 {
+    if (any(at < vec2<f32>(0.0)) || any(at > vec2<f32>(1.0))) {
+        return 0.0;
+    }
+    return textureSampleLevel(atlas, blended, part.xy + at * part.zw, 0.0).a;
+}
+
+// That mask blurred as a Gaussian of `sigma`, its rect reaching three of them past it.
+fn flown(v: Out, sigma: f32) -> f32 {
+    let origin = v.rect.xy + 3.0 * sigma;
+    let size = max(v.rect.zw - 6.0 * sigma, vec2<f32>(0.0001));
+    if (sigma < 0.02) {
+        return coverage((v.local - origin) / size, v.uv);
+    }
+    var sum = 0.0;
+    var total = 0.0;
+    for (var y = -6; y <= 6; y++) {
+        for (var x = -6; x <= 6; x++) {
+            let step = vec2<f32>(f32(x), f32(y)) * 0.45;
+            let weight = exp(-0.5 * dot(step, step));
+            sum = sum + weight * coverage((v.local + step * sigma - origin) / size, v.uv);
+            total = total + weight;
+        }
+    }
+    return sum / total;
+}
+
+// Light running round an edge: nothing for the first 45%, then blue, white and mauve.
+fn sweep(turn: f32) -> vec4<f32> {
+    let blue = vec4<f32>(0.5373, 0.7059, 0.9804, 1.0);
+    let mauve = vec4<f32>(0.7961, 0.6510, 0.9686, 1.0);
+    let white = vec4<f32>(1.0);
+    var light = blue * clamp((turn - 0.45) / 0.25, 0.0, 1.0);
+    light = mix(light, white, clamp((turn - 0.70) / 0.12, 0.0, 1.0));
+    light = mix(light, mauve, clamp((turn - 0.82) / 0.08, 0.0, 1.0));
+    return light * (1.0 - clamp((turn - 0.90) / 0.10, 0.0, 1.0));
+}
+
 fn soft_erf(t: vec2<f32>) -> vec2<f32> {
     let c = clamp(t, vec2<f32>(-4.0), vec2<f32>(4.0));
     return tanh(1.1283792 * c + 0.1009 * c * c * c);
@@ -371,8 +411,12 @@ fn shade(v: Out) -> vec4<f32> {
     let power = v.params.z;
     let pixel = screen.pad.x;
     if (kind < 0.5) {
-        let fade = 1.0 - v.uv.x * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
-        return v.color * fade * clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
+        var fade = 1.0 - v.uv.x * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
+        if (v.uv.y > 0.0) {
+            let t = clamp(min(v.local.x - v.uv.z, v.uv.w - v.local.x) / v.uv.y, 0.0, 1.0);
+            fade = fade * t * t * (3.0 - 2.0 * t);
+        }
+        return v.color * fade *clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
     } else if (kind < 1.5) {
         let sampled = textureSampleLevel(atlas, nearest, v.texel, 0.0);
         if (power < 0.5) {
@@ -425,6 +469,15 @@ fn shade(v: Out) -> vec4<f32> {
         let ab = v.rect.xy + v.uv.zw - a;
         let t = clamp(dot(v.local - a, ab) / max(dot(ab, ab), 0.0001), 0.0, 1.0);
         return v.color * clamp(0.5 + (radius - length(v.local - a - ab * t)) * pixel, 0.0, 1.0);
+    }
+    if (kind > 16.5) {
+        let d = corner_distance(v.local, center, v.rect.zw * 0.5, radius, power);
+        let spoke = v.local - center;
+        let turn = fract(atan2(spoke.x, -spoke.y) / 6.2831853 - v.uv.y);
+        return sweep(turn) * v.color.a * inside_line(d, v.uv.x, pixel);
+    }
+    if (kind > 15.5) {
+        return v.color * ink(flown(v, radius), v.color);
     }
     if (kind > 14.5) {
         return glass(v, center, radius, power, pixel);
@@ -602,6 +655,10 @@ pub const MERGED_SHADOW: f32 = 13.0;
 pub const MERGED_GLOW: f32 = 14.0;
 /// Glass lit from under the pointer, the hover.
 const GLASS: f32 = 15.0;
+/// A mask made at another size than it is drawn at, smoothed and maybe blurred.
+const FLOWN: f32 = 16.0;
+/// Light running round a shape's edge.
+const SWEEP: f32 = 17.0;
 /// Glass's `uv.w` for a card, lit evenly from above rather than from a point.
 const CARD_GLASS: f32 = 2.0;
 /// Glass's `uv.w` for a control at rest, lit as a card is but stronger.
@@ -624,6 +681,15 @@ impl Sprite {
     /// This shape's color fading down it, to `1 - by` of itself at its foot.
     pub fn fading_down(mut self, by: f32) -> Self {
         self.uv[0] = by;
+        self
+    }
+
+    /// This shape fading out smoothly within `depth` of `ends`, the left and right of what it is
+    /// part of.
+    pub fn fading_across(mut self, ends: (f32, f32), depth: f32) -> Self {
+        self.uv[1] = depth;
+        self.uv[2] = ends.0;
+        self.uv[3] = ends.1;
         self
     }
 
@@ -837,6 +903,42 @@ impl Sprite {
         self
     }
 
+    /// Light running round the inside of `rect`'s edge, `width` wide, turned `phase` of the way
+    /// round and `strength` strong.
+    pub fn sweep(
+        rect: [f32; 4],
+        (radius, power): (f32, f32),
+        width: f32,
+        phase: f32,
+        strength: f32,
+    ) -> Self {
+        Self {
+            uv: [width, phase, 0.0, 0.0],
+            params: [radius, SWEEP, power, 0.0],
+            ..Self::shape(rect, [strength; 4], radius, power)
+        }
+    }
+
+    /// What was made round nothing drawn `by` times the size with its middle of nothing at `to`,
+    /// smoothed rather than in whole pixels. A mask can be blurred as a Gaussian of `blur`.
+    pub fn flown(mut self, by: f32, to: (f32, f32), blur: f32) -> Self {
+        let [x, y, w, h] = self.rect;
+        self.rect = [to.0 + x * by, to.1 + y * by, w * by, h * by];
+        if self.params[1] != IMAGE {
+            return self;
+        }
+        if self.params[2] < 0.5 {
+            let reach = 3.0 * blur;
+            let [x, y, w, h] = self.rect;
+            self.rect = [x - reach, y - reach, w + 2.0 * reach, h + 2.0 * reach];
+            self.params = [blur, FLOWN, 2.0, 0.0];
+        } else {
+            self.params[0] *= by;
+            self.params[1] = SOFT;
+        }
+        self
+    }
+
     /// `part` of the bar `body`, its corners `corner`, and `merge` hanging from it as one surface.
     /// Nothing cuts it off.
     pub fn merged(
@@ -933,6 +1035,10 @@ impl Sprite {
             self.edges[0] += y;
             self.edges[2] += y;
         }
+        if self.params[1] == SHAPE && self.uv[1] > 0.0 {
+            self.uv[2] += x;
+            self.uv[3] += x;
+        }
         self
     }
 
@@ -977,7 +1083,7 @@ fn sprite_room(device: &wgpu::Device, sprites: usize) -> wgpu::Buffer {
     })
 }
 
-fn bytes<T>(items: &[T]) -> &[u8] {
+pub(super) fn bytes<T>(items: &[T]) -> &[u8] {
     // Sprites are plain floats, and the screen's size is too.
     unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
 }
@@ -1172,6 +1278,9 @@ impl Scaler {
     }
 }
 
+/// Records what a frame's sprites go over, into the surface's own picture.
+pub type Under<'a> = &'a mut dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView);
+
 pub struct Gpu {
     screen: wgpu::Buffer,
     size: [f32; 2],
@@ -1197,8 +1306,9 @@ pub struct Gpu {
 fn surface(
     instance: &wgpu::Instance,
     display: NonNull<c_void>,
-    window: NonNull<c_void>,
+    window: &WlSurface,
 ) -> Result<wgpu::Surface<'static>, String> {
+    let window = NonNull::new(window.id().as_ptr().cast()).ok_or("the surface is gone")?;
     // The Wayland surface outlives this one: an island drops its wgpu surface first.
     unsafe {
         instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
@@ -1215,10 +1325,12 @@ impl Gpu {
     /// Started from the first surface, as an adapter has to be able to draw on it. `size` is what
     /// sprites are placed in.
     pub fn new(
-        display: NonNull<c_void>,
-        window: NonNull<c_void>,
+        conn: &Connection,
+        window: &WlSurface,
         size: [f32; 2],
     ) -> Result<(Self, wgpu::Surface<'static>), String> {
+        let display = NonNull::new(conn.backend().display_ptr().cast())
+            .ok_or("no Wayland display to draw on")?;
         let mut descriptor =
             wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Display(display)));
         descriptor.backends = wgpu::Backends::VULKAN;
@@ -1444,7 +1556,7 @@ impl Gpu {
         );
     }
 
-    pub fn surface(&self, window: NonNull<c_void>) -> Result<wgpu::Surface<'static>, String> {
+    pub fn surface(&self, window: &WlSurface) -> Result<wgpu::Surface<'static>, String> {
         let made = surface(&self.instance, self.display, window)?;
         if !self.adapter.is_surface_supported(&made) {
             return Err("the graphics adapter cannot draw on this surface".to_owned());
@@ -1488,6 +1600,172 @@ impl Gpu {
         view: View,
         damage: &mut Damage,
     ) -> Presented {
+        self.present(surface, sprites, scale, view, Some(damage), None)
+    }
+
+    /// As [`Self::draw`], on a surface `size` big over what `under` records first, which has to
+    /// cover all of it.
+    pub fn draw_over(
+        &self,
+        surface: &wgpu::Surface<'_>,
+        sprites: &[Sprite],
+        scale: f32,
+        size: [f32; 2],
+        under: Under<'_>,
+    ) -> Presented {
+        self.present(surface, sprites, scale, View::new(size), None, Some(under))
+    }
+
+    /// Waits until all that was asked of the graphics card is done.
+    pub fn finish(&self) {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// What its surfaces hold.
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Puts `sprites` where the shader finds them.
+    fn upload(&self, sprites: &[Sprite], scale: f32, view: &View) {
+        let mut items = self.items.borrow_mut();
+        if items.size() < size_of_val(sprites) as u64 {
+            *items = sprite_room(&self.device, sprites.len().next_power_of_two());
+        }
+        let [width, height] = view.size;
+        let [x, y] = view.shift;
+        let mut screen = [[0.0; 4]; 2 + NO_CHAIN.len()];
+        screen[0] = [width, height, scale, 0.0];
+        screen[1] = [x, y, 0.0, 0.0];
+        screen[2..].copy_from_slice(&view.chain);
+        self.queue.write_buffer(&self.screen, 0, bytes(&screen));
+        self.queue.write_buffer(&items, 0, bytes(sprites));
+    }
+
+    fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+        sprites: usize,
+    ) {
+        let items = self.items.borrow();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, items.slice(..));
+        pass.draw(0..4, 0..sprites as u32);
+    }
+
+    /// What `sprites` look like on nothing, `view` drawn `pixels` big: blue first and
+    /// premultiplied. Waits for the graphics card.
+    pub fn picture_of(
+        &self,
+        sprites: &[Sprite],
+        scale: f32,
+        view: &View,
+        pixels: [u32; 2],
+    ) -> Option<Vec<u8>> {
+        let [width, height] = pixels;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        });
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("picture"),
+            size: u64::from(row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        self.upload(sprites, scale, view);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        self.record(
+            &mut encoder,
+            &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            sprites.len(),
+        );
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(height),
+                },
+            },
+            size,
+        );
+        self.queue.submit([encoder.finish()]);
+        let (sent, mapped) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |done| {
+                let _ = sent.send(done.is_ok());
+            });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        if !mapped.recv().ok()? {
+            return None;
+        }
+        let data = buffer.slice(..).get_mapped_range().ok()?;
+        let mut picture: Vec<u8> = data
+            .chunks_exact(row as usize)
+            .flat_map(|line| &line[..(width * 4) as usize])
+            .copied()
+            .collect();
+        if self.format == wgpu::TextureFormat::Rgba8Unorm {
+            crate::picture::swap_red_blue(&mut picture);
+        }
+        Some(picture)
+    }
+
+    fn present(
+        &self,
+        surface: &wgpu::Surface<'_>,
+        sprites: &[Sprite],
+        scale: f32,
+        view: View,
+        damage: Option<&mut Damage>,
+        under: Option<Under<'_>>,
+    ) -> Presented {
         let upload = tracing::trace_span!("upload").entered();
         #[cfg(feature = "tracy")]
         let kept: Vec<Sprite> = sprites
@@ -1497,20 +1775,8 @@ impl Gpu {
             .collect();
         #[cfg(feature = "tracy")]
         let sprites = &kept[..];
-        let mut items = self.items.borrow_mut();
-        if items.size() < size_of_val(sprites) as u64 {
-            *items = sprite_room(&self.device, sprites.len().next_power_of_two());
-        }
+        self.upload(sprites, scale, &view);
         let [width, height] = view.size;
-        let [x, y] = view.shift;
-        self.queue.write_buffer(
-            &self.screen,
-            0,
-            bytes(&[width, height, scale, 0.0, x, y, 0.0, 0.0]),
-        );
-        self.queue
-            .write_buffer(&self.screen, 32, bytes(&view.chain));
-        self.queue.write_buffer(&items, 0, bytes(sprites));
         drop(upload);
         let acquire = tracing::trace_span!("acquire").entered();
         let current = surface.get_current_texture();
@@ -1525,35 +1791,23 @@ impl Gpu {
             | wgpu::CurrentSurfaceTexture::Validation => return Presented::Skipped,
         };
         let pixels = [frame.texture.width(), frame.texture.height()];
-        let changed = damage.next(covered(sprites, &view, pixels), pixels);
+        let changed = damage.map_or_else(Vec::new, |damage| {
+            damage.next(covered(sprites, &view, pixels), pixels)
+        });
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.set_vertex_buffer(0, items.slice(..));
-            pass.draw(0..4, 0..sprites.len() as u32);
-        }
+        let load = match under {
+            Some(under) => {
+                under(&mut encoder, &view);
+                wgpu::LoadOp::Load
+            }
+            None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+        };
+        self.record(&mut encoder, &view, load, sprites.len());
         tracing::trace_span!("submit").in_scope(|| self.queue.submit([encoder.finish()]));
         #[cfg(feature = "tracy")]
         if crate::tracy::gpu_wait() {

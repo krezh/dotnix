@@ -1,7 +1,6 @@
 //! A changed package's release notes and a changed file's diff, as molt-core words them, each a
 //! screen of its own over the review.
 
-use molt_core::build::Target;
 use molt_core::report::{
     config_diff::DiffLineKind,
     flow::Review,
@@ -14,7 +13,7 @@ use super::{
     inputs::body_h,
     parts::{frame, hue, views},
     runtime::Molt,
-    view::{Screen, View},
+    view::{Reviewed, View},
 };
 use crate::{
     components::{
@@ -33,7 +32,7 @@ use crate::{
 const LEAD: f32 = 36.0;
 const STEP_TIME_W: f32 = 64.0;
 
-fn header(title: String, subtitle: String, target: Target, p: &PanelCx<'_>) -> Views {
+fn header(title: String, subtitle: String, reviewed: Reviewed, p: &PanelCx<'_>) -> Views {
     views(
         Some(HeaderLead {
             mark: p
@@ -48,7 +47,7 @@ fn header(title: String, subtitle: String, target: Target, p: &PanelCx<'_>) -> V
             on_click: None,
             on_point: None,
         }),
-        Some(p.on_local::<Molt>(move |_, view: &mut View| view.open(Screen::Build(target)))),
+        Some(p.on_local::<Molt>(move |_, view: &mut View| view.open(reviewed.screen()))),
         p,
     )
 }
@@ -176,7 +175,7 @@ fn release_blocks(release: &notes::ReleaseView) -> Vec<Block> {
     blocks
 }
 
-pub(super) fn notes(notes: &Notes, target: Target, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
+pub(super) fn notes(notes: &Notes, reviewed: Reviewed, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
     let shown = notes::view(notes, &IslandUnits);
     let versions: String = shown
         .versions
@@ -186,7 +185,7 @@ pub(super) fn notes(notes: &Notes, target: Target, p: &PanelCx<'_>) -> (Views, V
     let mut head = header(
         shown.title.clone(),
         format!("{versions} · {}", shown.configuration),
-        target,
+        reviewed,
         p,
     );
     if let Some((_, elapsed)) = &shown.loading {
@@ -285,7 +284,12 @@ pub(super) fn notes(notes: &Notes, target: Target, p: &PanelCx<'_>) -> (Views, V
     )
 }
 
-pub(super) fn diff(review: &Review, index: usize, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
+pub(super) fn diff(
+    review: &Review,
+    reviewed: Reviewed,
+    index: usize,
+    p: &PanelCx<'_>,
+) -> (Views, Vec<Block>) {
     let Some(change) = review
         .report
         .config
@@ -294,7 +298,7 @@ pub(super) fn diff(review: &Review, index: usize, p: &PanelCx<'_>) -> (Views, Ve
         .and_then(|config| config.changes.get(index))
     else {
         return (
-            header(String::new(), String::new(), review.report.target, p),
+            header(String::new(), String::new(), reviewed, p),
             Vec::new(),
         );
     };
@@ -330,12 +334,7 @@ pub(super) fn diff(review: &Review, index: usize, p: &PanelCx<'_>) -> (Views, Ve
         }),
     };
     (
-        header(
-            shown.title.clone(),
-            shown.subtitle.clone(),
-            review.report.target,
-            p,
-        ),
+        header(shown.title.clone(), shown.subtitle.clone(), reviewed, p),
         vec![Block::Frame(
             frame("molt-diff".to_owned(), None),
             vec![

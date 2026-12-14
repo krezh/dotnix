@@ -29,7 +29,10 @@ fn follows_matching_windows_with_the_focused_one_first() {
 
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0].address, "a1");
-    assert_eq!(windows[0].capture_handle, CaptureHandle::Foreign("a1".to_string()));
+    assert_eq!(
+        windows[0].capture_handle,
+        CaptureHandle::Foreign("a1".to_string())
+    );
     assert_eq!(windows[0].focus_history_id, 1);
     assert_eq!(windows[1].class, "gamescope");
     assert_eq!(windows[1].focus_history_id, 0);

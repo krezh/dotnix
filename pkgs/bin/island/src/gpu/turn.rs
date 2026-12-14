@@ -42,6 +42,12 @@ impl Turn {
         self.again = None;
     }
 
+    /// Draws without the answer, which does not come while something covers all of the surface. One
+    /// asked for still comes once it is seen again.
+    pub fn unseen(&mut self) {
+        self.ready = true;
+    }
+
     /// The frame could not be shown, so no answer is coming.
     pub fn missed(&mut self, now: Instant) {
         self.again = Some(now + RETRY);

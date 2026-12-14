@@ -69,13 +69,9 @@ impl Media {
             .map_or(0.0, |length| (position / length.max(1.0)) as f32)
             + motion.head();
         let pointer = track.length.and_then(|length| {
-            motion.pointer.map(|at| {
-                (
-                    at,
-                    clock(length * f64::from(at)).into(),
-                    motion.bubble(),
-                )
-            })
+            motion
+                .pointer
+                .map(|at| (at, clock(length * f64::from(at)).into(), motion.bubble()))
         });
         let seek = Slider {
             value: value.clamp(0.0, 1.0),
@@ -184,9 +180,7 @@ impl Media {
             } else {
                 p.call(|media: &Media| media.send(Control::PlayPause))
             },
-            on_previous: track
-                .can_previous
-                .then(|| skip(-1.0, Control::Previous)),
+            on_previous: track.can_previous.then(|| skip(-1.0, Control::Previous)),
             on_next: track.can_next.then(|| skip(1.0, Control::Next)),
             shuffle,
             repeat,

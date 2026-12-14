@@ -339,6 +339,7 @@ impl Notifications {
             )
         };
         let empty = EmptyView {
+            tint: None,
             glyph,
             title: "Nothing missed".into(),
             text: text.into(),
@@ -370,6 +371,7 @@ impl Notifications {
             })
             .collect();
         let empty = EmptyView {
+            tint: None,
             glyph: p.glyph("notifications-earlier"),
             title: "Nothing earlier".into(),
             text: "Notifications you've seen are kept here.".into(),

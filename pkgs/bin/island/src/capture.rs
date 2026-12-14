@@ -6,9 +6,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
-    os::fd::{AsFd, AsRawFd, FromRawFd, RawFd},
-    ptr::NonNull,
+    os::fd::RawFd,
     time::{Duration, Instant},
 };
 
@@ -41,13 +39,14 @@ use wayland_protocols::ext::{
 };
 
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
-    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
 use crate::{
+    dmabuf::{self, Formats, SharedBuffer},
     picture::{Frame, Live, Picture},
-    share::{self, ARGB8888, Shared, XRGB8888},
+    share::{self, XRGB8888},
+    shm::Buffer,
     wake,
 };
 
@@ -98,149 +97,35 @@ pub fn key(id: &str) -> String {
     id.to_owned()
 }
 
-/// Shared memory the compositor captures into, mapped so a capture is read where it lies.
-struct Buffer {
-    map: NonNull<u8>,
-    length: usize,
-    buffer: WlBuffer,
-    size: (u32, u32),
-    format: wl_shm::Format,
-}
-
-impl Buffer {
-    fn new(
-        shm: &WlShm,
-        (width, height): (u32, u32),
-        format: wl_shm::Format,
-        handle: &QueueHandle<Capture>,
-    ) -> Option<Self> {
-        let stride = width.checked_mul(4)?;
-        let length = stride.checked_mul(height)?;
-        let pool_size = i32::try_from(length).ok()?;
-        // A new descriptor, which the file then owns.
-        let fd = unsafe { libc::memfd_create(c"island-capture".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return None;
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
-        file.set_len(u64::from(length)).ok()?;
-        // Read only, and unmapped as the buffer is dropped.
-        let map = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                length as usize,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
-                file.as_raw_fd(),
-                0,
-            )
-        };
-        if map == libc::MAP_FAILED {
-            return None;
-        }
-        let map = NonNull::new(map.cast::<u8>())?;
-        let pool = shm.create_pool(file.as_fd(), pool_size, handle, ());
-        let buffer = pool.create_buffer(
-            0,
-            width as i32,
-            height as i32,
-            stride as i32,
-            format,
-            handle,
-            (),
-        );
-        pool.destroy();
-        Some(Self {
-            map,
-            length: length as usize,
-            buffer,
-            size: (width, height),
-            format,
-        })
-    }
-
-    /// What was captured, made no bigger than a shot by averaging a few points of each part it
-    /// stands for, blue first as shared memory has it, and its size.
-    fn shrink(&self) -> (Vec<u8>, (u32, u32)) {
-        let (width, height) = self.size;
-        // The mapping is `length` bytes and lives as long as the buffer.
-        let source = unsafe { std::slice::from_raw_parts(self.map.as_ptr(), self.length) };
-        let scale = (SHOT_W as f32 / width as f32)
-            .min(SHOT_H as f32 / height as f32)
-            .min(1.0);
-        let fit_w = ((width as f32 * scale).round() as u32).clamp(1, SHOT_W);
-        let fit_h = ((height as f32 * scale).round() as u32).clamp(1, SHOT_H);
-        let (step_x, step_y) = (width as f32 / fit_w as f32, height as f32 / fit_h as f32);
-        let mut pixels = vec![0_u8; (fit_w * fit_h * 4) as usize];
-        for fit_y in 0..fit_h {
-            for fit_x in 0..fit_w {
-                let mut sum = [0_u32; 4];
-                for (dx, dy) in SAMPLES {
-                    let x = (((fit_x as f32 + dx) * step_x) as u32).min(width - 1);
-                    let y = (((fit_y as f32 + dy) * step_y) as u32).min(height - 1);
-                    let at = ((y * width + x) * 4) as usize;
-                    for (total, byte) in sum.iter_mut().zip(&source[at..at + 4]) {
-                        *total += u32::from(*byte);
-                    }
+/// What was captured, made no bigger than a shot by averaging a few points of each part it
+/// stands for, blue first as shared memory has it, and its size.
+fn shrink(buffer: &Buffer) -> (Vec<u8>, (u32, u32)) {
+    let (width, height) = buffer.size;
+    let source = buffer.pixels();
+    let scale = (SHOT_W as f32 / width as f32)
+        .min(SHOT_H as f32 / height as f32)
+        .min(1.0);
+    let fit_w = ((width as f32 * scale).round() as u32).clamp(1, SHOT_W);
+    let fit_h = ((height as f32 * scale).round() as u32).clamp(1, SHOT_H);
+    let (step_x, step_y) = (width as f32 / fit_w as f32, height as f32 / fit_h as f32);
+    let mut pixels = vec![0_u8; (fit_w * fit_h * 4) as usize];
+    for fit_y in 0..fit_h {
+        for fit_x in 0..fit_w {
+            let mut sum = [0_u32; 4];
+            for (dx, dy) in SAMPLES {
+                let x = (((fit_x as f32 + dx) * step_x) as u32).min(width - 1);
+                let y = (((fit_y as f32 + dy) * step_y) as u32).min(height - 1);
+                let at = ((y * width + x) * 4) as usize;
+                for (total, byte) in sum.iter_mut().zip(&source[at..at + 4]) {
+                    *total += u32::from(*byte);
                 }
-                let pixel = sum.map(|total| (total / SAMPLES.len() as u32) as u8);
-                let at = ((fit_y * fit_w + fit_x) * 4) as usize;
-                pixels[at..at + 4].copy_from_slice(&pixel);
             }
+            let pixel = sum.map(|total| (total / SAMPLES.len() as u32) as u8);
+            let at = ((fit_y * fit_w + fit_x) * 4) as usize;
+            pixels[at..at + 4].copy_from_slice(&pixel);
         }
-        (pixels, (fit_w, fit_h))
     }
-}
-
-impl Drop for Buffer {
-    fn drop(&mut self) {
-        self.buffer.destroy();
-        // Mapped by `new` with this length.
-        unsafe { libc::munmap(self.map.as_ptr().cast(), self.length) };
-    }
-}
-
-/// An image on the GPU the compositor captures into, which the frontend draws as it is.
-struct SharedBuffer {
-    shared: Shared,
-    buffer: WlBuffer,
-}
-
-impl SharedBuffer {
-    fn new(
-        dmabuf: &ZwpLinuxDmabufV1,
-        size: (u32, u32),
-        fourcc: u32,
-        modifiers: &[u64],
-        handle: &QueueHandle<Capture>,
-    ) -> Option<Self> {
-        let shared = share::make(size, fourcc, modifiers)?;
-        let params = dmabuf.create_params(handle, ());
-        params.add(
-            shared.fd.as_fd(),
-            0,
-            shared.offset,
-            shared.stride,
-            (shared.modifier >> 32) as u32,
-            shared.modifier as u32,
-        );
-        let buffer = params.create_immed(
-            size.0 as i32,
-            size.1 as i32,
-            fourcc,
-            zwp_linux_buffer_params_v1::Flags::empty(),
-            handle,
-            (),
-        );
-        params.destroy();
-        Some(Self { shared, buffer })
-    }
-}
-
-impl Drop for SharedBuffer {
-    fn drop(&mut self) {
-        self.buffer.destroy();
-    }
+    (pixels, (fit_w, fit_h))
 }
 
 /// Two images on the GPU per window: the compositor captures into one while the other is shown.
@@ -260,8 +145,8 @@ struct Session {
     /// Formats of the batch of constraints still arriving; they take over at its end.
     arriving: Vec<wl_shm::Format>,
     /// The DRM formats it captures into on the GPU, each with the layouts it takes.
-    shared_formats: Vec<(u32, Vec<u64>)>,
-    arriving_shared: Vec<(u32, Vec<u64>)>,
+    shared_formats: Formats,
+    arriving_shared: Formats,
     ready: bool,
     frame: Option<ExtImageCopyCaptureFrameV1>,
     /// When the frame was asked for, which paces the next.
@@ -296,11 +181,8 @@ impl Session {
                         .any(|(fourcc, _)| *fourcc == shared.fourcc)
             });
             if !fits {
-                self.shared = [XRGB8888, ARGB8888].into_iter().find_map(|fourcc| {
-                    let (_, modifiers) = self
-                        .shared_formats
-                        .iter()
-                        .find(|(offered, _)| *offered == fourcc)?;
+                let mut usable = dmabuf::usable(&self.shared_formats);
+                self.shared = usable.find_map(|(fourcc, modifiers)| {
                     let make = || SharedBuffer::new(dmabuf, size, fourcc, modifiers, handle);
                     Some(Shared2 {
                         images: [make()?, make()?],
@@ -493,7 +375,7 @@ impl Capture {
             let Some(buffer) = &toplevel.session.buffer else {
                 return;
             };
-            let (pixels, size) = buffer.shrink();
+            let (pixels, size) = shrink(buffer);
             let opaque = buffer.format == wl_shm::Format::Xrgb8888;
             if !*live {
                 toplevel.session.buffer = None;
@@ -661,10 +543,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, String> for Capture {
                 WEnum::Unknown(code) => debug!(window = id, code, "an shm format island lacks"),
             },
             ext_image_copy_capture_session_v1::Event::DmabufFormat { format, modifiers } => {
-                let modifiers = modifiers
-                    .chunks_exact(8)
-                    .filter_map(|bytes| bytes.try_into().ok().map(u64::from_ne_bytes))
-                    .collect();
+                let modifiers = dmabuf::modifiers(&modifiers);
                 session.arriving_shared.push((format, modifiers));
             }
             ext_image_copy_capture_session_v1::Event::Done => {
