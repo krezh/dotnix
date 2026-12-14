@@ -105,6 +105,8 @@
             Description = "A Solution to your Wayland Wallpaper Woes";
             Documentation = "https://github.com/Horus645/awww";
             Requires = [ "graphical-session.target" ];
+            After = [ "graphical-session.target" ];
+            PartOf = [ "graphical-session.target" ];
           };
           Service = {
             Type = "simple";

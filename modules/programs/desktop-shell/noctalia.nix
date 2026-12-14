@@ -28,7 +28,7 @@
                 logout)
                   exec ${
                     lib.getExe inputs.umbriel.packages.${pkgs.stdenv.hostPlatform.system}.default
-                  } msg session-quit:skip-confirmation
+                  } msg session-quit skip-confirmation
                   ;;
                 reboot)
                   exec ${lib.getExe' pkgs.systemd "systemctl"} reboot

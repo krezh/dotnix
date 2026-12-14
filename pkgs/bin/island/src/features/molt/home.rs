@@ -1,5 +1,5 @@
 //! Molt's Home, as molt-core words it: three figures over a card for each tool, each tool opening
-//! over Home.
+//! over Home, and island's own card for the builds it saved.
 
 use std::time::SystemTime;
 
@@ -12,9 +12,11 @@ use molt_core::{
 };
 
 use super::{
+    browse,
     format::IslandUnits,
     parts::{frame, tone},
     runtime::Molt,
+    saved,
     state::Updates,
     view::{Screen, View},
 };
@@ -23,7 +25,11 @@ use crate::{
     panel::{
         Block, ButtonRow, Chip, HeaderLead, IconButton, Item, Lead, Mark, RowLead, Tint, Views,
     },
-    theme::{ACCENT, BLUE, CRITICAL, GREEN, MAUVE, PEACH, PINK, SAPPHIRE, SUBTEXT1, TEAL, YELLOW},
+    theme::{
+        ACCENT, BLUE, CRITICAL, GREEN, LAVENDER, MAUVE, PEACH, PINK, SAPPHIRE, SUBTEXT1, TEAL,
+        YELLOW,
+    },
+    time,
     ui::{HEADING_SIZE, TITLE_SIZE},
 };
 
@@ -105,18 +111,6 @@ fn wraps(card: &Card) -> bool {
 
 fn card(card: &Card, height: f32, p: &PanelCx<'_>) -> Block {
     let (glyph, color) = look(card.kind);
-    let item = Item {
-        id: format!("molt-home-{:?}", card.kind).into(),
-        lead: Some(Lead {
-            mark: p.glyph(glyph).map(|path| Mark::Glyph(path, color)),
-            tint: Some(color),
-            top: true,
-            ..Default::default()
-        }),
-        title: card.title.into(),
-        title_size: Some(TITLE_SIZE),
-        ..Default::default()
-    };
     let lead = card.status.as_ref().map(|status| match status.tone {
         Tone::Muted => RowLead::Note(status.text.clone().into()),
         _ => RowLead::Chip(Chip {
@@ -124,17 +118,75 @@ fn card(card: &Card, height: f32, p: &PanelCx<'_>) -> Block {
             ..Chip::new(status.text.clone(), tone(status.tone))
         }),
     });
+    tool(
+        &format!("{:?}", card.kind),
+        (glyph, color),
+        card.title,
+        card.detail.clone(),
+        lead,
+        card.actions
+            .iter()
+            .map(|action| button(action, p))
+            .collect(),
+        height,
+        p,
+    )
+}
+
+/// History's card, after molt-core's: the saved builds are island's, not molt's.
+fn history(state: &Updates, height: f32, p: &PanelCx<'_>) -> Block {
+    let (detail, status) = saved::card(state.history.as_deref(), time::now());
+    tool(
+        "History",
+        ("molt-history", LAVENDER),
+        "History",
+        detail,
+        status.map(|status| RowLead::Note(status.into())),
+        vec![IconButton {
+            glyph: None,
+            color: None,
+            label: "Browse".into(),
+            active: false,
+            badge: None,
+            enabled: true,
+            busy: false,
+            on_click: browse::opens(p),
+        }],
+        height,
+        p,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool(
+    kind: &str,
+    (glyph, color): (&str, u32),
+    title: &str,
+    detail: String,
+    lead: Option<RowLead>,
+    buttons: Vec<IconButton>,
+    height: f32,
+    p: &PanelCx<'_>,
+) -> Block {
+    let item = Item {
+        id: format!("molt-home-{kind}").into(),
+        lead: Some(Lead {
+            mark: p.glyph(glyph).map(|path| Mark::Glyph(path, color)),
+            tint: Some(color),
+            top: true,
+            ..Default::default()
+        }),
+        title: title.to_owned().into(),
+        title_size: Some(TITLE_SIZE),
+        ..Default::default()
+    };
     Block::Frame(
-        frame(format!("molt-home-card-{:?}", card.kind), Some(height)),
+        frame(format!("molt-home-card-{kind}"), Some(height)),
         vec![
-            Block::Item(item, vec![Block::caption(card.detail.clone(), SUBTEXT1)]),
+            Block::Item(item, vec![Block::caption(detail, SUBTEXT1)]),
             Block::Buttons(ButtonRow {
                 lead,
-                buttons: card
-                    .actions
-                    .iter()
-                    .map(|action| button(action, p))
-                    .collect(),
+                buttons,
                 compact: false,
                 indent: 0.0,
                 menu: None,
@@ -194,18 +246,30 @@ pub(super) fn home(state: &Updates, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
             frame("molt-home-figures".to_owned(), None),
             vec![Block::Divided(view.figures.iter().map(figure).collect())],
         ));
-        let cards = view
+        let wrapped: Vec<bool> = view
             .cards
-            .chunks(2)
-            .flat_map(|pair| {
-                let height = if pair.iter().any(wraps) {
-                    WRAPPED_CARD_H
-                } else {
-                    CARD_H
-                };
-                pair.iter().map(move |each| card(each, height, p))
-            })
+            .iter()
+            .map(wraps)
+            .chain(std::iter::once(false))
             .collect();
+        let height = |at: usize| {
+            let pair = at - at % 2;
+            if wrapped[pair..wrapped.len().min(pair + 2)]
+                .iter()
+                .any(|each| *each)
+            {
+                WRAPPED_CARD_H
+            } else {
+                CARD_H
+            }
+        };
+        let mut cards: Vec<Block> = view
+            .cards
+            .iter()
+            .enumerate()
+            .map(|(at, each)| card(each, height(at), p))
+            .collect();
+        cards.push(history(state, height(view.cards.len()), p));
         blocks.push(Block::Grid(2, cards));
     }
     (super::parts::views(Some(lead), None, p), blocks)

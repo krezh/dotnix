@@ -74,6 +74,29 @@ fn monitors_list_their_workspaces_in_order() {
 }
 
 #[test]
+fn every_monitor_lists_the_scratchpads_open_only_where_shown() {
+    let mut raw = windows();
+    raw.push(
+        serde_json::from_value(json!({
+            "id": "w5", "workspace": "", "scratchpad": "music", "app_id": "spotify",
+            "title": "player", "output": "DP-2", "visible": true, "urgent": false
+        }))
+        .unwrap(),
+    );
+    raw[2].urgent = true;
+    let snapshot = snapshot(&outputs(), &workspaces(), &raw);
+    let of = |monitor: usize| {
+        snapshot.monitors[monitor]
+            .specials
+            .iter()
+            .map(|special| (special.name.as_str(), special.open, special.urgent))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(0), [("music", false, false), ("term", false, true)]);
+    assert_eq!(of(1), [("music", true, false), ("term", false, true)]);
+}
+
+#[test]
 fn windows_sit_relative_to_their_output() {
     let mut order = Vec::new();
     refocus(&mut order, &windows());

@@ -8,7 +8,7 @@ use crate::{
         media::Media, molt::Molt, notifications::Notifications, tray::Tray, workspaces::Workspaces,
         zowie::Zowie,
     },
-    paths, theme,
+    lock, paths, screensaver, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -78,7 +78,7 @@ impl Bar {
     }
 }
 
-fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+pub fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Number {
@@ -236,6 +236,8 @@ pub struct Config {
     pub bar: Bar,
     pub appearance: Appearance,
     pub features: Features,
+    pub lock: lock::Settings,
+    pub screensaver: screensaver::Settings,
     pub log: Log,
 }
 

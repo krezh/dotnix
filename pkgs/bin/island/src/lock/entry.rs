@@ -1,0 +1,240 @@
+//! Where unlocking stands: what has been typed, what came of it and whether the lock can still be
+//! taken back. Draws nothing and asks no one itself.
+
+use std::time::{Duration, Instant};
+
+use super::{auth::Verdict, password::Password};
+use crate::key::Key;
+
+/// The password folds into the opening lock before the glass starts back.
+const LEAVING: Duration = Duration::from_millis(240);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Locked,
+    Checking,
+    Refused,
+    Leaving,
+    /// On the way back to the bar.
+    Open,
+}
+
+/// What a key asks for.
+pub enum Asks {
+    Nothing,
+    Check(Password),
+}
+
+/// A password as far as it has been typed, and how many characters that is.
+#[derive(Default)]
+struct Typed {
+    password: Password,
+    count: usize,
+}
+
+impl Typed {
+    fn clear(&mut self) {
+        self.password.clear();
+        self.count = 0;
+    }
+
+    /// Takes a key other than enter; whether that typed anything.
+    fn key(&mut self, key: &Key) -> bool {
+        let wipes = key.control && matches!(key.name.as_str(), "u" | "backspace");
+        if wipes || key.name == "escape" {
+            self.clear();
+            return false;
+        }
+        if key.name == "backspace" {
+            self.password.pop();
+            self.count = self.count.saturating_sub(1);
+            return false;
+        }
+        let typed = key
+            .typed
+            .as_deref()
+            .filter(|_| !key.control && !key.alt)
+            .filter(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
+            .is_some_and(|typed| self.password.push(typed));
+        self.count += usize::from(typed);
+        typed
+    }
+}
+
+pub struct Entry {
+    pub phase: Phase,
+    typed: Typed,
+    pub tries: u32,
+    /// Why the last try could not be checked, if that is what happened.
+    reason: Option<String>,
+    pub caps: bool,
+    grace_until: Option<Instant>,
+    /// Typed while a password was being checked, for if that one is wrong.
+    ahead: Typed,
+    /// That was sent off too.
+    ahead_sent: bool,
+    left_at: Option<Instant>,
+    /// Who logs in, said in place of asking for the password, on a login screen.
+    pub name: Option<String>,
+}
+
+impl Entry {
+    pub fn new(now: Instant, grace: Duration) -> Self {
+        Self {
+            phase: Phase::Locked,
+            typed: Typed::default(),
+            tries: 0,
+            reason: None,
+            caps: false,
+            grace_until: (!grace.is_zero()).then(|| now + grace),
+            ahead: Typed::default(),
+            ahead_sent: false,
+            left_at: None,
+            name: None,
+        }
+    }
+
+    /// Characters typed, each a dot.
+    pub fn count(&self) -> usize {
+        self.typed.count
+    }
+
+    pub fn on(&self) -> bool {
+        self.phase != Phase::Open
+    }
+
+    /// How much longer the lock can be taken back.
+    pub fn grace(&self, now: Instant) -> Option<Duration> {
+        self.grace_until
+            .filter(|_| self.phase == Phase::Locked)
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|left| !left.is_zero())
+    }
+
+    /// Ends the time in which the lock can be taken back without the password.
+    pub fn end_grace(&mut self) {
+        self.grace_until = None;
+    }
+
+    pub fn leave(&mut self, now: Instant) {
+        if matches!(self.phase, Phase::Leaving | Phase::Open) {
+            return;
+        }
+        self.typed.password.clear();
+        self.ahead.password.clear();
+        self.grace_until = None;
+        self.phase = Phase::Leaving;
+        self.left_at = Some(now);
+    }
+
+    /// Moves on what time alone moves on; whether anything did.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.grace_until.is_some_and(|until| until <= now) {
+            self.grace_until = None;
+            return true;
+        }
+        if self.phase == Phase::Leaving && self.left_at.is_some_and(|at| at + LEAVING <= now) {
+            self.phase = Phase::Open;
+            return true;
+        }
+        false
+    }
+
+    pub fn next_tick(&self) -> Option<Instant> {
+        match self.phase {
+            Phase::Leaving => self.left_at.map(|at| at + LEAVING),
+            _ => self.grace_until,
+        }
+    }
+
+    fn check(&mut self) -> Asks {
+        self.phase = Phase::Checking;
+        Asks::Check(std::mem::take(&mut self.typed.password))
+    }
+
+    pub fn key(&mut self, key: &Key, now: Instant) -> Asks {
+        if self.grace(now).is_some() {
+            self.leave(now);
+            return Asks::Nothing;
+        }
+        let enter = key.name == "enter";
+        match self.phase {
+            Phase::Checking if self.ahead_sent => {}
+            Phase::Checking if enter => self.ahead_sent = self.ahead.count > 0,
+            Phase::Checking => {
+                self.ahead.key(key);
+            }
+            Phase::Locked | Phase::Refused if enter => {
+                if self.typed.count > 0 {
+                    return self.check();
+                }
+            }
+            Phase::Locked | Phase::Refused => {
+                if self.typed.key(key) {
+                    self.phase = Phase::Locked;
+                }
+            }
+            Phase::Leaving | Phase::Open => {}
+        }
+        Asks::Nothing
+    }
+
+    /// What became of the password sent off.
+    pub fn answered(&mut self, verdict: Verdict, now: Instant) -> Asks {
+        if self.phase != Phase::Checking {
+            return Asks::Nothing;
+        }
+        if verdict == Verdict::Right {
+            self.leave(now);
+            return Asks::Nothing;
+        }
+        self.reason = match verdict {
+            Verdict::Failed(reason) => Some(reason),
+            _ => None,
+        };
+        self.tries += 1;
+        self.phase = Phase::Refused;
+        self.typed = std::mem::take(&mut self.ahead);
+        let sent = std::mem::take(&mut self.ahead_sent);
+        if self.typed.count > 0 {
+            self.phase = Phase::Locked;
+            if sent {
+                return self.check();
+            }
+        }
+        Asks::Nothing
+    }
+
+    /// Something else that did not work, such as suspending.
+    pub fn complain(&mut self, reason: String) {
+        if matches!(self.phase, Phase::Locked | Phase::Refused) {
+            self.typed.clear();
+            self.reason = Some(reason);
+            self.phase = Phase::Refused;
+        }
+    }
+
+    /// What the field says in place of dots.
+    pub fn says(&self, now: Instant) -> Option<String> {
+        match self.phase {
+            Phase::Refused => Some(self.reason.clone().unwrap_or_else(|| {
+                let tries = if self.tries == 1 { "try" } else { "tries" };
+                format!("Wrong password · {} {tries}", self.tries)
+            })),
+            Phase::Locked if self.grace(now).is_some() => Some("Move to go back".to_owned()),
+            Phase::Locked if self.typed.count == 0 && self.caps => {
+                Some("Caps Lock is on".to_owned())
+            }
+            Phase::Locked if self.typed.count == 0 => Some(
+                self.name
+                    .clone()
+                    .unwrap_or_else(|| "Enter password".to_owned()),
+            ),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "entry_test.rs"]
+mod tests;

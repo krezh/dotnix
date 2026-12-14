@@ -453,7 +453,10 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
         } else {
             Block::Grid(columns, cards)
         });
-        blocks.push(Block::Row(vec![paired(state, p), nearby(state, p)]));
+        blocks.push(Block::Row(
+            card::GAP,
+            vec![paired(state, p), nearby(state, p)],
+        ));
     }
     blocks.extend(prompt(state, p));
     PanelView {

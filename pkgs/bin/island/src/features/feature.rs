@@ -124,6 +124,11 @@ pub trait Surface: Feature {
         true
     }
 
+    /// [`Surface::present`] on one island, for a widget that shows on some islands only.
+    fn present_on(widget: &str, state: &Self::State, _local: &Self::Local) -> bool {
+        Self::present(widget, state)
+    }
+
     fn rest_width(_widget: &str, _spacing: f32) -> f32 {
         0.0
     }
@@ -140,9 +145,9 @@ pub trait Surface: Feature {
         None
     }
 
-    /// What it shows along the island's bottom rim, when the bar's layout gives it the rim.
-    fn rim(_: &Self::State, _local: &Self::Local) -> Option<Rim> {
-        None
+    /// What it shows along the island's edges, when the bar's layout gives it the rim.
+    fn rims(_: &Self::State, _local: &Self::Local) -> Vec<Rim> {
+        Vec::new()
     }
 
     /// Scrolled over the bar where no widget answers, when it has the rim.

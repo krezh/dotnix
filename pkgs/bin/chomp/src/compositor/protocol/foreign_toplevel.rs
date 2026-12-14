@@ -31,10 +31,7 @@ use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer, dmabuf_
 use crate::replay::hardware::HardwareFrame;
 
 /// Formats the encoder can take, best first.
-const FORMATS: [u32; 2] = [
-    u32::from_le_bytes(*b"XR24"),
-    u32::from_le_bytes(*b"AR24"),
-];
+const FORMATS: [u32; 2] = [u32::from_le_bytes(*b"XR24"), u32::from_le_bytes(*b"AR24")];
 
 /// What a session last told us about the buffers it accepts. A session sends
 /// its constraints again, ended by `done`, whenever they change.
@@ -118,7 +115,11 @@ impl Dispatch<ExtForeignToplevelHandleV1, ()> for CaptureState {
     ) {
         match event {
             ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
-                if let Some((_, id)) = state.toplevels.iter_mut().find(|(handle, _)| handle == proxy) {
+                if let Some((_, id)) = state
+                    .toplevels
+                    .iter_mut()
+                    .find(|(handle, _)| handle == proxy)
+                {
                     *id = Some(identifier);
                 }
             }
@@ -294,9 +295,12 @@ impl ForeignToplevelCapture {
         }
         self.event_queue.dispatch_pending(&mut self.state)?;
         if !self.state.constraints.done {
-            dispatch_until(&mut self.event_queue, &mut self.state, COPY_TIMEOUT, |state| {
-                state.constraints.done || state.stopped
-            })?;
+            dispatch_until(
+                &mut self.event_queue,
+                &mut self.state,
+                COPY_TIMEOUT,
+                |state| state.constraints.done || state.stopped,
+            )?;
         }
         anyhow::ensure!(!self.state.stopped, "The window is no longer capturable");
         let constraints = &self.state.constraints;
@@ -330,9 +334,12 @@ impl ForeignToplevelCapture {
         frame.damage_buffer(0, 0, width as i32, height as i32);
         frame.capture();
         let result = (|| {
-            dispatch_until(&mut self.event_queue, &mut self.state, COPY_TIMEOUT, |state| {
-                state.frame.ready || state.frame.failed.is_some()
-            })?;
+            dispatch_until(
+                &mut self.event_queue,
+                &mut self.state,
+                COPY_TIMEOUT,
+                |state| state.frame.ready || state.frame.failed.is_some(),
+            )?;
             match self.state.frame.failed {
                 None => {}
                 Some(WEnum::Value(FailureReason::BufferConstraints)) => {
@@ -377,15 +384,20 @@ impl ForeignToplevelCapture {
             .clone();
         let qh = self.event_queue.handle();
         let source = self.sources.create_source(&handle, &qh, ());
-        let session = self.manager.create_session(&source, Options::empty(), &qh, ());
+        let session = self
+            .manager
+            .create_session(&source, Options::empty(), &qh, ());
         self.session = Some(Session {
             identifier: identifier.to_string(),
             source,
             session,
         });
-        dispatch_until(&mut self.event_queue, &mut self.state, COPY_TIMEOUT, |state| {
-            state.constraints.done || state.stopped
-        })?;
+        dispatch_until(
+            &mut self.event_queue,
+            &mut self.state,
+            COPY_TIMEOUT,
+            |state| state.constraints.done || state.stopped,
+        )?;
         anyhow::ensure!(!self.state.stopped, "The window is no longer capturable");
         Ok(())
     }

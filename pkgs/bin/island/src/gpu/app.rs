@@ -2,24 +2,22 @@
 //! the compositor and `island ctl` send is applied as it arrives.
 
 use std::{
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     pin::Pin,
-    ptr::NonNull,
     rc::Rc,
     sync::Arc,
-    task::{Context, Poll, Wake, Waker},
+    task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
 
-use futures::{
-    Stream,
-    channel::{mpsc::UnboundedReceiver, oneshot},
+use futures::channel::{
+    mpsc::{UnboundedReceiver, UnboundedSender},
+    oneshot,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_registry,
-    output::{OutputHandler, OutputInfo, OutputState},
+    output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
     seat::{
@@ -37,7 +35,7 @@ use smithay_client_toolkit::{
 };
 use tracing::{error, info, warn};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
+    Connection, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalList, registry_queue_init},
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
 };
@@ -51,149 +49,43 @@ use wayland_protocols::{
             wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
             wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
         },
-        fractional_scale::v1::client::{
-            wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-            wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-        },
+        fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
         idle_inhibit::zv1::client::{
             zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
             zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
         },
-        presentation_time::client::{
-            wp_presentation::{self, WpPresentation},
-            wp_presentation_feedback::{self, WpPresentationFeedback},
-        },
-        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+        presentation_time::client::wp_presentation::WpPresentation,
+        viewporter::client::wp_viewporter::WpViewporter,
     },
 };
 
 use super::{
-    beat::Shown,
     cover::Cover,
     island::{Cursor, Island, Look, PIXELS_PER_NOTCH},
     laps::Laps,
     node::SEMIBOLD,
     paint::Painter,
     renderer::Gpu,
+    wayland::{KEY_PACE, Scales, Woken, drain, key_of, key_pace, refresh_rate, wait},
 };
 use uuid::Uuid;
 
 use crate::{
-    bar,
+    bar, compositor,
     config::Startup,
     control::{Asked, Control, Reply, Report, Row},
     features::{self, AnyLocal, Arrivals, Features, Frontend},
     glyphs::Glyphs,
     key::{Key, Modifier},
+    portrait::{self, Sitting},
     profile,
     stage::{COLLAPSED_H, Grab, Panel, SURFACE_H, SURFACE_W, Stage, report},
     wm::Snapshot,
 };
 
-/// The compositor gives a scale in these parts of one.
-const FRACTION: f32 = 120.0;
-const REPEAT_AFTER: Duration = Duration::from_millis(400);
-const REPEAT_EVERY: Duration = Duration::from_millis(33);
 const SLOW_TURN: Duration = Duration::from_millis(4);
 /// Acted on when let go: closing hands the keyboard to the window below, which would see them.
 const ON_RELEASE: [&str; 2] = ["escape", "enter"];
-
-struct Woken(OwnedFd);
-
-impl Wake for Woken {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        let one = 1_u64.to_ne_bytes();
-        // Full only if it is already waking the loop.
-        unsafe { libc::write(self.0.as_raw_fd(), one.as_ptr().cast(), one.len()) };
-    }
-}
-
-/// The scales the compositor would like each surface drawn at, and when it showed each surface's
-/// frames, as they arrive.
-#[derive(Default)]
-struct Scales {
-    scales: Vec<(wl_surface::WlSurface, f32)>,
-    shown: Vec<(wl_surface::WlSurface, Shown)>,
-    clock: Option<u32>,
-}
-
-impl Dispatch<WpFractionalScaleV1, wl_surface::WlSurface> for Scales {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        surface: &wl_surface::WlSurface,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            state
-                .scales
-                .push((surface.clone(), scale as f32 / FRACTION));
-        }
-    }
-}
-
-impl Dispatch<WpPresentation, ()> for Scales {
-    fn event(
-        state: &mut Self,
-        _: &WpPresentation,
-        event: wp_presentation::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_presentation::Event::ClockId { clk_id } = event {
-            state.clock = Some(clk_id);
-        }
-    }
-}
-
-impl Dispatch<WpPresentationFeedback, wl_surface::WlSurface> for Scales {
-    fn event(
-        state: &mut Self,
-        _: &WpPresentationFeedback,
-        event: wp_presentation_feedback::Event,
-        surface: &wl_surface::WlSurface,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_presentation_feedback::Event::Presented {
-            tv_sec_hi,
-            tv_sec_lo,
-            tv_nsec,
-            refresh,
-            ..
-        } = event
-        {
-            let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
-            tracing::trace!(
-                target: "island::frames",
-                surface = surface.id().protocol_id(),
-                at_ns = seconds * 1_000_000_000 + u64::from(tv_nsec),
-                refresh,
-                "on screen"
-            );
-            state.shown.push((
-                surface.clone(),
-                Shown {
-                    at: Duration::new(seconds, tv_nsec),
-                    refresh: Duration::from_nanos(refresh.into()),
-                },
-            ));
-        }
-    }
-}
-
-delegate_noop!(Scales: WpFractionalScaleManagerV1);
-delegate_noop!(Scales: WpViewporter);
-delegate_noop!(Scales: WpViewport);
-delegate_noop!(Scales: WpCursorShapeManagerV1);
-delegate_noop!(Scales: WpCursorShapeDeviceV1);
 
 pub struct EffectState;
 delegate_noop!(EffectState: ignore ExtBackgroundEffectManagerV1);
@@ -251,6 +143,9 @@ struct App {
     config: Startup,
     workspaces: Option<Snapshot>,
     new_outputs: Vec<wl_output::WlOutput>,
+    /// Names each feature that changed, while something follows what the bar shows.
+    changes: UnboundedSender<&'static str>,
+    followed: bool,
 }
 
 impl App {
@@ -317,17 +212,12 @@ impl App {
     }
 
     fn start_drawing(&mut self, index: usize) {
-        let Some(display) = NonNull::new(self.conn.backend().display_ptr().cast()) else {
-            return;
-        };
         let island = &mut self.islands[index];
-        let Some(window) = NonNull::new(island.layer.wl_surface().id().as_ptr().cast()) else {
-            return;
-        };
+        let window = island.layer.wl_surface();
         let size = [SURFACE_W, SURFACE_H];
         let surface = match &self.gpu {
             Some(gpu) => gpu.surface(window),
-            None => Gpu::new(display, window, size).map(|(gpu, surface)| {
+            None => Gpu::new(&self.conn, window, size).map(|(gpu, surface)| {
                 self.gpu = Some(gpu);
                 surface
             }),
@@ -417,6 +307,7 @@ impl App {
                 match wanted {
                     Cursor::Default => Shape::Default,
                     Cursor::Pointer => Shape::Pointer,
+                    Cursor::Text => Shape::Text,
                     Cursor::Grab => Shape::Grab,
                     Cursor::Grabbing => Shape::Grabbing,
                 },
@@ -586,6 +477,35 @@ impl App {
         }
     }
 
+    /// Hands over how each bar looks now.
+    fn sit(&mut self, sitting: Sitting) {
+        self.followed = true;
+        let windows = compositor::windows();
+        let portraits = match &self.gpu {
+            Some(gpu) => self
+                .islands
+                .iter_mut()
+                .filter_map(|island| {
+                    let mut portrait =
+                        island.portrait(&self.glyphs, &mut self.painter, gpu, sitting.wanted)?;
+                    let info = self.output_state.info(&island.output)?;
+                    portrait.output = info.name?;
+                    let monitors = self.workspaces.iter().flat_map(|all| &all.monitors);
+                    if let Some(monitor) = monitors
+                        .into_iter()
+                        .find(|monitor| monitor.name == portrait.output)
+                    {
+                        portrait.focused = monitor.focused;
+                        portrait.windows = portrait::showing(monitor, &windows);
+                    }
+                    Some(portrait)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let _ = sitting.answer.send(portraits);
+    }
+
     #[tracing::instrument(level = "trace", skip_all)]
     fn set_workspaces(&mut self, snapshot: Snapshot) {
         self.workspaces = Some(snapshot.clone());
@@ -618,6 +538,9 @@ impl Frontend for App {
 
     fn changed(&mut self, name: &'static str) {
         self.features.changed();
+        if self.followed {
+            let _ = self.changes.unbounded_send(name);
+        }
         for island in &mut self.islands {
             island.feature_changed(name);
         }
@@ -787,10 +710,8 @@ impl LayerShellHandler for App {
                 .filter(|(output, _)| *output == cover.output)
                 .map_or(&[][..], |(_, holes)| holes.as_slice());
             cover.take_pointer_around(own, &self.compositor);
-            if cover.surface.is_none()
-                && let Some(window) = NonNull::new(cover.layer.wl_surface().id().as_ptr().cast())
-            {
-                cover.surface = gpu.surface(window).ok();
+            if cover.surface.is_none() {
+                cover.surface = gpu.surface(cover.layer.wl_surface()).ok();
             }
             cover.draw(gpu);
         }
@@ -911,45 +832,6 @@ impl PointerHandler for App {
     }
 }
 
-fn key_of(event: &KeyEvent, modifiers: &Modifiers) -> Key {
-    let named = match event.keysym {
-        Keysym::Escape => Some("escape"),
-        Keysym::Return | Keysym::KP_Enter => Some("enter"),
-        Keysym::BackSpace => Some("backspace"),
-        Keysym::Tab | Keysym::ISO_Left_Tab => Some("tab"),
-        Keysym::space => Some("space"),
-        Keysym::Up => Some("up"),
-        Keysym::Down => Some("down"),
-        Keysym::Left => Some("left"),
-        Keysym::Right => Some("right"),
-        Keysym::Delete => Some("delete"),
-        Keysym::Home => Some("home"),
-        Keysym::End => Some("end"),
-        Keysym::Page_Up => Some("pageup"),
-        Keysym::Page_Down => Some("pagedown"),
-        _ => None,
-    };
-    let typed = event
-        .utf8
-        .clone()
-        .filter(|text| !text.chars().any(char::is_control));
-    let name = named.map(str::to_owned).unwrap_or_else(|| {
-        event
-            .keysym
-            .key_char()
-            .map(|letter| letter.to_lowercase().to_string())
-            .or_else(|| typed.clone())
-            .unwrap_or_default()
-    });
-    Key {
-        name,
-        typed,
-        control: modifiers.ctrl,
-        shift: modifiers.shift,
-        alt: modifiers.alt,
-    }
-}
-
 impl KeyboardHandler for App {
     fn enter(
         &mut self,
@@ -1036,13 +918,7 @@ impl KeyboardHandler for App {
         _: &wl_keyboard::WlKeyboard,
         info: RepeatInfo,
     ) {
-        self.key_repeat = match info {
-            RepeatInfo::Repeat { rate, delay } => Some((
-                Duration::from_millis(u64::from(delay)),
-                Duration::from_secs(1) / rate.get(),
-            )),
-            RepeatInfo::Disable => None,
-        };
+        self.key_repeat = key_pace(info);
     }
 
     fn update_modifiers(
@@ -1093,70 +969,6 @@ impl ProvidesRegistryState for App {
 
 smithay_client_toolkit::delegate_dispatch2!(App);
 
-fn refresh_rate(info: &OutputInfo) -> Option<i32> {
-    info.modes
-        .iter()
-        .find(|mode| mode.current)
-        .map(|mode| mode.refresh_rate)
-}
-
-fn event_fd() -> Result<OwnedFd, String> {
-    // A new descriptor, which `OwnedFd` then owns.
-    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-    if fd < 0 {
-        return Err("cannot make an eventfd".to_owned());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
-fn drained(fd: &OwnedFd) {
-    let mut count = [0_u8; 8];
-    // Nothing to read is the same as having read it.
-    unsafe { libc::read(fd.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
-}
-
-fn drain<T>(
-    stream: &mut (impl Stream<Item = T> + Unpin),
-    cx: &mut Context<'_>,
-    mut each: impl FnMut(T),
-) {
-    while let Poll::Ready(Some(item)) = Pin::new(&mut *stream).poll_next(cx) {
-        each(item);
-    }
-}
-
-/// Sleeps until there is something to do. Dispatching one queue moves what has been read for the
-/// others into them, where the socket no longer shows it, so both are emptied first: a read made
-/// by the graphics driver would otherwise leave an event waiting through the sleep.
-fn wait(
-    (queue, app): (&mut EventQueue<App>, &mut App),
-    (scale_queue, scales): (&mut EventQueue<Scales>, &mut Scales),
-    conn: &Connection,
-    wake: &OwnedFd,
-    until: Option<Instant>,
-) -> Result<(), String> {
-    let lost = |error: &dyn std::fmt::Display| format!("the Wayland connection failed: {error}");
-    if let Err(wayland_client::backend::WaylandError::Io(error)) = conn.flush()
-        && error.kind() != std::io::ErrorKind::WouldBlock
-    {
-        return Err(lost(&error));
-    }
-    let caught = scale_queue
-        .dispatch_pending(scales)
-        .map_err(|error| lost(&error))?
-        + queue.dispatch_pending(app).map_err(|error| lost(&error))?;
-    if caught > 0 {
-        return Ok(());
-    }
-    let Some(read) = queue.prepare_read() else {
-        return Ok(());
-    };
-    if crate::wake::wait(read, wake.as_raw_fd(), until).map_err(|error| lost(&error))? {
-        drained(wake);
-    }
-    Ok(())
-}
-
 fn bind(
     globals: &GlobalList,
     handle: &QueueHandle<EffectState>,
@@ -1169,6 +981,7 @@ pub fn run(
     config: Startup,
     mut controls: UnboundedReceiver<Asked>,
     mut workspaces: Option<UnboundedReceiver<Snapshot>>,
+    (mut sittings, changes): (UnboundedReceiver<Sitting>, UnboundedSender<&'static str>),
 ) -> Result<(), String> {
     let conn =
         Connection::connect_to_env().map_err(|error| format!("no Wayland display: {error}"))?;
@@ -1225,7 +1038,7 @@ pub fn run(
         cursors,
         cursor: None,
         cursor_at: None,
-        key_repeat: Some((REPEAT_AFTER, REPEAT_EVERY)),
+        key_repeat: Some(KEY_PACE),
         gpu: None,
         painter: Painter::new(),
         islands: Vec::new(),
@@ -1243,12 +1056,14 @@ pub fn run(
         config,
         workspaces: None,
         new_outputs: Vec::new(),
+        changes,
+        followed: false,
     };
     bar::measure_labels(&mut |title, size| app.painter.line(title, size, SEMIBOLD, 1.0).width);
     app.features.alert_batteries(app.config.battery.clone());
 
-    let wake = Arc::new(Woken(event_fd()?));
-    let wake_fd = wake.0.try_clone().map_err(|error| error.to_string())?;
+    let wake = Arc::new(Woken::new()?);
+    let wake_fd = wake.fd()?;
     let waker = Waker::from(wake);
     let mut cx = Context::from_waker(&waker);
     let mut glyphs_pending = true;
@@ -1283,6 +1098,7 @@ pub fn run(
             }
         }
         drain(&mut controls, &mut cx, |asked| app.answer(asked));
+        drain(&mut sittings, &mut cx, |sitting| app.sit(sitting));
         if let Some(snapshots) = &mut workspaces {
             drain(snapshots, &mut cx, |snapshot| app.set_workspaces(snapshot));
         }
@@ -1320,7 +1136,7 @@ pub fn run(
         if let Some(mut repeat) = app.repeat.take() {
             if repeat.at <= now {
                 app.key(&repeat.key);
-                let every = app.key_repeat.map_or(REPEAT_EVERY, |(_, every)| every);
+                let every = app.key_repeat.unwrap_or(KEY_PACE).1;
                 repeat.at = now + every;
             }
             app.repeat = Some(repeat);

@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use crate::panel::SharedString;
 
 use crate::{
-    components::{badge::Mark, chip::Chip, dropdown::Dropdown, search::Filters, stepper::Stepper},
+    components::{
+        badge::Mark, chip::Chip, dropdown::Dropdown, keycap::Keys, search::Filters,
+        stepper::Stepper,
+    },
     panel::Handler,
     spring::SpringConfig,
 };
@@ -64,6 +67,8 @@ pub enum Trail {
     Field(Field),
     /// A strip of tabs, each as wide as its words and count, such as which rows a list shows.
     Strip(Filters),
+    /// Keys as caps, such as the shortcut the row stands for.
+    Keys(Keys),
 }
 
 pub struct Field {

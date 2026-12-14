@@ -42,7 +42,7 @@ const DOT: f32 = 12.0;
 /// A tool's header, its lead's two lines beside its mark.
 const TOOL_HEADER_H: f32 = HEADER_H + 13.0;
 /// The footer's row of buttons.
-const FOOTER_H: f32 = CONTROL_H + 8.0;
+pub(super) const FOOTER_H: f32 = CONTROL_H + 8.0;
 
 /// Between the header and the footer, as molt's panes are.
 pub(super) fn body_h() -> f32 {
@@ -211,6 +211,8 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                 mono: false,
                 section: None,
                 mark: None,
+                flags: Vec::new(),
+                detail_mono: false,
                 trail: row
                     .age
                     .iter()
@@ -249,6 +251,9 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             beside: Vec::new(),
             focused: view.focus == Focus::Filter,
             on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+            sheet: None,
+            note: None,
+            segments: None,
             table: None,
         })],
     );

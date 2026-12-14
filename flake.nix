@@ -157,11 +157,6 @@
       };
     };
 
-    snappy-switcher = {
-      url = "github:OpalAayan/snappy-switcher";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
     hyprland-preview-share-picker = {
       url = "git+https://github.com/WhySoBad/hyprland-preview-share-picker?submodules=1";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -174,11 +169,6 @@
 
     nix4vscode = {
       url = "github:nix-community/nix4vscode";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
-
-    silentSDDM = {
-      url = "github:uiriansan/SilentSDDM";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

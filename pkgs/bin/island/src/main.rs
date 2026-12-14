@@ -5,6 +5,7 @@ mod apps;
 mod architecture;
 mod bar;
 mod bar_widget;
+mod before_sleep;
 mod capture;
 mod cli;
 mod components;
@@ -15,34 +16,42 @@ mod copy;
 mod db;
 mod dbus;
 mod desktop;
+mod dmabuf;
 mod drawing;
 mod features;
 mod glyphs;
 mod gpu;
+mod greet;
 mod icons;
 mod key;
 mod keyring;
 mod launch;
+mod lock;
 mod logging;
 mod logind;
 mod markdown;
 mod math;
 mod menu;
 mod merge;
+mod only;
+mod palette;
 mod panel;
 mod panels;
 mod paste;
 mod paths;
 mod picture;
 mod pipe;
+mod portrait;
 mod presence;
 mod profile;
 mod pulse;
 mod resume;
 mod rim;
 mod run;
+mod screensaver;
 mod session_lock;
 mod share;
+mod shm;
 mod spring;
 mod stage;
 mod supervisor;
@@ -136,6 +145,8 @@ fn main() {
     if args.next_if(|arg| arg == "--preview").is_some() {
         match args.peek().map(String::as_str) {
             Some("ctl" | "logs") => reach_preview(),
+            // Never the real lock, whether an island runs or not.
+            Some("lock" | "screensaver" | "greet") => profile::enter_preview(),
             _ => preview_beside_island(),
         }
     }
@@ -143,6 +154,18 @@ fn main() {
         Some("ctl") => {
             args.next();
             std::process::exit(control::run(args.collect()));
+        }
+        Some("lock") => {
+            args.next();
+            std::process::exit(lock::run(args.collect()));
+        }
+        Some("screensaver") => {
+            args.next();
+            std::process::exit(screensaver::run(args.collect()));
+        }
+        Some("greet") => {
+            args.next();
+            std::process::exit(greet::run(args.collect()));
         }
         Some("completions") => {
             args.next();
@@ -178,11 +201,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let from_env = std::env::var("ISLAND_LOG")
-        .ok()
-        .filter(|spec| !spec.trim().is_empty());
-    logging::init(from_env.as_deref().unwrap_or(logging::DEFAULT));
-    logging::catch_panics();
+    let from_env = logging::start();
     info!(
         version = env!("CARGO_PKG_VERSION"),
         preview = profile::preview(),
@@ -200,7 +219,7 @@ fn main() {
     if let Some(path) = &config_path {
         info!(path = %path.display(), "config loaded");
     }
-    if from_env.is_none()
+    if !from_env
         && settings.log.level != logging::DEFAULT
         && let Err(error) = logging::set(&settings.log.level)
     {
@@ -216,6 +235,13 @@ fn main() {
     let (controls, incoming) = unbounded();
     let bus = match dbus::serve(controls) {
         Ok(bus) => bus,
+        Err(error) => {
+            error!("{error}");
+            std::process::exit(1);
+        }
+    };
+    let (sittings, changes) = match portrait::serve(&bus) {
+        Ok(served) => served,
         Err(error) => {
             error!("{error}");
             std::process::exit(1);
@@ -243,7 +269,14 @@ fn main() {
         bubble: appearance.bubble,
     };
 
-    if let Err(error) = gpu::run(config, incoming, workspaces) {
+    if settings.lock.before_sleep && !profile::preview() {
+        before_sleep::start();
+    }
+    if !profile::preview() {
+        greet::keep();
+    }
+
+    if let Err(error) = gpu::run(config, incoming, workspaces, (sittings, changes)) {
         error!("{error}");
         std::process::exit(1);
     }

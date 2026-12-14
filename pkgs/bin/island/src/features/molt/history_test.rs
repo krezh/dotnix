@@ -1,0 +1,168 @@
+use std::{fs, os::unix::fs::symlink};
+
+use molt_core::{
+    build::Target,
+    report::{ChangeStatus, Report, config_diff::ConfigContent},
+};
+use rusqlite::Connection;
+use serde_json::json;
+
+use super::{MIGRATIONS, generation, list, write};
+use crate::{db, testing};
+
+fn report(target: &str, output: &str) -> Report {
+    serde_json::from_value(json!({
+        "target": target,
+        "flake": "/home/user/flake#host",
+        "flake_dir": "/home/user/flake",
+        "baseline": "/run/current-system",
+        "profile": "/nix/var/nix/profiles/system-41-link",
+        "output": output,
+        "changes": [{
+            "status": "Upgraded",
+            "name": "firefox",
+            "old": "1.0",
+            "new": "1.1",
+            "size": 2048
+        }],
+        "paths": [10, 2, 1, 11],
+        "sizes": [100, 120],
+        "operational_impact": { "Ok": ["restarts sshd"] },
+        "config": { "Ok": {
+            "changes": [{
+                "status": "Changed",
+                "path": "/etc/nix/nix.conf",
+                "store_name": null,
+                "content": { "Text": {
+                    "lines": [{ "kind": "Added", "text": "cores = 8" }],
+                    "added": 1,
+                    "removed": 0
+                }}
+            }],
+            "store_path_only": []
+        }},
+        "built_in": { "secs": 42, "nanos": 0 },
+        "warnings": ["evaluation warning"]
+    }))
+    .unwrap()
+}
+
+fn saved(db: &Connection) -> Vec<(String, String, i64, Report)> {
+    let mut statement = db
+        .prepare("SELECT target, output, built_at, report FROM builds ORDER BY built_at, id")
+        .unwrap();
+    statement
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                serde_json::from_str(&row.get::<_, String>(3)?).unwrap(),
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn a_saved_report_reads_back_whole() {
+    let db = db::memory(MIGRATIONS);
+    write(&db, &report("NixOs", "/nix/store/a-system"), 100, 50).unwrap();
+    let rows = saved(&db);
+    assert_eq!(rows.len(), 1);
+    let (target, output, built_at, back) = &rows[0];
+    assert_eq!(target, "nixos");
+    assert_eq!(output, "/nix/store/a-system");
+    assert_eq!(*built_at, 100);
+    assert_eq!(back.target, Target::NixOs);
+    assert_eq!(back.changes[0].status, ChangeStatus::Upgraded);
+    assert_eq!(back.changes[0].new, "1.1");
+    assert_eq!(back.paths, Some((10, 2, 1, 11)));
+    assert_eq!(
+        back.operational_impact,
+        Ok(vec!["restarts sshd".to_owned()])
+    );
+    assert_eq!(back.built_in.map(|time| time.as_secs()), Some(42));
+    let config = back.config.as_ref().unwrap();
+    assert!(matches!(
+        &config.changes[0].content,
+        ConfigContent::Text {
+            added: 1,
+            removed: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn builds_list_newest_first_without_unreadable_ones() {
+    let db = db::memory(MIGRATIONS);
+    write(&db, &report("NixOs", "/nix/store/a-old"), 100, 50).unwrap();
+    write(&db, &report("HomeManager", "/nix/store/b-new"), 300, 50).unwrap();
+    db.execute(
+        "INSERT INTO builds (target, output, built_at, report) VALUES ('nixos', 'c', 200, '{')",
+        [],
+    )
+    .unwrap();
+    let listed = list(&db).unwrap();
+    let read = listed
+        .iter()
+        .map(|(at, report)| (*at, report.target, report.changes[0].name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            (300, Target::HomeManager, "firefox"),
+            (100, Target::NixOs, "firefox"),
+        ]
+    );
+}
+
+#[test]
+fn the_generation_compared_with_is_the_newest_link_to_it() {
+    let dir = testing::scratch("molt-history-generations");
+    let closure = dir.join("store-aaa-system");
+    let other = dir.join("store-bbb-system");
+    fs::create_dir_all(&closure).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    symlink(&closure, dir.join("system-41-link")).unwrap();
+    symlink(&closure, dir.join("system-43-link")).unwrap();
+    symlink(&other, dir.join("system-44-link")).unwrap();
+    symlink(&closure, dir.join("home-manager-50-link")).unwrap();
+    let closure = fs::canonicalize(&closure).unwrap();
+    assert_eq!(generation(&dir, "system-", &closure), Some(43));
+    assert_eq!(generation(&dir, "home-manager-", &closure), Some(50));
+    assert_eq!(generation(&dir, "system-", &dir.join("gone")), None);
+}
+
+#[test]
+fn rebuilding_an_output_replaces_its_report() {
+    let db = db::memory(MIGRATIONS);
+    write(&db, &report("NixOs", "/nix/store/a-system"), 100, 50).unwrap();
+    write(&db, &report("NixOs", "/nix/store/a-system"), 200, 50).unwrap();
+    let rows = saved(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].2, 200);
+}
+
+#[test]
+fn only_the_newest_of_each_target_are_kept() {
+    let db = db::memory(MIGRATIONS);
+    for (at, output) in [(1, "a"), (2, "b"), (3, "c")] {
+        write(&db, &report("NixOs", output), at, 2).unwrap();
+    }
+    write(&db, &report("HomeManager", "h"), 0, 2).unwrap();
+    let kept = saved(&db)
+        .into_iter()
+        .map(|(target, output, ..)| (target, output))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            ("home-manager".to_owned(), "h".to_owned()),
+            ("nixos".to_owned(), "b".to_owned()),
+            ("nixos".to_owned(), "c".to_owned()),
+        ]
+    );
+}

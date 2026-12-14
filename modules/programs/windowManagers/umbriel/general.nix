@@ -6,11 +6,7 @@
   };
 
   flake.modules.homeManager.umbriel =
-    {
-      config,
-      pkgs,
-      ...
-    }:
+    { config, ... }:
     {
       imports = [ inputs.umbriel.homeModules.default ];
 
@@ -19,7 +15,10 @@
       programs.umbriel = {
         enable = true;
         settings = {
-          general.show_cheatsheet = false;
+          general = {
+            show_cheatsheet = false;
+            focus_on_activate = true;
+          };
 
           environment = {
             QT_WAYLAND_DISABLE_WINDOWDECORATION = "1";
@@ -28,6 +27,7 @@
           };
 
           input = {
+            middle_click_paste = false;
             keyboard = {
               layout = "se";
               variant = "nodeadkeys";
@@ -35,6 +35,7 @@
             };
             touchpad = {
               tap = true;
+              natural_scroll = false;
               accel_profile = "flat";
               sensitivity = 0.4;
             };
@@ -42,7 +43,7 @@
               accel_profile = "flat";
               sensitivity = 0.4;
             };
-            focus.follows_mouse = true;
+            focus.follows_mouse = "off";
           };
 
           layout = {
@@ -65,36 +66,112 @@
             corner_radius = config.var.rounding;
             shadow = {
               enabled = true;
-              softness = 40;
-              offset_x = 4;
-              offset_y = 4;
+              softness = 18;
+              offset_x = 0;
+              offset_y = 0;
+            };
+            blur = {
+              enabled = config.var.blur;
+              passes = 4;
+              radius = 7;
+              noise = 0.01;
+              brightness = 1.0;
+              contrast = 1.0;
             };
           };
 
           colors = {
-            shadow = "#00000030";
+            shadow = "#00000059";
             border = {
               focused = "#89b4fa";
               unfocused = "#1e1e2e00";
             };
           };
 
+          effects.preset.scratchpad_popin = {
+            kind = "animation";
+            shader = "${./scratchpad-popin.glsl}";
+          };
+
           animation = {
-            workspaces.curve = "spring:1,1000";
-            windows_move.curve = "spring:1,800";
-            windows_resize.curve = "spring:1,800";
+            enabled = true;
+            beziers = {
+              md3_decel = [
+                0.05
+                0.7
+                0.1
+                1
+              ];
+              glide = [
+                0.4
+                0.0
+                0.1
+                1.0
+              ];
+              late = [
+                0.9
+                0.0
+                0.3
+                1.0
+              ];
+            };
+            border = {
+              curve = "md3_decel";
+              duration_ms = 400;
+            };
+            springs.smooth = {
+              damping = 1.0;
+              stiffness = 400;
+            };
+            windows_move = {
+              curve = "glide";
+              duration_ms = 300;
+            };
+            windows_resize = {
+              curve = "glide";
+              duration_ms = 300;
+            };
             windows_in = {
-              duration_ms = 200;
-              curve = "easeout";
+              curve = "late";
+              duration_ms = 400;
+              style = "popin";
+              scale = 0.4;
             };
             windows_out = {
-              duration_ms = 150;
-              curve = "easeout";
+              curve = "spring:1,3000";
+              style = "popin";
+              scale = 0.4;
+            };
+            windows_minimize.curve = "smooth";
+            windows_opacity.curve = "smooth";
+            workspaces.curve = "spring:0.77,240";
+            overview = {
+              curve = "smooth";
+              workspace_curve = "smooth";
+            };
+            scratchpad = {
+              curve = "smooth";
+              effect = "scratchpad_popin";
+              dim = 0.2;
+            };
+            dialogs = {
+              curve = "smooth";
+              dim = 0.5;
+            };
+            layers = {
+              enabled = true;
+              curve = "smooth";
+            };
+            windows_drag = {
+              physics = true;
+              stiffness = 200.0;
+              damping = 12.0;
+              coupling = 0.0;
+              pointer_response = 0.2;
+              max_displacement_px = 160.0;
             };
           };
         };
       };
-
-      home.packages = [ pkgs.tray-tui ];
     };
 }

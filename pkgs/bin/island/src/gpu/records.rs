@@ -25,8 +25,8 @@ use crate::{
     stage::CONTENT_IN,
     theme::{
         ACCENT, ACCENT_TINT_ALPHA, BASE, CARD_BORDER_ALPHA, CONTROL_ALPHA, CRUST,
-        NOTIFICATION_ALPHA, OVERLAY0, OVERLAY1, OVERLAY2, RED, SUBTEXT0, SUBTEXT1, SURFACE1, TEXT,
-        TINT, TRACK_ALPHA,
+        NOTIFICATION_ALPHA, OVERLAY0, OVERLAY1, OVERLAY2, RED, SELECTED_ALPHA, SUBTEXT0, SUBTEXT1,
+        SURFACE1, TEXT, TINT, TRACK_ALPHA,
     },
     ui::{CONTROL_H, CONTROL_RADIUS, PANEL_RADIUS, SMALL_SIZE, TEXT_SIZE, TITLE_SIZE},
 };
@@ -1308,6 +1308,17 @@ fn table_cell(cell: Cell) -> Node {
                     .map(|(words, tint)| div().min_w(0.0).color(tint).child(moving(words))),
             ),
         Cell::Dot(tint) => div().size(TABLE_DOT).flex_none().bg(color(tint), TABLE_DOT),
+        Cell::Stacked(over, under) => div()
+            .min_w(0.0)
+            .col()
+            .gap(1.0)
+            .child(div().color(TEXT).weight(SEMIBOLD).child(moving(over)))
+            .child(
+                div()
+                    .text_size(SMALL_SIZE)
+                    .color(OVERLAY2)
+                    .child(moving(under)),
+            ),
         Cell::Bar(parts) if parts.is_empty() => div(),
         Cell::Bar(parts) => parts_bar(parts, BAR_H),
     }
@@ -1393,6 +1404,7 @@ fn table_line(columns: &[Column], line: Line) -> Node {
         under,
         wash,
         busy,
+        selected,
         on_click,
     } = line;
     let two = under.is_some();
@@ -1449,12 +1461,18 @@ fn table_line(columns: &[Column], line: Line) -> Node {
         .child(cells)
         .children(under);
     let height = if two { TABLE_TWO_H } else { TABLE_ROW_H };
+    let picked = div()
+        .absolute()
+        .inset(0.0)
+        .bg(tinted(TINT, SELECTED_ALPHA), ROW_RADIUS)
+        .eases(Easing::Strength, f32::from(u8::from(selected)), CONTENT_IN);
     let held = match on_click {
         Some(handler) => control(None, ROW_RADIUS)
             .justify_start()
+            .child(picked)
             .child(row.flex_1().min_w(0.0))
             .on_click(handler),
-        None => div().col().justify_center().child(row),
+        None => div().col().justify_center().child(picked).child(row),
     };
     held.flex_none()
         .min_h(height)

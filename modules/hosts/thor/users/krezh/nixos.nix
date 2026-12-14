@@ -11,6 +11,7 @@ in
     users.users.${user}.extraGroups = [ "tss" ]; # tss group has access to TPM devices
 
     home-manager.users.${user} = {
+      homeModules.island.login.enable = true;
       targets.network-online.enable = true;
       autostart.enableXdgAutostart = true;
 

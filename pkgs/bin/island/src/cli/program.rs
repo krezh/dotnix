@@ -165,6 +165,31 @@ pub fn commands() -> Vec<Sub> {
             for_programs: false,
         },
         Sub {
+            name: "lock",
+            about: "Lock the screen",
+            takes: Takes::Options(crate::lock::OPTIONS),
+            note: Some(
+                "With --preview before it, tries the lock out: any password but wrong unlocks.",
+            ),
+            for_programs: false,
+        },
+        Sub {
+            name: "screensaver",
+            about: "Play the screensaver until something is touched",
+            takes: Takes::Options(crate::screensaver::OPTIONS),
+            note: Some("It ends once the session is locked, and the lock goes on from it."),
+            for_programs: false,
+        },
+        Sub {
+            name: "greet",
+            about: "Show the login screen, for greetd",
+            takes: Takes::Options(crate::greet::OPTIONS),
+            note: Some(
+                "greetd starts it inside umbriel. With --preview before it, any password but wrong logs in.",
+            ),
+            for_programs: false,
+        },
+        Sub {
             name: "completions",
             about: "Print shell completions for island",
             takes: Takes::One("shell", SHELLS),

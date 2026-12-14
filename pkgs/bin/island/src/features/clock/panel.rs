@@ -262,6 +262,7 @@ fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> B
         )
     };
     Block::Empty(EmptyView {
+        tint: None,
         glyph: p.glyph(glyph),
         title: title.into(),
         text: text.into(),

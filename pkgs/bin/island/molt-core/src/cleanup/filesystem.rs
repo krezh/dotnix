@@ -13,6 +13,32 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// `directory` with every link resolved, if it is a directory whose entries are safe to delete:
+/// never the filesystem root, the home directory, or a directory containing the home directory.
+pub fn cleanup_root(directory: &Path, home: &Path) -> Option<PathBuf> {
+    let root = fs::canonicalize(directory).ok()?;
+    if !root.is_dir() || root.parent().is_none() {
+        return None;
+    }
+    let home = fs::canonicalize(home).ok()?;
+    (!home.starts_with(&root)).then_some(root)
+}
+
+/// Where `path` itself is: its parent with every link resolved, joined with its name. A link at
+/// `path` is not followed, since deleting it removes only the link.
+pub fn resolved(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?;
+    Some(fs::canonicalize(path.parent()?).ok()?.join(name))
+}
+
+/// Whether `path` lies inside `home`, as it really is on disk.
+pub fn inside_home(path: &Path, home: &Path) -> bool {
+    let (Some(path), Ok(home)) = (resolved(path), fs::canonicalize(home)) else {
+        return false;
+    };
+    path.starts_with(&home) && path != home
+}
+
 pub fn directory_size(path: &Path, cancellation: &AtomicBool) -> io::Result<u64> {
     let mut total = 0_u64;
     let mut pending = vec![path.to_owned()];
@@ -105,12 +131,16 @@ pub fn items_for_paths(
     })
 }
 
+/// Removes the group's items that `permitted` still allows, refusing the rest. The home directory,
+/// and anything containing it, is always refused.
 pub fn clean_group(
     group: &CleanupGroup,
+    permitted: &(dyn Fn(&Path) -> bool + Sync),
     cancellation: &AtomicBool,
     freed: &Freed,
 ) -> Result<u64, String> {
-    let home = home().ok_or("HOME is unavailable")?;
+    let home = fs::canonicalize(home().ok_or("HOME is unavailable")?)
+        .map_err(|error| format!("cannot resolve HOME: {error}"))?;
     if group.items.is_empty() {
         return Ok(0);
     }
@@ -136,7 +166,11 @@ pub fn clean_group(
                         let Some(path) = item.path.as_ref() else {
                             continue;
                         };
-                        if !path.starts_with(&home) || path == &home {
+                        let real = resolved(path);
+                        if real.is_none() && fs::symlink_metadata(path).is_err() {
+                            continue;
+                        }
+                        if real.is_none_or(|real| home.starts_with(real)) || !permitted(path) {
                             failures.push(format!("refused unsafe path {}", path.display()));
                             continue;
                         }
@@ -201,69 +235,5 @@ pub fn display_path(path: &Path, root: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use super::*;
-    use crate::cleanup::model::CleanupKind;
-
-    static FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
-
-    struct Fixture {
-        root: PathBuf,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let id = FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
-            let root = home().unwrap().join(format!(
-                ".cache/molt-clean-group-test-{}-{id}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&root);
-            fs::create_dir_all(&root).unwrap();
-            Self { root }
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[test]
-    fn removes_independent_paths_and_totals_their_sizes() {
-        let fixture = Fixture::new();
-        let mut items = Vec::new();
-        for index in 0..8 {
-            let path = fixture.root.join(format!("cache-{index}"));
-            fs::create_dir(&path).unwrap();
-            fs::write(path.join("data"), [index as u8; 64]).unwrap();
-            items.push(CleanupItem {
-                label: format!("cache-{index}"),
-                detail: path.display().to_string(),
-                bytes: Some(64),
-                path: Some(path),
-            });
-        }
-        let group = CleanupGroup {
-            kind: CleanupKind::Caches,
-            available: true,
-            reclaimable: 8 * 64,
-            items,
-            note: None,
-            volumes: Vec::new(),
-        };
-
-        assert_eq!(
-            clean_group(&group, &AtomicBool::new(false), &Freed::default()).unwrap(),
-            8 * 64
-        );
-        assert!(group.items.iter().all(|item| {
-            item.path
-                .as_ref()
-                .is_some_and(|path| !path.try_exists().unwrap())
-        }));
-    }
-}
+#[path = "filesystem_test.rs"]
+mod tests;

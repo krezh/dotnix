@@ -51,8 +51,14 @@ pub fn covered(sprites: &[Sprite], view: &View, pixels: [u32; 2]) -> Option<Rect
         let at = (value + view.shift[axis]) * pixels[axis] as f32 / view.size[axis];
         (round(at) + pad).clamp(0.0, pixels[axis] as f32) as u32
     };
-    let (left, top) = (edge(low[0], 0, f32::floor, -PAD), edge(low[1], 1, f32::floor, -PAD));
-    let (right, bottom) = (edge(high[0], 0, f32::ceil, PAD), edge(high[1], 1, f32::ceil, PAD));
+    let (left, top) = (
+        edge(low[0], 0, f32::floor, -PAD),
+        edge(low[1], 1, f32::floor, -PAD),
+    );
+    let (right, bottom) = (
+        edge(high[0], 0, f32::ceil, PAD),
+        edge(high[1], 1, f32::ceil, PAD),
+    );
     (right > left && bottom > top).then(|| Rect {
         x: left,
         y: top,
@@ -96,7 +102,12 @@ fn bounds(sprite: &Sprite, chain: &Chain) -> [f32; 4] {
     if sprite.params[3] != 0.0 {
         let middle = [x + w * 0.5, y + h * 0.5];
         let arm = 0.5 * w.hypot(h);
-        quad = [middle[0] - arm, middle[1] - arm, middle[0] + arm, middle[1] + arm];
+        quad = [
+            middle[0] - arm,
+            middle[1] - arm,
+            middle[0] + arm,
+            middle[1] + arm,
+        ];
     }
     let [left, top, right, bottom] = sprite.clip;
     [

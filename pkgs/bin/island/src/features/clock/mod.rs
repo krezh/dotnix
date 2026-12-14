@@ -5,7 +5,6 @@ mod feature;
 mod fetch;
 mod motion;
 mod overview;
-mod palette;
 mod panel;
 mod reminders;
 mod runtime;

@@ -28,7 +28,10 @@ fn a_new_track_is_dealt_on_from_the_way_it_was_skipped() {
     motion.sync(&playing("Two"), true);
     assert_eq!(motion.dir, -1.0);
     assert!(motion.swap() < 0.01);
-    assert_eq!(motion.leaving.as_ref().map(|left| left.title.as_str()), Some("One"));
+    assert_eq!(
+        motion.leaving.as_ref().map(|left| left.title.as_str()),
+        Some("One")
+    );
     settle(&mut motion);
     assert!(motion.is_settled());
     assert!(motion.leaving.is_none());
@@ -57,7 +60,10 @@ fn every_player_stopping_folds_the_card_into_its_row() {
     );
     settle(&mut motion);
     assert!((motion.fold() - 1.0).abs() < 0.01);
-    assert!(motion.leaving.is_none(), "folding keeps the same track, so nothing is dealt");
+    assert!(
+        motion.leaving.is_none(),
+        "folding keeps the same track, so nothing is dealt"
+    );
 }
 
 #[test]
@@ -84,7 +90,10 @@ fn a_seek_sweeps_the_playhead_from_where_it_was() {
     let mut moved = Track::sample("spotify", "One", true, Some(200.0));
     moved.position = 150.0;
     motion.sync(&Players::sample(vec![moved], Some(0)), true);
-    assert!(motion.head() < -0.5, "the playhead starts back where it was");
+    assert!(
+        motion.head() < -0.5,
+        "the playhead starts back where it was"
+    );
     settle(&mut motion);
     assert!(motion.head().abs() < 0.01);
 }

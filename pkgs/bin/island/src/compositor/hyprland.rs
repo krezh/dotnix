@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeSet, HashMap},
-    env,
     io::{self, BufRead, BufReader},
     os::unix::net::UnixStream,
 };
@@ -11,13 +10,13 @@ use tracing::{info, trace, warn};
 use super::{
     Compositor,
     hyprctl::{self, dispatch, lua_string, query},
-    hyprland_session, windows,
+    hyprland_binds, hyprland_session, windows,
 };
 use crate::{
     features::Feed,
     profile,
     supervisor::Ended,
-    wm::{Client, Layer, Monitor, Place, Snapshot, Window, Workspace},
+    wm::{Client, Keybind, Layer, Monitor, Place, Snapshot, Special, Window, Workspace},
 };
 
 #[derive(Deserialize)]
@@ -28,6 +27,9 @@ struct RawMonitor {
     focused: bool,
     #[serde(rename = "activeWorkspace")]
     active_workspace: RawWorkspaceRef,
+    /// Named `special:…` while one shows over the active workspace.
+    #[serde(rename = "specialWorkspace", default)]
+    special_workspace: Option<RawWorkspaceRef>,
     x: i32,
     y: i32,
     width: f32,
@@ -55,16 +57,31 @@ impl RawMonitor {
 
 #[derive(Deserialize)]
 struct RawWorkspaceRef {
+    /// Only a numbered workspace has one.
     #[serde(default)]
     id: Option<i64>,
     #[serde(default)]
     name: String,
 }
 
+impl RawWorkspaceRef {
+    fn special(&self) -> Option<String> {
+        special_name(&self.name)
+    }
+}
+
+/// A special workspace's name from Hyprland's `special:…`, the unnamed one as `special`.
+fn special_name(name: &str) -> Option<String> {
+    let name = name.strip_prefix("special:")?;
+    Some(if name.is_empty() { "special" } else { name }.to_owned())
+}
+
 #[derive(Deserialize)]
 struct RawWorkspace {
     #[serde(default)]
     id: Option<i64>,
+    #[serde(default)]
+    name: String,
     monitor: String,
     windows: u32,
     #[serde(default)]
@@ -124,17 +141,12 @@ fn windows_of(clients: &[RawClient], monitors: &[RawMonitor]) -> Vec<Window> {
     clients
         .into_iter()
         .filter_map(|client| {
-            let id = client.workspace.id?;
-            let place = if id < 0 {
-                let name = client.workspace.name.trim_start_matches("special:");
-                Place::Special(if name.is_empty() { "special" } else { name }.to_owned())
-            } else if id > 0 {
-                Place::Workspace {
-                    id: id.to_string(),
+            let place = match client.workspace.special() {
+                Some(name) => Place::Special(name),
+                None => Place::Workspace {
+                    id: client.workspace.id.filter(|id| *id > 0)?.to_string(),
                     name: client.workspace.name.clone(),
-                }
-            } else {
-                return None;
+                },
             };
             let monitor = monitors
                 .iter()
@@ -171,6 +183,37 @@ struct RawLayer {
     pid: u32,
 }
 
+/// What [`Follower::urgent_places`] holds for a special workspace with an urgent window.
+fn urgent_special(name: &str) -> String {
+    format!("special:{name}")
+}
+
+/// Every special workspace holding windows or `shown` on some monitor, by name; `open` is the one
+/// over this monitor.
+fn specials_of(
+    workspaces: &[RawWorkspace],
+    shown: &[String],
+    open: Option<&str>,
+    urgent: &BTreeSet<String>,
+) -> Vec<Special> {
+    let mut names: Vec<String> = workspaces
+        .iter()
+        .filter(|workspace| workspace.windows > 0)
+        .filter_map(|workspace| special_name(&workspace.name))
+        .chain(shown.iter().cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| Special {
+            urgent: urgent.contains(&urgent_special(&name)),
+            open: open == Some(name.as_str()),
+            name,
+        })
+        .collect()
+}
+
 /// `clients` when already read, so they are not asked for twice.
 fn snapshot(
     urgent: &BTreeSet<String>,
@@ -199,9 +242,18 @@ fn snapshot(
     } else {
         BTreeSet::new()
     };
+    let shown: Vec<String> = raw_monitors
+        .iter()
+        .filter_map(|monitor| monitor.special_workspace.as_ref()?.special())
+        .collect();
     let monitors = raw_monitors
         .into_iter()
         .map(|monitor| {
+            let open = monitor
+                .special_workspace
+                .as_ref()
+                .and_then(RawWorkspaceRef::special);
+            let specials = specials_of(&raw_workspaces, &shown, open.as_deref(), urgent);
             let mut workspaces: Vec<(i64, &RawWorkspace)> = raw_workspaces
                 .iter()
                 .filter(|workspace| workspace.monitor == monitor.name)
@@ -231,6 +283,7 @@ fn snapshot(
                 name: monitor.name,
                 focused: monitor.focused,
                 workspaces,
+                specials,
             }
         })
         .collect();
@@ -257,8 +310,10 @@ fn moves_windows(event: &str) -> bool {
 }
 
 fn affects_workspaces(event: &str) -> bool {
-    const EVENTS: [&str; 15] = [
+    const EVENTS: [&str; 17] = [
         "fullscreen",
+        "activespecial",
+        "activespecialv2",
         "workspace",
         "workspacev2",
         "focusedmon",
@@ -309,13 +364,14 @@ impl Follower<'_> {
         windows::set(&self.windows);
     }
 
-    fn urgent_workspaces(&self) -> BTreeSet<String> {
+    /// Workspace ids and [`urgent_special`] names with an urgent window.
+    fn urgent_places(&self) -> BTreeSet<String> {
         self.windows
             .iter()
             .filter(|window| self.urgent.contains(bare(&window.address)))
-            .filter_map(|window| match &window.place {
-                Place::Workspace { id, .. } => Some(id.clone()),
-                Place::Special(_) => None,
+            .map(|window| match &window.place {
+                Place::Workspace { id, .. } => id.clone(),
+                Place::Special(name) => urgent_special(name),
             })
             .collect()
     }
@@ -358,7 +414,7 @@ impl Follower<'_> {
 
     /// Publishes the workspaces if they changed; whether they are still wanted.
     fn publish(&mut self, monitors: Vec<RawMonitor>, clients: Option<&[RawClient]>) -> bool {
-        let Ok(mut current) = snapshot(&self.urgent_workspaces(), monitors, clients) else {
+        let Ok(mut current) = snapshot(&self.urgent_places(), monitors, clients) else {
             return true;
         };
         let shown: Vec<&str> = current
@@ -366,24 +422,35 @@ impl Follower<'_> {
             .iter()
             .filter_map(|monitor| monitor.active.as_deref())
             .collect();
+        let open: Vec<&str> = current
+            .monitors
+            .iter()
+            .flat_map(|monitor| &monitor.specials)
+            .filter(|special| special.open)
+            .map(|special| special.name.as_str())
+            .collect();
         let windows = &self.windows;
         let seen = |address: &String| {
             windows.iter().any(|window| {
                 bare(&window.address) == address
-                    && matches!(&window.place, Place::Workspace { id, .. } if shown.contains(&id.as_str()))
+                    && match &window.place {
+                        Place::Workspace { id, .. } => shown.contains(&id.as_str()),
+                        Place::Special(name) => open.contains(&name.as_str()),
+                    }
             })
         };
         let before = self.urgent.len();
         self.urgent.retain(|address| !seen(address));
         if self.urgent.len() != before {
             self.share_windows();
-            let urgent = self.urgent_workspaces();
-            for workspace in current
-                .monitors
-                .iter_mut()
-                .flat_map(|monitor| &mut monitor.workspaces)
-            {
-                workspace.urgent = urgent.contains(&workspace.id);
+            let urgent = self.urgent_places();
+            for monitor in &mut current.monitors {
+                for workspace in &mut monitor.workspaces {
+                    workspace.urgent = urgent.contains(&workspace.id);
+                }
+                for special in &mut monitor.specials {
+                    special.urgent = urgent.contains(&urgent_special(&special.name));
+                }
             }
         }
         if current == self.last {
@@ -476,7 +543,7 @@ impl Compositor for Hyprland {
     const NAME: &'static str = "hyprland";
 
     fn detect() -> bool {
-        env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+        hyprctl::socket_dir().is_ok_and(|dir| dir.join(".socket.sock").exists())
     }
 
     fn start(feed: Feed<Snapshot>) -> Option<Self> {
@@ -571,4 +638,16 @@ impl Compositor for Hyprland {
     fn window_changes(&self) -> Result<UnixStream, String> {
         hyprland_session::window_changes()
     }
+
+    fn keybinds(&self) -> Result<Vec<Keybind>, String> {
+        hyprland_binds::keybinds()
+    }
+
+    fn run_keybind(&self, run: &str) -> Result<(), String> {
+        hyprland_binds::run(run)
+    }
 }
+
+#[cfg(test)]
+#[path = "hyprland_test.rs"]
+mod tests;

@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use super::{
     decode::{Decoder, Key, Source},
+    faces::spare,
     panel::Slot,
     renderer::{Gpu, Sprite, atlas_side},
     shapes::Shapes,
@@ -566,6 +567,41 @@ impl Painter {
             addressed: Vec::new(),
             full: false,
             reclaimed: None,
+        }
+    }
+
+    /// Draws [`FONT`](crate::theme::FONT) in every weight there is between its lightest and its
+    /// heaviest, where it comes as one that can, rather than only in those it has a file for.
+    /// Each weight new to it sorts every face there is, so of the others only a few are kept.
+    pub fn vary(&mut self) {
+        let upright: Vec<_> = self
+            .fonts
+            .db()
+            .faces()
+            .filter(|face| face.style == FontStyle::Normal)
+            .filter(|face| {
+                face.families
+                    .iter()
+                    .any(|(name, _)| name == crate::theme::FONT)
+            })
+            .map(|face| face.id)
+            .collect();
+        let weighs = u32::from_be_bytes(*b"wght");
+        let (varied, fixed): (Vec<_>, Vec<_>) = upright.into_iter().partition(|id| {
+            self.fonts
+                .get_font(*id, Weight::NORMAL)
+                .is_some_and(|font| {
+                    let mut axes = font.as_swash().variations();
+                    axes.any(|axis| axis.tag() == weighs)
+                })
+        });
+        if !varied.is_empty() {
+            for id in fixed {
+                self.fonts.db_mut().remove_face(id);
+            }
+        }
+        for id in spare(self.fonts.db()) {
+            self.fonts.db_mut().remove_face(id);
         }
     }
 
@@ -1301,6 +1337,19 @@ impl Painter {
             self.glyphs.insert(key, entry);
         }
         entry
+    }
+
+    /// Keeps a picture `size` big under `key`, made by `make` red first and premultiplied, and
+    /// says where in the atlas it is.
+    pub fn kept(
+        &mut self,
+        gpu: &Gpu,
+        key: String,
+        size: (u32, u32),
+        make: impl FnOnce() -> Vec<u8>,
+    ) -> Option<[f32; 4]> {
+        self.cached_picture(gpu, key, size, || Some(make()))
+            .map(Entry::uv)
     }
 
     fn cached_picture(

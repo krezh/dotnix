@@ -14,6 +14,9 @@ pub struct EmptyAction {
 
 pub struct EmptyView {
     pub glyph: Option<PathBuf>,
+    /// The glyph in this color on a tile tinted in it, as a header's lead shows it; plain
+    /// otherwise.
+    pub tint: Option<u32>,
     pub title: SharedString,
     /// Wraps onto more lines, each centred; left out when empty.
     pub text: SharedString,

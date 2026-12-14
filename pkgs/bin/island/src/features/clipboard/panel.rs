@@ -93,6 +93,8 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
                     .clone()
                     .filter(|_| entry.pinned)
                     .map(|path| (path, YELLOW)),
+                flags: Vec::new(),
+                detail_mono: false,
                 trail: Vec::new(),
                 selected: position == selected,
                 on_click: p.on_island::<Clipboard>(move |clipboard, ui| {
@@ -133,6 +135,7 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
             detail: "".into(),
             mark: None,
             content: Preview::Empty,
+            chips: Vec::new(),
             buttons: Vec::new(),
             end: Vec::new(),
         },
@@ -168,6 +171,9 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
             beside: Vec::new(),
             focused: true,
             on_focus: None,
+            sheet: None,
+            note: None,
+            segments: None,
             table: None,
         })],
     })
@@ -256,6 +262,7 @@ fn preview(entry: &Entry, p: &PanelCx<'_>) -> SearchPreview {
             .filter(|_| pinned)
             .map(|path| (path, YELLOW)),
         content,
+        chips: Vec::new(),
         buttons: vec![
             button(
                 "clipboard-paste",

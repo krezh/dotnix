@@ -829,8 +829,7 @@ pub fn view(review: &Review, units: &dyn Units) -> ReviewView {
         activation: activation(review),
         buttons,
         minimize: review.activating().then_some("Minimize"),
-        warnings: (!report.warnings.is_empty())
-            .then(|| warnings_card(&report.warnings, true)),
+        warnings: (!report.warnings.is_empty()).then(|| warnings_card(&report.warnings, true)),
         status: status(review, Instant::now(), units),
         steps: steps(review, Instant::now(), units),
     }

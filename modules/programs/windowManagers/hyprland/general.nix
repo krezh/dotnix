@@ -4,7 +4,6 @@
   };
   flake.modules.homeManager.hyprland =
     {
-      pkgs,
       config,
       lib,
       ...
@@ -185,7 +184,5 @@
           ];
         };
       };
-
-      home.packages = [ pkgs.hyprshade ];
     };
 }

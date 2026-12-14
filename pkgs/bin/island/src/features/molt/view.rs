@@ -17,21 +17,43 @@ pub enum Screen {
     Cleanup,
     /// A build of the target, and once it is built, its review.
     Build(Target),
-    /// A changed package's release notes, over the target's review.
-    Notes(Target),
+    /// The saved builds.
+    History,
+    /// A saved build, read-only in the review, over History.
+    Saved,
+    /// A changed package's release notes, over the review it was opened from.
+    Notes(Reviewed),
     /// A changed file's diff, by its place in the review's files.
-    Diff(Target, usize),
+    Diff(Reviewed, usize),
+}
+
+/// The review release notes or a diff open over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reviewed {
+    /// The latest build of the target.
+    Build(Target),
+    Saved,
+}
+
+impl Reviewed {
+    pub const fn screen(self) -> Screen {
+        match self {
+            Reviewed::Build(target) => Screen::Build(target),
+            Reviewed::Saved => Screen::Saved,
+        }
+    }
 }
 
 impl Screen {
     /// Home's card it grows out of, by the name the card is drawn under.
     pub fn card(self) -> Option<&'static str> {
         match self {
-            Screen::Home | Screen::Notes(_) | Screen::Diff(..) => None,
+            Screen::Home | Screen::Saved | Screen::Notes(_) | Screen::Diff(..) => None,
             Screen::Inputs => Some("molt-home-card-Inputs"),
             Screen::Watchlist => Some("molt-home-card-Watchlist"),
             Screen::Search => Some("molt-home-card-Search"),
             Screen::Cleanup => Some("molt-home-card-Cleanup"),
+            Screen::History => Some("molt-home-card-History"),
             Screen::Build(Target::NixOs) => Some("molt-home-card-Target(NixOs)"),
             Screen::Build(Target::HomeManager) => Some("molt-home-card-Target(HomeManager)"),
         }
@@ -41,7 +63,10 @@ impl Screen {
     pub const fn depth(self) -> u8 {
         match self {
             Screen::Home => 0,
-            Screen::Notes(_) | Screen::Diff(..) => 2,
+            Screen::Saved
+            | Screen::Notes(Reviewed::Build(_))
+            | Screen::Diff(Reviewed::Build(_), _) => 2,
+            Screen::Notes(Reviewed::Saved) | Screen::Diff(Reviewed::Saved, _) => 3,
             _ => 1,
         }
     }
@@ -49,7 +74,7 @@ impl Screen {
     /// Molt's window size for it, narrowed to fit the island's surface.
     pub fn size(self) -> (f32, f32) {
         match self {
-            Screen::Home => (900.0, 636.0),
+            Screen::Home => (900.0, 790.0),
             _ => (1192.0, 780.0),
         }
     }
@@ -139,6 +164,13 @@ impl Local for View {
 
     fn let_go(&mut self) {
         self.focus = Focus::None;
+    }
+
+    /// `history` opens on History, which reads the saved builds as Home does when the panel opens.
+    fn show(&mut self, view: &str) {
+        if view == "history" {
+            self.open(Screen::History);
+        }
     }
 
     fn advance(&mut self, dt: f32, now: Instant) {

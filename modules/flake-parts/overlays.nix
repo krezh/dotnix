@@ -11,7 +11,6 @@
       inputs.nix4vscode.overlays.default
       inputs.rust-overlay.overlays.default
       (final: _prev: {
-        snappy-switcher = inputs.snappy-switcher.packages.${final.stdenv.hostPlatform.system}.default;
         craneLib = (inputs.crane.mkLib final).overrideToolchain final.rust-bin.stable.latest.default;
       })
       (

@@ -317,7 +317,7 @@ pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelVie
     if let Some(battery) = &battery {
         blocks.push(headset_card(battery, p));
     }
-    blocks.push(Block::Row(sides));
+    blocks.push(Block::Row(card::GAP, sides));
     if !state.playing.is_empty() {
         let apps = state
             .playing

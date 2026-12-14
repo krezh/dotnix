@@ -4,9 +4,10 @@ let
 in
 {
   flake.modules.nixos.odin =
-    { pkgs, lib, ... }:
+    { lib, ... }:
     {
       home-manager.users.${user} = {
+        homeModules.island.login.enable = true;
         imports = with inputs.self.modules.homeManager; [
           system-desktop
           terminal
@@ -53,19 +54,12 @@ in
 
       zramSwap.enable = true;
 
-      security.pam.services.hyprlock = { };
+      security.pam.services = {
+        hyprlock = { };
+        island = { };
+      };
 
-      # Display manager
       services = {
-        displayManager = {
-          sddm = {
-            enable = true;
-            wayland.enable = true;
-            autoNumlock = true;
-            package = pkgs.kdePackages.sddm;
-          };
-          defaultSession = "hyprland";
-        };
         gnome.gnome-keyring.enable = true;
 
         fstrim.enable = true;

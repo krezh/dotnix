@@ -16,7 +16,6 @@
         umbriel
         containers
         wooting
-        inputs.silentSDDM.nixosModules.default
       ];
 
       nixpkgs.overlays = [
@@ -33,15 +32,6 @@
       };
 
       programs = {
-        silentSDDM = {
-          enable = true;
-          theme = "catppuccin-mocha";
-          settings = { };
-          wayland = {
-            enable = true;
-            compositor = "weston";
-          };
-        };
         seahorse.enable = true;
         nix-ld.enable = true;
         appimage = {
@@ -56,21 +46,9 @@
         zowie-batt.enable = true;
       };
 
-      catppuccin = {
-        sddm.enable = false;
-        plymouth.enable = false;
-      };
+      catppuccin.plymouth.enable = false;
 
-      # Display manager
       services = {
-        displayManager = {
-          sddm = {
-            enable = true;
-            autoNumlock = true;
-          };
-          defaultSession = "hyprland";
-        };
-
         # System services
         fwupd.enable = true;
         accounts-daemon.enable = true;
@@ -147,8 +125,8 @@
           ];
           # GNOME keyring
           services = {
-            sddm.enableGnomeKeyring = true;
             hyprlock.enableGnomeKeyring = true;
+            island.enableGnomeKeyring = true;
             login.enableGnomeKeyring = true;
           };
         };

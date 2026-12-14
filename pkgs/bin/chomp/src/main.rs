@@ -242,7 +242,11 @@ fn handle_status(settings: &Settings) -> Result<()> {
                 elapsed / 60 % 60,
                 elapsed % 60
             );
-            println!("🎯 Mode: {} ({})", status.target.mode.as_str(), status.target.geometry);
+            println!(
+                "🎯 Mode: {} ({})",
+                status.target.mode.as_str(),
+                status.target.geometry
+            );
             println!("Run chomp -m video-{} to stop", status.target.mode.as_str());
         }
         None => println!("⏹️ No recording active"),

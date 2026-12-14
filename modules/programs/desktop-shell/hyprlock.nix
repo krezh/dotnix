@@ -104,14 +104,11 @@
             color = $base
             blur_passes = ${if config.var.blur then "4" else "0"}
             blur_size = 7
-            blur_noise = 0.01
-            blur_ignore_opacity = true
-            blur_brightness = 1.0
-            blur_contrast = 1.0
-            blur_vibrancy = 0.8
-            blur_vibrancy_darkness = 0.6
-            blur_popups = true
-            blur_popups_ignorealpha = 0.2
+            noise = 0.01
+            brightness = 1.0
+            contrast = 1.0
+            vibrancy = 0.8
+            vibrancy_darkness = 0.6
           }
 
           # TIME
@@ -139,15 +136,15 @@
           }
 
           # FINGERPRINT
-          {
-            monitor = "";
-            text = "$FPRINTPROMPT";
-            color = "$text";
-            font_size = 14;
-            font_family = $font;
-            position = "0, -107";
-            halign = "center";
-            valign = "center";
+          label {
+            monitor =
+            text = $FPRINTPROMPT
+            color = $text
+            font_size = 14
+            font_family = $font
+            position = 0, -107
+            halign = center
+            valign = center
           }
 
           # INPUT FIELD

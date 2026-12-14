@@ -24,6 +24,7 @@
         proton-pass-cli
         proton-vpn
         proton-vpn-cli
+        nimbra
         evince
       ];
     };

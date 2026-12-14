@@ -33,7 +33,12 @@ fn keys(posted: &Posted) -> Vec<&str> {
 fn a_finished_notice_stays_until_the_next_prompt() {
     let mut state = State::default();
     let mut posted = Posted::default();
-    told(&mut state, &mut posted, "UserPromptSubmit", json!({"prompt": "hi"}));
+    told(
+        &mut state,
+        &mut posted,
+        "UserPromptSubmit",
+        json!({"prompt": "hi"}),
+    );
     told(
         &mut state,
         &mut posted,
@@ -48,7 +53,12 @@ fn a_finished_notice_stays_until_the_next_prompt() {
         json!({"notification_type": "idle_prompt", "message": "waiting"}),
     );
     assert_eq!(keys(&posted), ["finished s1"]);
-    told(&mut state, &mut posted, "UserPromptSubmit", json!({"prompt": "more"}));
+    told(
+        &mut state,
+        &mut posted,
+        "UserPromptSubmit",
+        json!({"prompt": "more"}),
+    );
     assert!(keys(&posted).is_empty());
 }
 
@@ -96,7 +106,9 @@ fn a_needs_you_notice_goes_once_the_session_carries_on() {
 fn usage_notices_are_left_to_replace_themselves() {
     let state = State::default();
     let mut posted = Posted::default();
-    posted.keys.push(("quota Claude · Max · 5h".to_owned(), None));
+    posted
+        .keys
+        .push(("quota Claude · Max · 5h".to_owned(), None));
     posted.keep(&state);
     assert_eq!(keys(&posted), ["quota Claude · Max · 5h"]);
 }

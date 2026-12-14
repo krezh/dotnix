@@ -94,7 +94,7 @@ pub fn decode(path: &Path) -> Option<RgbaImage> {
             .ok()?
             .decode()
             .ok()
-            .map(|image| image.to_rgba8());
+            .map(|image| image.into_rgba8());
     }
     let tree = usvg::Tree::from_data(
         &std::fs::read(path).ok()?,

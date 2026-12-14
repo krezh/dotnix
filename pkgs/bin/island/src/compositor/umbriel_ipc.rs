@@ -64,13 +64,15 @@ pub fn request(request: &Value) -> io::Result<Value> {
     let mut text = request.to_string();
     text.push('\n');
     stream.write_all(text.as_bytes())?;
-    let reply: Value = serde_json::from_str(&line(&mut BufReader::new(stream))?)
-        .map_err(io::Error::other)?;
+    let reply: Value =
+        serde_json::from_str(&line(&mut BufReader::new(stream))?).map_err(io::Error::other)?;
     match reply {
         Value::Object(mut reply) => {
             if let Some(error) = reply.remove("err") {
                 Err(io::Error::other(
-                    error.as_str().map_or_else(|| error.to_string(), str::to_owned),
+                    error
+                        .as_str()
+                        .map_or_else(|| error.to_string(), str::to_owned),
                 ))
             } else {
                 reply

@@ -6,6 +6,26 @@ pub struct Workspace {
     pub urgent: bool,
 }
 
+/// A special workspace, such as a scratchpad, that holds windows or shows on a monitor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Special {
+    /// The compositor's own name for it, such as `music`.
+    pub name: String,
+    pub urgent: bool,
+    /// Shows over this monitor's active workspace.
+    pub open: bool,
+}
+
+impl Special {
+    /// The unnamed one is the compositor's own default.
+    pub fn label(&self) -> &str {
+        match self.name.as_str() {
+            "special" | "default" => "Special",
+            name => name,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Monitor {
     pub name: String,
@@ -20,6 +40,9 @@ pub struct Monitor {
     pub active: Option<String>,
     pub fullscreen: bool,
     pub workspaces: Vec<Workspace>,
+    /// Every special workspace that holds windows or shows somewhere, sorted by name; each
+    /// monitor lists all of them.
+    pub specials: Vec<Special>,
 }
 
 /// Where a window is: a workspace, by its [`Workspace`] id and the name it shows, or a special
@@ -75,6 +98,41 @@ pub struct Client {
 pub struct Layer {
     pub namespace: String,
     pub pid: i32,
+}
+
+/// A modifier a keybind holds, in the order they are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Held {
+    Super,
+    Ctrl,
+    Alt,
+    Shift,
+}
+
+/// One keybind of the compositor's config, as it reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keybind {
+    /// Sorted, each once.
+    pub held: Vec<Held>,
+    /// As the compositor names it, such as `Return`, `XF86AudioMute`, `WheelDown` or `mouse:272`.
+    pub key: String,
+    /// The layer of keybinds it belongs to, entered by another keybind.
+    pub submap: Option<String>,
+    /// Its own description from the config.
+    pub name: Option<String>,
+    /// What the compositor says its action does, from its catalog of actions.
+    pub about: Option<String>,
+    /// Where the compositor groups its action, such as `Focus` or `Workspaces`.
+    pub group: Option<String>,
+    /// What it does, as the compositor names it, such as `window-close`.
+    pub action: String,
+    /// The shell command, for a keybind that runs one.
+    pub command: Option<String>,
+    pub locked: bool,
+    pub repeats: bool,
+    /// Handed back to [`Backend::run_keybind`](crate::compositor::Backend::run_keybind) to do what
+    /// it does.
+    pub run: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

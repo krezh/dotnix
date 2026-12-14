@@ -1,8 +1,8 @@
 {
   flake.modules.homeManager.umbriel =
-    { osConfig, ... }:
+    { osConfig, lib, ... }:
     {
-      programs.umbriel.settings.output =
+      programs.umbriel.settings.output = lib.mapAttrs (_: output: output // { workspaces = "global"; }) (
         if osConfig.networking.hostName == "thor" then
           {
             "DP-1" = {
@@ -34,6 +34,7 @@
             };
           }
         else
-          { };
+          { }
+      );
     };
 }

@@ -69,10 +69,9 @@ pub(super) fn run(media: &Media, track: Option<&Track>, args: &[&str]) -> Report
         Control::Next => format!("Skipped {}", named(track)),
         Control::Previous => "Went back a track".to_owned(),
         Control::Seek(_) => format!("Moved through {}", named(track)),
-        Control::Shuffle(_)
-        | Control::Repeat(_)
-        | Control::Follow(_)
-        | Control::Resume(_) => format!("Changed {}", named(track)),
+        Control::Shuffle(_) | Control::Repeat(_) | Control::Follow(_) | Control::Resume(_) => {
+            format!("Changed {}", named(track))
+        }
     };
     media.send(control);
     Report::did(Row::said(said))

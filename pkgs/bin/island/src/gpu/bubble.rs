@@ -444,6 +444,14 @@ impl Bubble {
             .or_else(|| drawn.hits.first().map(|hit| (hit, drop.rect)))
     }
 
+    /// Each droplet out: its widget, where the droplet is and where what it carries starts.
+    pub fn carrying(&self) -> impl Iterator<Item = (Widget, [f32; 4], (f32, f32))> + '_ {
+        self.drops
+            .iter()
+            .filter(|drop| drop.split.is_some() && !drop.leaving)
+            .filter_map(|drop| Some((drop.widget, drop.rect, drop.carried_at?)))
+    }
+
     /// Each droplet's widget, as `carried` drew it, where [`Self::chain`] placed the droplet in
     /// the bar's glass.
     pub fn sprites(

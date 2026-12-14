@@ -146,6 +146,7 @@ fn table(list: &ListView, inputs: bool) -> Table {
                 under: two.then(|| (1, content.detail.clone().into())),
                 wash: failed.then_some(CRITICAL),
                 busy,
+                selected: false,
                 on_click: None,
             }));
         }
@@ -216,6 +217,7 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
     }
     let listed = match list.empty {
         Some(empty) => vec![Block::Empty(EmptyView {
+            tint: None,
             glyph: None,
             title: empty.into(),
             text: "".into(),

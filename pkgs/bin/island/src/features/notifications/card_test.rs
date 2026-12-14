@@ -49,6 +49,7 @@ fn layout(rows: &MissedList) -> Placed {
         })
         .collect();
     let empty = crate::panel::EmptyView {
+        tint: None,
         glyph: None,
         title: "Nothing missed".into(),
         text: "".into(),

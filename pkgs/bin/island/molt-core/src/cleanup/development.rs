@@ -4,7 +4,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::filesystem::{home, items_for_paths};
+use super::Freed;
+use super::filesystem::{clean_group, home, inside_home, items_for_paths};
 use super::model::{CleanupGroup, CleanupKind};
 
 pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
@@ -71,6 +72,16 @@ pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
         note: Some("Only reproducible build and dependency directories are selected".to_owned()),
         volumes: Vec::new(),
     }
+}
+
+/// Removes the group's build directories that are really inside the home directory.
+pub fn clean(
+    group: &CleanupGroup,
+    cancellation: &AtomicBool,
+    freed: &Freed,
+) -> Result<u64, String> {
+    let home = home().ok_or("HOME is unavailable")?;
+    clean_group(group, &|path| inside_home(path, &home), cancellation, freed)
 }
 
 fn artifact_kind(path: &Path) -> Option<&'static str> {

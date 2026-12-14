@@ -21,7 +21,9 @@ use crate::{
     menu::MenuIcon,
     panel::SharedString,
     picture::Picture,
+    portrait::{Ink, Piece},
     theme::{ACCENT, BASE, FONT, SURFACE, TEXT, TINT, TRACK_ALPHA, with_alpha},
+    time::monotonic_at,
     tooltip::Tooltip,
     ui::{CONTROL_RADIUS, SMALL_SIZE, TEXT_SIZE, TITLE_SIZE},
 };
@@ -110,6 +112,8 @@ pub struct Drawn {
     pub icons: Option<(String, Vec<MenuIcon>)>,
     /// A drop below it, with its middle across the widget.
     pub drip: Option<(f32, Drip)>,
+    /// Its icons and texts, for the lock screen to take them along.
+    pub pieces: Vec<Piece>,
     drawings: usize,
 }
 
@@ -155,6 +159,7 @@ impl Layout<'_> {
         match emphasis {
             Emphasis::Title => (TITLE_SIZE, BOLD),
             Emphasis::Small => (SMALL_SIZE, MEDIUM),
+            Emphasis::Label => (SMALL_SIZE, SEMIBOLD),
         }
     }
 
@@ -472,6 +477,26 @@ impl Layout<'_> {
         );
     }
 
+    /// Notes a text down among what the widget shows, `width` wide from `x`.
+    fn note(
+        text: &str,
+        (size, weight): (f32, u16),
+        (x, width): (f32, f32),
+        tint: u32,
+        drawn: &mut Drawn,
+    ) {
+        drawn.pieces.push(Piece {
+            rect: [x, Self::middle(size * 1.2), width, size * 1.2],
+            ink: Ink::Text {
+                text: text.to_owned(),
+                size,
+                weight,
+                color: tint,
+                scrolling: None,
+            },
+        });
+    }
+
     /// As it comes, or turning into it from what it showed before.
     fn morphing(
         &mut self,
@@ -481,6 +506,8 @@ impl Layout<'_> {
         tint: u32,
         drawn: &mut Drawn,
     ) {
+        let width = self.line(text, size, weight).width;
+        Self::note(text, (size, weight), (x, width), tint, drawn);
         let key = drawn.texts.len() as u64;
         let shown = noted(self.before.get(&key), text);
         let from = shown.from.clone();
@@ -524,14 +551,24 @@ impl Layout<'_> {
 
     fn part(&mut self, part: &Part, x: f32, style: Style, drawn: &mut Drawn) {
         match part {
-            Part::Glyph(path, tint) => self.painter.glyph_icon(
-                self.gpu,
-                path,
-                [x, Self::middle(GLYPH), GLYPH, GLYPH],
-                color(*tint),
-                self.scale,
-                &mut drawn.sprites,
-            ),
+            Part::Glyph(path, tint) => {
+                let rect = [x, Self::middle(GLYPH), GLYPH, GLYPH];
+                drawn.pieces.push(Piece {
+                    rect,
+                    ink: Ink::Glyph {
+                        path: path.to_string_lossy().into_owned(),
+                        color: *tint,
+                    },
+                });
+                self.painter.glyph_icon(
+                    self.gpu,
+                    path,
+                    rect,
+                    color(*tint),
+                    self.scale,
+                    &mut drawn.sprites,
+                );
+            }
             Part::Picture(picture, side) => self.painter.picture(
                 self.gpu,
                 picture,
@@ -676,6 +713,8 @@ impl Layout<'_> {
 
     fn marquee(&mut self, text: &str, slot: f32, x: f32, tint: u32, drawn: &mut Drawn) {
         let line = self.line(text, SMALL_SIZE, SEMIBOLD);
+        let width = line.width.min(slot);
+        Self::note(text, (SMALL_SIZE, SEMIBOLD), (x, width), tint, drawn);
         let top = Self::middle(SMALL_SIZE * 1.2);
         let clip = [x, 0.0, x + slot, WIDGET_H];
         let first = drawn.sprites.len();
@@ -691,7 +730,13 @@ impl Layout<'_> {
         } else {
             drawn.moving = true;
             let lap = line.width + MARQUEE_GAP;
-            let moved = (self.started.elapsed().as_secs_f32() * MARQUEE_SPEED) % lap;
+            let since = self.started.elapsed().as_secs_f32();
+            let moved = (since * MARQUEE_SPEED) % lap;
+            if let Some(Ink::Text { scrolling, .. }) =
+                drawn.pieces.last_mut().map(|piece| &mut piece.ink)
+            {
+                *scrolling = Some(monotonic_at(Instant::now()).as_secs_f64() - f64::from(since));
+            }
             for at in [x - moved, x - moved + lap] {
                 self.painter.text(
                     self.gpu,

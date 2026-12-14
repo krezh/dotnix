@@ -152,6 +152,11 @@ impl Spring {
         self.hold_until = Some(start);
     }
 
+    /// Heads for `target` from now on as it already goes, such as after something else moving.
+    pub fn follow(&mut self, target: f32) {
+        self.target = target;
+    }
+
     pub fn reset(&mut self, value: f32) {
         self.state = SpringState::resting(value);
         self.target = value;

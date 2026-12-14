@@ -1,8 +1,9 @@
 //! Rows of cells under column headings, such as files with their sizes or packages with their
 //! versions: each column a share of the width or a set width, its cells at its start or its end.
 //! Words never get cut short: a cell whose words do not fit wraps and its row grows. A cell may be
-//! a bar of tinted parts, a dot, or words in several colors; a row may carry a second line, be
-//! washed in a color, or open something; a chip or colored words may head the rows under them.
+//! a bar of tinted parts, a dot, words in several colors, or strong words over a quieter line; a
+//! row may carry a second line, be washed in a color, be picked, or open something; a chip or
+//! colored words may head the rows under them.
 
 use crate::{
     components::chip::Chip,
@@ -37,6 +38,8 @@ pub enum Cell {
     Bar(Vec<(f32, u32)>),
     /// A dot in a color, such as how a row stands.
     Dot(u32),
+    /// Strong words over a smaller, quieter line, such as how long ago and the moment.
+    Stacked(SharedString, SharedString),
 }
 
 impl Cell {
@@ -80,6 +83,8 @@ pub struct Line {
     pub wash: Option<u32>,
     /// The moving border, while what it is is under way.
     pub busy: bool,
+    /// What is picked among the rows, in the selected gray.
+    pub selected: bool,
     pub on_click: Option<Handler>,
 }
 

@@ -36,9 +36,9 @@ pub struct TaggedWindow {
 pub fn replay_windows(compositor: Compositor, replay: &ReplayConfig) -> Result<Vec<TaggedWindow>> {
     check_replay(compositor, replay)?;
     match compositor {
-        Compositor::Hyprland => {
-            backend::hyprland::get_tagged_windows(replay.hyprland_tag.as_deref().unwrap_or_default())
-        }
+        Compositor::Hyprland => backend::hyprland::get_tagged_windows(
+            replay.hyprland_tag.as_deref().unwrap_or_default(),
+        ),
         Compositor::Umbriel => backend::umbriel::get_matching_windows(&replay.umbriel_app_ids),
         Compositor::Niri | Compositor::Unknown => Ok(Vec::new()),
     }
@@ -125,7 +125,8 @@ pub fn get_active_monitor() -> Result<String> {
 pub fn get_cursor_monitor() -> Result<String> {
     match detect_compositor() {
         Compositor::Hyprland => backend::hyprland::get_cursor_monitor(),
-        Compositor::Niri | Compositor::Umbriel | Compositor::Unknown => {
+        Compositor::Umbriel => backend::umbriel::get_active_monitor(),
+        Compositor::Niri | Compositor::Unknown => {
             anyhow::bail!("Cursor-monitor detection is unavailable for the current compositor")
         }
     }

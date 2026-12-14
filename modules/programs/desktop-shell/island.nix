@@ -1,9 +1,10 @@
 {
   flake.modules.homeManager.desktop-shell =
-    { config, ... }:
+    { config, lib, ... }:
     {
       homeModules.island = {
         enable = true;
+        screensaver.blur = config.var.blur;
         appearance = {
           opacity = config.var.opacity;
           radius = config.var.rounding;
@@ -11,6 +12,7 @@
         };
         bar = {
           widgets = [
+            "workspaces"
             "molt"
             "ai"
             "media"
@@ -52,6 +54,22 @@
             url = "wss://gotify.plexuz.xyz";
           };
           session.confirm = false;
+          workspaces.specialColors = {
+            default = "mauve";
+            special = "mauve";
+          };
+          whichKey.menus.browser = [
+            {
+              key = "h";
+              desc = "Helium";
+              cmd = lib.getExe config.programs.helium.finalPackage;
+            }
+            {
+              key = "z";
+              desc = "Zen";
+              cmd = lib.getExe config.programs.zen-browser.finalPackage;
+            }
+          ];
         };
       };
     };

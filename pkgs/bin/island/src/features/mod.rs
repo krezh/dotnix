@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod clock;
 pub mod gotify;
 pub mod headset;
+pub mod keybinds;
 pub mod launcher;
 pub mod media;
 pub mod molt;

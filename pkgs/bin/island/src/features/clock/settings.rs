@@ -6,8 +6,7 @@ use std::{collections::HashSet, path::PathBuf};
 use chrono::Weekday;
 use serde::Deserialize;
 
-use super::palette;
-use crate::features::parse_settings;
+use crate::{features::parse_settings, palette};
 
 pub const DEFAULT_SYNC_SECONDS: u64 = 900;
 /// Feeds are not fetched more often than this.

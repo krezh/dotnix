@@ -36,6 +36,8 @@ pub fn notches(scrolled: &Cell<f32>, delta: f32) -> i32 {
 pub enum Emphasis {
     Title,
     Small,
+    /// As strong as the bar's other short labels, such as counts.
+    Label,
 }
 
 pub enum Frame {

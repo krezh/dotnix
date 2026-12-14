@@ -164,6 +164,8 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
                 mono: false,
                 section: None,
                 mark: None,
+                flags: Vec::new(),
+                detail_mono: false,
                 trail: vec![Trail::Chip(Chip::new(badge, color(tone)))],
                 selected: entry.selected,
                 on_click: p.call(move |molt: &Molt| molt.watchlist(Msg::Select(id))),
@@ -192,12 +194,16 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
             beside: Vec::new(),
             focused: view.focus == Focus::Filter,
             on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+            sheet: None,
+            note: None,
+            segments: None,
             table: None,
         })],
     );
 
     let detail = match &shown.detail {
         None => vec![Block::Empty(EmptyView {
+            tint: None,
             glyph: p.glyph("molt-watchlist"),
             title: "Nothing selected".into(),
             text: shown.nothing.into(),

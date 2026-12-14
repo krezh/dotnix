@@ -44,6 +44,7 @@ let
       freetype
       libpulseaudio
       libxkbcommon
+      linux-pam
       openssl
       udev
       wayland

@@ -414,9 +414,7 @@ fn tint(path: &Path) -> Option<u32> {
     if let Some(known) = lock(&KNOWN).get_or_insert_default().get(path) {
         return *known;
     }
-    let tint = picture::decode(path)
-        .as_ref()
-        .and_then(picture::main_color);
+    let tint = picture::decode(path).as_ref().and_then(picture::main_color);
     let mut known = lock(&KNOWN);
     let known = known.get_or_insert_default();
     if known.len() >= KEPT_ART {
@@ -451,7 +449,10 @@ impl Following {
             .map(|track| track.player.clone())
             .collect();
         if let Some(started) = started
-            && self.picked.as_ref().is_some_and(|picked| *picked != started)
+            && self
+                .picked
+                .as_ref()
+                .is_some_and(|picked| *picked != started)
         {
             self.picked = None;
         }

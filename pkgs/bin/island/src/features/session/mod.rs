@@ -16,4 +16,4 @@ mod worker;
 
 pub use action::Action;
 pub use feature::Session;
-pub use logind::logind;
+pub use logind::{allowed, logind};

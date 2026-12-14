@@ -9,7 +9,7 @@ use super::{
     node::{self, BOLD, MEDIUM, Node, Painting, Rest, SEMIBOLD, div, glyph, moving, text},
     panel::{
         BODY, Countdown, Easing, GROW_COMING, GROW_LEAVING, GROW_SHEET, PulseKind, frame_anchor,
-        mixed, opener_anchor,
+        opener_anchor,
     },
     records,
     renderer::Sprite,
@@ -28,6 +28,7 @@ use crate::{
         gallery::{self, GalleryView},
         input::{CARET, InputView},
         item::{self, HEADLINE_H, Item, LEAD_GAP, Lead, MESSAGE_GAP, OVERLINE_H, Tint, Trail},
+        keycap::{Keycap, Keys},
         list::ROWS,
         meter::{Meter, Shape},
         player::{Cover, PlayerView, Stopped, Toggle},
@@ -35,7 +36,7 @@ use crate::{
         route::{Progress as RouteProgress, ROUTE_H, Stop, StopState},
         search::{
             POINTED_SPRING, Preview, RowIcon, SECTION_SHARE, SELECTION_SPRING, SearchPreview,
-            SearchRow, SearchView,
+            SearchRow, SearchView, Sheet, SheetCard, SheetRow,
         },
         segments,
         slider::{self as slider_fill, Bars, HIT_H, OnChange, Slider, SliderLabel, TRACK_H},
@@ -43,7 +44,7 @@ use crate::{
         text::{BODY_LINE, BODY_SIZE, Style as TextStyle, Text, Tone},
         tile::{self, Drive, Entry, EntryLead, Part, Tile, Volume},
     },
-    math::color,
+    math::{color, mixed},
     panel::PLACED_MARGIN,
     panel::{
         ActionTile, Block, Button, ButtonRow, Chip, Grow, Handler, Header, HeaderLead, Hero,
@@ -569,7 +570,7 @@ impl Blocks<'_, '_> {
     pub fn block(&mut self, block: Block, at: &str) -> Node {
         match block {
             Block::Card(title, size, blocks) => self.card(title, size, blocks, at),
-            Block::Row(blocks) => div().flex().gap(card::GAP).children(self.all(blocks, at)),
+            Block::Row(gap, blocks) => div().flex().gap(gap).children(self.all(blocks, at)),
             Block::Columns(Split::Balanced, blocks) => self.balanced(blocks, at),
             Block::Columns(Split::Lead { width, height }, blocks) => {
                 let columns =
@@ -872,6 +873,7 @@ impl Blocks<'_, '_> {
                                 .min_w(0.0)
                                 .min_h(headline)
                                 .line(headline)
+                                .when(mono, Node::mono)
                                 .text_size(item.title_size.unwrap_or(TEXT_SIZE))
                                 .weight(SEMIBOLD)
                                 .when_some(item.title_color, Node::color)
@@ -2234,6 +2236,7 @@ fn trail_node(trail: Trail) -> Node {
             .child(div().size(8.0).bg(color(tint), PILL))
             .child(moving(words).nowrap()),
         Trail::Chip(view) => chip(view),
+        Trail::Keys(keys) => keycaps(keys, false),
         Trail::Dropdown(_) | Trail::Strip(_) => div(),
         Trail::Close { group, on_click } => control(None, CONTROL_RADIUS)
             .flex_none()
@@ -2347,6 +2350,7 @@ fn trail_node(trail: Trail) -> Node {
                 .items_center()
                 .clip()
                 .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+                .types(CONTROL_RADIUS)
                 .when(field.focused, |box_| {
                     box_.outline(tinted(ACCENT, 0x8c), CONTROL_RADIUS)
                 })
@@ -3608,6 +3612,8 @@ fn route(stops: Vec<Stop>) -> Node {
 
 fn empty(view: EmptyView) -> Node {
     const GLYPH: f32 = 30.0;
+    /// A tinted glyph's tile, as big as a tool's header lead.
+    const MARK: f32 = 36.0;
     /// Wider words wrap.
     const TEXT_W: f32 = 300.0;
     let action = view.action.map(|action| {
@@ -3639,10 +3645,19 @@ fn empty(view: EmptyView) -> Node {
         .items_center()
         .justify_center()
         .gap(6.0)
-        .children(
-            view.glyph
-                .map(|path| div().mb(4.0).child(glyph(path, GLYPH, OVERLAY1))),
-        )
+        .children(view.glyph.map(|path| {
+            match view.tint {
+                Some(tint) => div()
+                    .mb(4.0)
+                    .size(MARK)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(tinted(tint, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
+                    .child(mark(&Mark::Glyph(path, tint), MARK, 0.55, "empty")),
+                None => div().mb(4.0).child(glyph(path, GLYPH, OVERLAY1)),
+            }
+        }))
         .child(
             div()
                 .text_size(TEXT_SIZE)
@@ -3658,6 +3673,7 @@ fn empty(view: EmptyView) -> Node {
                     .items_center()
                     .text_size(SMALL_SIZE)
                     .color(OVERLAY1)
+                    .centred_lines()
                     .child(text(view.text)),
             )
         })
@@ -4515,10 +4531,11 @@ pub(super) fn input(view: InputView) -> Node {
     let inset = (LINE + 2.0 * PAD_Y - ICON_BUTTON) / 2.0;
     div()
         .named(&format!("input-{}", view.placeholder))
-        .min_w(0.0)
+        .yields()
         .when_some(view.on_focus, Node::on_click)
         .beams(view.busy)
         .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+        .types(CONTROL_RADIUS)
         .child(
             div()
                 .flex()
@@ -4526,18 +4543,16 @@ pub(super) fn input(view: InputView) -> Node {
                 .gap(8.0)
                 .pr(inset)
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w(0.0)
-                        .px(PAD_X)
-                        .py(PAD_Y)
-                        .max_h(LINE * view.max_lines.max(1) as f32 + 2.0 * PAD_Y)
-                        .clip()
-                        .col()
-                        .justify_end()
-                        .text_size(SMALL_SIZE)
-                        .line(LINE)
-                        .child(words),
+                    div().flex_1().min_w(0.0).px(PAD_X).py(PAD_Y).child(
+                        div()
+                            .max_h(LINE * view.max_lines.max(1) as f32)
+                            .clip()
+                            .col()
+                            .justify_end()
+                            .text_size(SMALL_SIZE)
+                            .line(LINE)
+                            .child(words),
+                    ),
                 )
                 .child(div().flex_none().pb(inset).child(send)),
         )
@@ -4759,6 +4774,19 @@ const TAG_GLYPH: f32 = 14.0;
 const ROW_MARK: f32 = 14.0;
 const HEADING_MARK: f32 = 16.0;
 const VALUE_LABEL_W: f32 = 60.0;
+const KEYS_LABEL_W: f32 = 92.0;
+const KEYS_STAGE_GAP: f32 = 14.0;
+const KEYS_STAGE_PAD: f32 = 22.0;
+const KEYS_NAME_W: f32 = 400.0;
+/// A sheet of results, every group shown at once.
+const SHEET_W: f32 = 1072.0;
+const SHEET_COLUMNS: usize = 3;
+const SHEET_GAP: f32 = 12.0;
+const SHEET_HEAD_H: f32 = 30.0;
+const SHEET_ROW_H: f32 = 34.0;
+const SHEET_PAD: f32 = 8.0;
+const SHEET_ICON: f32 = 24.0;
+const SHEET_GLYPH: f32 = 14.0;
 
 impl Blocks<'_, '_> {
     fn search(&mut self, mut view: SearchView) -> Node {
@@ -4775,6 +4803,7 @@ impl Blocks<'_, '_> {
         };
         let section_h = (row_h + ROW_GAP) * SECTION_SHARE - ROW_GAP;
         let field = card_surface()
+            .types(PANEL_RADIUS)
             .flex_none()
             .h(field_h)
             .px(if compact { 10.0 } else { 16.0 })
@@ -4806,6 +4835,34 @@ impl Blocks<'_, '_> {
                 .when(focused, |field| field.child(node::caret(caret_h)))
         };
         let field = field.when_some(view.on_focus.clone(), Node::on_click);
+        let note = view.note.take();
+        let field = field.when(note.is_some() || view.segments.is_some(), |field| {
+            field.child(div().flex_1().min_w(8.0))
+        });
+        let field = field.when_some(note, |field, (glyph, words)| {
+            field.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(NOTE_GAP)
+                    .mr(NOTE_GAP * 2.0)
+                    .text_size(CAPTION)
+                    .color(OVERLAY1)
+                    .when_some(glyph, |note, glyph| {
+                        note.child(self::glyph(glyph, FLAG, OVERLAY1))
+                    })
+                    .child(text(words).nowrap()),
+            )
+        });
+        let field = match view.segments.take() {
+            Some(segments) => field.child(self.strip(
+                segments.labels,
+                segments.selected,
+                segments.on_select,
+                false,
+            )),
+            None => field,
+        };
         let filters = view.filters.map(|filters| {
             let strip = self.strip(
                 filters.tabs,
@@ -4834,6 +4891,31 @@ impl Blocks<'_, '_> {
         let beside = std::mem::take(&mut view.beside);
         let beside = (!beside.is_empty()).then(|| self.all(beside, "search-beside"));
         let table = view.table.take();
+        if let Some(sheet) = view.sheet.take() {
+            let height = view
+                .list_height
+                .unwrap_or(ROWS as f32 * row_h + (ROWS - 1) as f32 * ROW_GAP);
+            let width = view.list_width.unwrap_or(SHEET_W);
+            let nothing = sheet.cards.is_empty().then(|| {
+                nothing_matches(if view.query.is_empty() {
+                    view.empty.clone()
+                } else {
+                    format!("Nothing matches “{}”", view.query).into()
+                })
+            });
+            let body = div()
+                .flex_none()
+                .w(width)
+                .h(height)
+                .child(sheet_node(sheet, width, height))
+                .children(nothing);
+            return div()
+                .col()
+                .gap(10.0)
+                .child(field)
+                .children(filters)
+                .child(body);
+        }
         let empty = match &table {
             Some(table) => table.rows.is_empty(),
             None => view.rows.is_empty(),
@@ -4960,6 +5042,16 @@ fn search_row(row: SearchRow, slot_w: f32, height: f32, compact: bool) -> Node {
         name.text_size(if compact { TEXT_SIZE } else { TITLE_SIZE })
             .weight(SEMIBOLD)
     };
+    let name = if row.flags.is_empty() {
+        name
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .gap(FLAG_GAP)
+            .child(name.min_w(0.0))
+            .child(flags(row.flags))
+    };
     let iconless = matches!(row.icon, RowIcon::None) && compact;
     let node =
         div()
@@ -4978,6 +5070,7 @@ fn search_row(row: SearchRow, slot_w: f32, height: f32, compact: bool) -> Node {
                         div()
                             .text_size(SMALL_SIZE)
                             .color(SUBTEXT1)
+                            .when(row.detail_mono, Node::mono)
                             .truncate()
                             .child(text(row.detail)),
                     )
@@ -4995,6 +5088,256 @@ fn search_row(row: SearchRow, slot_w: f32, height: f32, compact: bool) -> Node {
     } else {
         node.hover(ROW_RADIUS)
     }
+}
+
+fn nothing_matches(words: SharedString) -> Node {
+    div()
+        .absolute()
+        .inset(0.0)
+        .flex()
+        .items_center()
+        .justify_center()
+        .color(SUBTEXT1)
+        .child(text(words))
+}
+
+/// The cards of a sheet shared between columns of about the same height, scrolled to keep the
+/// selected row in view while the keys move it.
+fn sheet_node(sheet: Sheet, width: f32, height: f32) -> Node {
+    let row_h = |row: &SheetRow| SHEET_ROW_H * if row.line.is_some() { 2.0 } else { 1.0 };
+    let card_h = |card: &SheetCard| {
+        SHEET_HEAD_H + 2.0 * SHEET_PAD + card.rows.iter().map(row_h).sum::<f32>()
+    };
+    let mut heights = [0.0_f32; SHEET_COLUMNS];
+    let mut columns: [Vec<Node>; SHEET_COLUMNS] = Default::default();
+    let mut selected_at = None;
+    for card in sheet.cards {
+        let column = (0..SHEET_COLUMNS)
+            .min_by(|a, b| heights[*a].total_cmp(&heights[*b]))
+            .unwrap_or(0);
+        let top = heights[column];
+        let mut y = top + SHEET_PAD + SHEET_HEAD_H;
+        for row in &card.rows {
+            if row.selected {
+                selected_at = Some(y + SHEET_ROW_H / 2.0);
+            }
+            y += row_h(row);
+        }
+        heights[column] += card_h(&card) + SHEET_GAP;
+        columns[column].push(sheet_card(card));
+    }
+    let content = heights.iter().copied().fold(0.0, f32::max) - SHEET_GAP;
+    let grid =
+        div()
+            .w(width)
+            .flex()
+            .items_start()
+            .gap(SHEET_GAP)
+            .children(columns.into_iter().map(|cards| {
+                div()
+                    .flex_1()
+                    .min_w(0.0)
+                    .col()
+                    .gap(SHEET_GAP)
+                    .children(cards)
+            }));
+    let frame = div().w(width).h(height).soft_edges();
+    let frame = match (sheet.follow, selected_at) {
+        (true, Some(at)) => frame
+            .scrolled_to(
+                "search-sheet",
+                (at - height / 2.0).clamp(0.0, (content - height).max(0.0)),
+            )
+            .on_rows(sheet.on_scroll),
+        _ => frame.scrolls("search-sheet"),
+    };
+    frame.child(grid)
+}
+
+fn sheet_card(card: SheetCard) -> Node {
+    let icon = match card.icon {
+        RowIcon::Tinted(path, tint) => Some(
+            div()
+                .size(SHEET_ICON)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(tinted(tint, WASH_ALPHA), BADGE_RADIUS)
+                .child(glyph(path, SHEET_GLYPH, tint)),
+        ),
+        _ => None,
+    };
+    let head = div()
+        .flex_none()
+        .h(SHEET_HEAD_H)
+        .px(6.0)
+        .flex()
+        .items_center()
+        .gap(8.0)
+        .children(icon)
+        .child(
+            div()
+                .flex_1()
+                .min_w(0.0)
+                .truncate()
+                .text_size(TEXT_SIZE)
+                .weight(SEMIBOLD)
+                .child(text(card.title)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(SMALL_SIZE)
+                .color(OVERLAY2)
+                .child(moving(card.count).nowrap()),
+        );
+    card_surface().col().p(SHEET_PAD).child(head).child(
+        div()
+            .col()
+            .glides()
+            .children(card.rows.into_iter().map(sheet_row)),
+    )
+}
+
+fn sheet_row(row: SheetRow) -> Node {
+    let tint = if row.selected { TEXT } else { SUBTEXT1 };
+    let name = div()
+        .flex_1()
+        .min_w(0.0)
+        .flex()
+        .items_center()
+        .gap(FLAG_GAP)
+        .child(
+            div()
+                .min_w(0.0)
+                .truncate()
+                .text_size(TEXT_SIZE)
+                .color(tint)
+                .child(text(row.name)),
+        )
+        .when(!row.flags.is_empty(), |name| name.child(flags(row.flags)));
+    let line = div()
+        .flex_none()
+        .h(SHEET_ROW_H)
+        .px(6.0)
+        .flex()
+        .items_center()
+        .gap(10.0)
+        .child(name)
+        .children(row.trail.into_iter().map(trail_node))
+        .on_click(row.on_click)
+        .on_hover(row.on_hover);
+    let line = if row.selected {
+        line.glass(ROW_RADIUS)
+    } else {
+        line.hover(ROW_RADIUS)
+    };
+    let under = row.line.map(|(words, button)| {
+        div()
+            .flex_none()
+            .h(SHEET_ROW_H)
+            .px(6.0)
+            .flex()
+            .items_center()
+            .gap(8.0)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(0.0)
+                    .truncate()
+                    .mono()
+                    .text_size(SMALL_SIZE)
+                    .color(OVERLAY2)
+                    .child(text(words)),
+            )
+            .child(buttons_shown(
+                ButtonRow {
+                    lead: None,
+                    buttons: vec![button],
+                    compact: true,
+                    indent: 0.0,
+                    menu: None,
+                    end: false,
+                    fill: false,
+                    labels: false,
+                },
+                true,
+            ))
+    });
+    div().col().child(line).children(under)
+}
+
+const FLAG: f32 = 13.0;
+const FLAG_GAP: f32 = 6.0;
+/// Between a search note's glyph and its words.
+const NOTE_GAP: f32 = 6.0;
+
+/// Small glyphs after a name, such as how a keybind behaves.
+fn flags(flags: Vec<(std::path::PathBuf, u32)>) -> Node {
+    div().flex_none().flex().items_center().gap(4.0).children(
+        flags
+            .into_iter()
+            .map(|(path, tint)| glyph(path, FLAG, tint)),
+    )
+}
+
+const CAP_H: f32 = 24.0;
+const CAP_PAD: f32 = 7.0;
+const CAP_GAP: f32 = 4.0;
+const CAP_GLYPH: f32 = 13.0;
+const LARGE_CAP_H: f32 = 44.0;
+const LARGE_CAP_PAD: f32 = 14.0;
+const LARGE_CAP_GAP: f32 = 8.0;
+const LARGE_CAP_GLYPH: f32 = 20.0;
+
+/// Keys as raised caps side by side, at a row's size or large.
+fn keycaps(keys: Keys, large: bool) -> Node {
+    let (height, pad, gap, size, mark, radius) = if large {
+        (
+            LARGE_CAP_H,
+            LARGE_CAP_PAD,
+            LARGE_CAP_GAP,
+            HEADING_SIZE,
+            LARGE_CAP_GLYPH,
+            CONTROL_RADIUS,
+        )
+    } else {
+        (CAP_H, CAP_PAD, CAP_GAP, CAPTION, CAP_GLYPH, BADGE_RADIUS)
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(gap)
+        .children(keys.into_iter().map(|cap| {
+            let raised = div()
+                .flex_none()
+                .h(height)
+                .min_w(height)
+                .px(pad)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(CAP_GAP)
+                .rest(Rest::Raised, radius)
+                .text_size(size)
+                .weight(SEMIBOLD);
+            match cap {
+                Keycap::Held(words) => raised.color(SUBTEXT1).child(text(words).nowrap()),
+                Keycap::Key(words) => raised.color(TEXT).child(text(words).nowrap()),
+                Keycap::Glyph(path, tip) => raised.child(glyph(path, mark, TEXT)).tip(tip),
+                Keycap::Labelled(path, words) => raised
+                    .color(TEXT)
+                    .child(glyph(path, mark, TEXT))
+                    .child(text(words).nowrap()),
+                Keycap::Through => div()
+                    .flex_none()
+                    .text_size(size)
+                    .color(OVERLAY1)
+                    .child(text("…")),
+            }
+        }))
 }
 
 fn row_icon(icon: RowIcon, slot_w: f32) -> Node {
@@ -5078,7 +5421,10 @@ pub(super) fn chip(chip: Chip) -> Node {
 }
 
 fn search_preview(preview: SearchPreview, width: f32, height: f32) -> Node {
-    let titled = preview.tag.is_some() || !preview.detail.is_empty() || preview.mark.is_some();
+    let titled = preview.tag.is_some()
+        || !preview.chips.is_empty()
+        || !preview.detail.is_empty()
+        || preview.mark.is_some();
     let heading = titled.then(|| {
         div()
             .flex_none()
@@ -5086,6 +5432,7 @@ fn search_preview(preview: SearchPreview, width: f32, height: f32) -> Node {
             .items_center()
             .gap(8.0)
             .children(preview.tag.map(chip))
+            .children(preview.chips.into_iter().map(chip))
             .child(
                 div()
                     .flex_1()
@@ -5193,6 +5540,80 @@ fn search_preview(preview: SearchPreview, width: f32, height: f32) -> Node {
                         .child(text(row.place).nowrap()),
                 )
         })),
+        Preview::Keys {
+            keys,
+            name,
+            values,
+            members,
+        } => {
+            let stage = div()
+                .flex_none()
+                .col()
+                .items_center()
+                .justify_center()
+                .gap(KEYS_STAGE_GAP)
+                .py(KEYS_STAGE_PAD)
+                .px(10.0)
+                .bg(tinted(CRUST, records::GROUND_ALPHA), CONTROL_RADIUS)
+                .depth(Depth::Sunken, CONTROL_RADIUS)
+                .child(keycaps(keys, true))
+                .child(
+                    div()
+                        .max_w(KEYS_NAME_W)
+                        .truncate()
+                        .text_size(HEADING_SIZE)
+                        .weight(SEMIBOLD)
+                        .child(moving(name)),
+                );
+            let about = if members.is_empty() {
+                div()
+                    .flex_none()
+                    .col()
+                    .gap(3.0)
+                    .text_size(SMALL_SIZE)
+                    .children(values.into_iter().map(|(label, value)| {
+                        div()
+                            .flex()
+                            .child(
+                                div()
+                                    .w(KEYS_LABEL_W)
+                                    .flex_none()
+                                    .color(SUBTEXT1)
+                                    .child(text(label)),
+                            )
+                            .child(div().flex_1().min_w(0.0).mono().child(text(value)))
+                    }))
+            } else {
+                div()
+                    .flex_1()
+                    .scrolls("search-keys-members")
+                    .soft_edges()
+                    .child(div().col().gap(6.0).children(members.into_iter().map(
+                        |(keys, does)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(14.0)
+                                .child(keycaps(keys, false))
+                                .child(
+                                    div()
+                                        .min_w(0.0)
+                                        .truncate()
+                                        .mono()
+                                        .text_size(SMALL_SIZE)
+                                        .color(SUBTEXT1)
+                                        .child(text(does)),
+                                )
+                        },
+                    )))
+            };
+            div()
+                .flex_1()
+                .col()
+                .gap(KEYS_STAGE_GAP)
+                .child(stage)
+                .child(about)
+        }
         Preview::Empty => div(),
     };
     let row = |buttons: Vec<IconButton>| ButtonRow {

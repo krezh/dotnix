@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use crate::{
     features::Feed,
-    wm::{Client, Layer, Snapshot},
+    wm::{Client, Keybind, Layer, Snapshot},
 };
 
 pub trait Compositor: Send + Sync + Sized + 'static {
@@ -74,6 +74,16 @@ pub trait Compositor: Send + Sync + Sized + 'static {
     fn window_changes(&self) -> Result<UnixStream, String> {
         Err(format!("{} cannot say when its windows change", Self::NAME))
     }
+
+    /// Every keybind of its config.
+    fn keybinds(&self) -> Result<Vec<Keybind>, String> {
+        Err(format!("{} cannot list its keybinds", Self::NAME))
+    }
+
+    /// Does what the keybind `run` came from does.
+    fn run_keybind(&self, _run: &str) -> Result<(), String> {
+        Err(format!("{} cannot run a keybind", Self::NAME))
+    }
 }
 
 pub trait Backend: Send + Sync {
@@ -89,6 +99,9 @@ pub trait Backend: Send + Sync {
     fn layers(&self) -> Result<Vec<Layer>, String>;
     fn exit(&self) -> Result<(), String>;
     fn window_changes(&self) -> Result<UnixStream, String>;
+    fn name(&self) -> &'static str;
+    fn keybinds(&self) -> Result<Vec<Keybind>, String>;
+    fn run_keybind(&self, run: &str) -> Result<(), String>;
 }
 
 impl<C: Compositor> Backend for C {
@@ -138,6 +151,18 @@ impl<C: Compositor> Backend for C {
 
     fn window_changes(&self) -> Result<UnixStream, String> {
         Compositor::window_changes(self)
+    }
+
+    fn name(&self) -> &'static str {
+        C::NAME
+    }
+
+    fn keybinds(&self) -> Result<Vec<Keybind>, String> {
+        Compositor::keybinds(self)
+    }
+
+    fn run_keybind(&self, run: &str) -> Result<(), String> {
+        Compositor::run_keybind(self, run)
     }
 }
 

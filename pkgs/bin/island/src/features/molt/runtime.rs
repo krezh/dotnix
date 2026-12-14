@@ -37,7 +37,10 @@ use super::{
     cache::{self, now},
     check::check,
     format::IslandUnits,
+    history,
+    saved::{self, History},
     state::{Updates, changing},
+    view::Reviewed,
 };
 use crate::{
     components::input::{Edit, edit},
@@ -67,8 +70,13 @@ enum Request {
     StartBuild(Target, AfterBuild),
     Build(Box<build::Msg>),
     Review(review::Msg),
-    OpenNotes(usize),
+    OpenNotes(usize, Reviewed),
     Notes(notes::Msg),
+    /// Reads the saved builds afresh, showing what was read before until they are.
+    ReadHistory,
+    /// Asks the keyring to unlock again, then reads the saved builds.
+    Unlock,
+    History(saved::Msg),
     /// The build's or switch's end was seen.
     Seen,
     /// A key typed into one of the screens' fields, applied here in order so none is lost.
@@ -87,6 +95,8 @@ pub enum Field {
     CleanupJournals,
     BuildFilter,
     ReviewFilter,
+    HistoryFilter,
+    SavedFilter,
 }
 
 /// What Clean up runs, sharing the flag that stops it.
@@ -227,6 +237,12 @@ impl Building {
         if was_running && let build::Stage::Ready(report) = &screen.stage {
             let switch = screen.after == AfterBuild::Switch;
             let target = report.target;
+            let saved = (**report).clone();
+            let read = requests.clone();
+            thread::spawn(move || {
+                history::save(&saved);
+                let _ = read.send(Request::History(saved::Msg::Read(history::read())));
+            });
             state.review = Some(Arc::new(review::Review::open(
                 (**report).clone(),
                 molt_core::build::present::finished_steps(screen, &IslandUnits),
@@ -278,8 +294,22 @@ impl Building {
         });
     }
 
-    fn open_notes(&mut self, state: &mut Updates, index: usize, requests: &Sender<Request>) {
-        let Some(review) = &state.review else {
+    fn open_notes(
+        &mut self,
+        state: &mut Updates,
+        index: usize,
+        reviewed: Reviewed,
+        requests: &Sender<Request>,
+    ) {
+        let review = match reviewed {
+            Reviewed::Build(_) => state.review.as_deref(),
+            Reviewed::Saved => state
+                .history
+                .as_ref()
+                .and_then(|history| history.opened.as_ref())
+                .map(|opened| &opened.review),
+        };
+        let Some(review) = review else {
             return;
         };
         let Some(change) = review.report.changes.get(index) else {
@@ -347,6 +377,12 @@ fn typed(
         Field::CleanupJournals => state.cleanup.as_ref().map(|screen| screen.journals.clone()),
         Field::BuildFilter => state.build.as_ref().map(|screen| screen.query.clone()),
         Field::ReviewFilter => state.review.as_ref().map(|screen| screen.query.clone()),
+        Field::HistoryFilter => state.history.as_ref().map(|screen| screen.query.clone()),
+        Field::SavedFilter => state
+            .history
+            .as_ref()
+            .and_then(|screen| screen.opened.as_ref())
+            .map(|opened| opened.review.query.clone()),
     };
     let Some(mut text) = text else {
         return;
@@ -402,8 +438,36 @@ fn typed(
         (Field::ReviewFilter, Edit::Cancel) => {
             building.review(state, review::Msg::Query(String::new()), requests);
         }
+        (Field::HistoryFilter, Edit::Changed) => history_msg(state, saved::Msg::Query(text)),
+        (Field::HistoryFilter, Edit::Cancel) => {
+            history_msg(state, saved::Msg::Query(String::new()));
+        }
+        (Field::SavedFilter, Edit::Changed) => {
+            history_msg(state, saved::Msg::Review(review::Msg::Query(text)));
+        }
+        (Field::SavedFilter, Edit::Cancel) => {
+            history_msg(state, saved::Msg::Review(review::Msg::Query(String::new())));
+        }
         _ => {}
     }
+}
+
+fn history_msg(state: &mut Updates, msg: saved::Msg) {
+    if let Some(screen) = changing(&mut state.history) {
+        screen.update(msg);
+    }
+}
+
+/// Reads the saved builds on a thread of their own, as the keyring may ask to unlock.
+fn read_history(state: &mut Updates, requests: &Sender<Request>) {
+    if state.history.is_none() {
+        let host = review::current_hostname().unwrap_or_default();
+        state.history = Some(Arc::new(History::open(host)));
+    }
+    let requests = requests.clone();
+    thread::spawn(move || {
+        let _ = requests.send(Request::History(saved::Msg::Read(history::read())));
+    });
 }
 
 fn spawn_search(effects: Vec<search::Effect>, requests: &Sender<Request>) {
@@ -587,7 +651,15 @@ fn work(
                         spawn(effect, opened.clone(), requests.clone());
                     }
                     state.home = Some(Arc::new(opened));
+                    read_history(&mut state, requests);
                 }
+                Ok(Request::ReadHistory) => read_history(&mut state, requests),
+                Ok(Request::Unlock) => {
+                    crate::db::ask_again();
+                    history_msg(&mut state, saved::Msg::Reading);
+                    read_history(&mut state, requests);
+                }
+                Ok(Request::History(msg)) => history_msg(&mut state, msg),
                 Ok(Request::OpenInputs) => open_inputs(&mut state, requests),
                 Ok(Request::OpenWatchlist) => {
                     state.watchlist = Some(Arc::new(watchlist::Watchlist::open()));
@@ -606,7 +678,9 @@ fn work(
                 }
                 Ok(Request::Build(msg)) => building.build(&mut state, *msg, requests),
                 Ok(Request::Review(msg)) => building.review(&mut state, msg, requests),
-                Ok(Request::OpenNotes(index)) => building.open_notes(&mut state, index, requests),
+                Ok(Request::OpenNotes(index, reviewed)) => {
+                    building.open_notes(&mut state, index, reviewed, requests);
+                }
                 Ok(Request::Notes(msg)) => building.notes(&mut state, msg),
                 Ok(Request::Seen) => {
                     if let Some(build) = &state.build
@@ -721,8 +795,20 @@ impl Molt {
         let _ = self.requests.send(Request::Review(msg));
     }
 
-    pub(super) fn open_notes(&self, index: usize) {
-        let _ = self.requests.send(Request::OpenNotes(index));
+    pub(super) fn open_notes(&self, index: usize, reviewed: Reviewed) {
+        let _ = self.requests.send(Request::OpenNotes(index, reviewed));
+    }
+
+    pub(super) fn read_history(&self) {
+        let _ = self.requests.send(Request::ReadHistory);
+    }
+
+    pub(super) fn unlock(&self) {
+        let _ = self.requests.send(Request::Unlock);
+    }
+
+    pub(super) fn history(&self, msg: saved::Msg) {
+        let _ = self.requests.send(Request::History(msg));
     }
 
     pub(super) fn seen(&self) {

@@ -222,6 +222,8 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                 mono: true,
                 section: None,
                 mark: None,
+                flags: Vec::new(),
+                detail_mono: false,
                 trail: Vec::new(),
                 selected: entry.selected,
                 on_click: p.call(move |molt: &Molt| molt.search(Msg::Select(index))),
@@ -237,6 +239,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             match &shown.detail {
                 Some(picked) => detail(picked, p),
                 None => vec![Block::Empty(EmptyView {
+                    tint: None,
                     glyph: p.glyph("molt-search"),
                     title: "Nothing selected".into(),
                     text: shown.nothing.into(),
@@ -286,6 +289,9 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
         beside,
         focused: view.focus == Focus::Filter,
         on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+        sheet: None,
+        note: None,
+        segments: None,
         table: None,
     });
     let mut footer = vec![

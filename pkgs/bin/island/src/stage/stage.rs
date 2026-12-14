@@ -111,6 +111,12 @@ impl Stage {
         self.mode == Mode::Collapsed && self.fullscreen
     }
 
+    /// Hidden and done fading away, so nothing of it shows over the fullscreen window and it can
+    /// sit beneath it.
+    pub fn sunk(&self) -> bool {
+        self.hidden() && self.morph.is_settled()
+    }
+
     /// Whether what is open shows anything of `name`'s part, so changes when it moves.
     pub fn shows_local(&self, name: &str) -> bool {
         match self.mode {
@@ -300,10 +306,10 @@ impl Stage {
                 if self.droplets.contains(widget) {
                     return None;
                 }
-                let feature = self
-                    .features
-                    .owning(widget)
-                    .filter(|feature| feature.present(widget))?;
+                let feature = self.features.owning(widget)?;
+                if !feature.present(widget, self.local(feature.name())) {
+                    return None;
+                }
                 Some((widget.to_owned(), feature.snapshot()))
             })
             .collect();

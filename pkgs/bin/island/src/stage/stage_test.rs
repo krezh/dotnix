@@ -73,6 +73,27 @@ fn a_fullscreen_window_hides_the_bar_only_while_collapsed() {
 }
 
 #[test]
+fn a_hidden_bar_sinks_only_once_it_has_faded() {
+    let mut stage = stage();
+    assert!(stage.morph.fit(Some(Shape {
+        w: 500.0,
+        h: COLLAPSED_H
+    })));
+    stage.fullscreen = true;
+    assert!(stage.morph.fit(Some(Shape { w: 0.0, h: 0.0 })));
+    assert!(stage.hidden());
+    assert!(!stage.sunk());
+    stage.morph.w.reset(0.0);
+    stage.morph.h.reset(0.0);
+    assert!(stage.sunk());
+    stage.mode = Mode::Open(Panel::Dashboard);
+    assert!(!stage.sunk());
+    stage.mode = Mode::Collapsed;
+    stage.fullscreen = false;
+    assert!(!stage.sunk());
+}
+
+#[test]
 fn the_bar_grows_under_the_pointer() {
     let mut stage = stage();
     let rest = stage.desired_shape(Some(500.0)).unwrap();

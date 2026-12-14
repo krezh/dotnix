@@ -13,7 +13,10 @@ use std::{
 use futures::{Future, channel::oneshot};
 use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
-    shell::{WaylandSurface, wlr_layer::LayerSurface},
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Layer, LayerSurface},
+    },
 };
 use tracing::debug;
 use uuid::Uuid;
@@ -82,7 +85,7 @@ use crate::{
     merge::{MAX_DROPS, Merge, Split},
     panel::{Block, Handler, SharedString, Ui},
     panels,
-    rim::Rim,
+    rim::{Edge, Rim},
     spring::{Spring, rubber, unrubber},
     stage::{
         COLLAPSED_H, COLLAPSED_LAYER, CONTENT_DRIFT, CONTENT_IN, CONTENT_OUT, Grab, Mode,
@@ -94,6 +97,8 @@ use crate::{
     ui::{CONTROL_RADIUS, INSET},
     wm::Snapshot,
 };
+
+mod portrait;
 
 const MAX_STEP: Duration = Duration::from_millis(50);
 /// How far the menu hangs from the bar before the rim has faded out under it.
@@ -115,6 +120,8 @@ const DEFAULT_FRAME_TIME: Duration = Duration::from_micros(16_667);
 const SLOW_FRAME: Duration = Duration::from_millis(3);
 const GAP: Duration = Duration::from_millis(12);
 const SHADOW_BELOW: f32 = 55.0;
+/// How faded a hiding island is before the compositor stops blurring behind it.
+const BLUR_GONE: f32 = 0.35;
 /// How long after starting, and between panels, the island waits idle before laying out a panel
 /// never yet opened.
 const WARM_AFTER: Duration = Duration::from_secs(3);
@@ -159,6 +166,7 @@ struct Cached {
 pub enum Cursor {
     Default,
     Pointer,
+    Text,
     Grab,
     Grabbing,
 }
@@ -325,7 +333,13 @@ pub struct Island {
     tip: Option<Tip>,
     placed: Vec<Placed>,
     body: [f32; 4],
+    /// Where the last frame's sprites stop being glass and start being what is on it.
+    content: usize,
+    /// Each widget in the bar this frame, and where.
+    row: Vec<(Widget, [f32; 4])>,
     region: Option<Vec<[i32; 4]>>,
+    /// Sitting beneath fullscreen windows, on the top layer, while nothing of it shows.
+    sunk: bool,
     inhibitor: Option<ZwpIdleInhibitorV1>,
     pace: Option<Duration>,
     drew_at: Instant,
@@ -475,6 +489,7 @@ impl Island {
             placed: Vec::new(),
             body: [0.0; 4],
             region: None,
+            sunk: false,
             inhibitor: None,
             pace: None,
             drew_at: Instant::now(),
@@ -492,6 +507,8 @@ impl Island {
             beaming: false,
             aura: Aura::default(),
             aura_room: None,
+            content: 0,
+            row: Vec::new(),
             aura_shown: None,
             merge: None,
             growing: HashMap::new(),
@@ -733,6 +750,7 @@ impl Island {
             }
         }
         self.stage.sync_locals(monitor.as_ref());
+        self.stage.sync_held();
         if self.stage.mode == Mode::Collapsed {
             self.retarget();
         }
@@ -827,6 +845,19 @@ impl Island {
         }
     }
 
+    /// Draws the widgets the bar has no picture of yet.
+    fn draw_missing(&mut self, glyphs: &Glyphs, painter: &mut Painter, gpu: &Gpu, now: Instant) {
+        let wanted: Vec<Widget> = self
+            .stage
+            .layout
+            .widgets()
+            .filter(|kind| !self.cache.contains_key(kind))
+            .collect();
+        for kind in wanted {
+            self.draw_widget(kind, glyphs, painter, gpu, now);
+        }
+    }
+
     /// What the bar holds and how wide each widget is at its fold.
     fn shown(&self, target: bool) -> impl Iterator<Item = (Widget, f32, f32, f32)> + '_ {
         let spacing = self.stage.layout.spacing;
@@ -863,11 +894,14 @@ impl Island {
         2.0 * bar::edge(&self.stage.layout) + widgets
     }
 
-    /// What the feature the layout gives the rim shows along it.
-    fn rim(&self) -> Option<Rim> {
-        let Widget(name) = self.stage.layout.rim?;
-        let local = self.stage.local(name)?;
-        self.stage.features.get(name)?.rim(local)
+    /// What the feature the layout gives the rim shows along the island's edges.
+    fn rims(&self) -> Vec<Rim> {
+        let shown = || {
+            let Widget(name) = self.stage.layout.rim?;
+            let local = self.stage.local(name)?;
+            Some(self.stage.features.get(name)?.rims(local))
+        };
+        shown().unwrap_or_default()
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -1697,6 +1731,9 @@ impl Island {
     /// Whatever has come due: a feature's time, or a widget that moves.
     #[tracing::instrument(level = "trace", skip_all)]
     pub fn tick(&mut self, now: Instant) {
+        if self.sunk && !self.stage.sunk() {
+            self.turn.unseen();
+        }
         if self.turn.elapse(now) {
             tracing::trace!(target: "island::frames", reason = "turn", "tick dirty");
             self.dirty = true;
@@ -1826,7 +1863,8 @@ impl Island {
                     continue;
                 };
                 let over = hovered.is_some_and(|hovered| std::ptr::eq(hovered, hit));
-                if let Some(lit) = glass.lit(pane_key(hit.raw), hit.list, own[fill], over, held) {
+                let key = hit.typing.unwrap_or_else(|| pane_key(hit.raw));
+                if let Some(lit) = glass.lit(key, hit.list, own[fill], over, held) {
                     own[fill] = lit;
                     glassed.push(fill);
                 }
@@ -2141,9 +2179,14 @@ impl Island {
         self.drip_shape = drip.as_ref().map_or([0.0; 4], |drip| drip.shape);
         let merge = merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
         let corner = (radius, power);
+        let fade = self.stage.morph.layers[COLLAPSED_LAYER]
+            .value()
+            .clamp(0.0, 1.0);
+        let vanish = if self.stage.hidden() { fade } else { 1.0 };
+        let faded = |paint: [f32; 4]| paint.map(|channel| channel * vanish);
         if strength > 0.0 {
-            let shade = [0.0, 0.0, 0.0, 0.35 * strength];
-            let line = [0.0, 0.0, 0.0, 0.3 * strength];
+            let shade = faded([0.0, 0.0, 0.0, 0.35 * strength]);
+            let line = faded([0.0, 0.0, 0.0, 0.3 * strength]);
             match &merge {
                 Some(merge) => {
                     sprites.push(Sprite::merged_shadow(
@@ -2166,8 +2209,8 @@ impl Island {
                 }
             }
         }
-        let glass = color(SURFACE).map(|channel| channel * self.look.opacity);
-        let edge = tinted(SURFACE1, SURFACE_BORDER_ALPHA);
+        let glass = faded(color(SURFACE).map(|channel| channel * self.look.opacity));
+        let edge = faded(tinted(SURFACE1, SURFACE_BORDER_ALPHA));
         match &merge {
             Some(merge) => {
                 sprites.push(Sprite::merged(body, glass, corner, merge, MERGED_FILL));
@@ -2185,9 +2228,8 @@ impl Island {
             );
         }
 
-        let fade = self.stage.morph.layers[COLLAPSED_LAYER]
-            .value()
-            .clamp(0.0, 1.0);
+        self.content = sprites.len();
+        self.row.clear();
         if self.look.glow > 0.0 && fade > 0.001 && self.aura.is_lit() && !self.stage.hidden() {
             let reach = merge.as_ref().map_or(body[3], |merge| {
                 (merge.hang[1] + merge.hang[3] - body[1]).max(body[3])
@@ -2217,14 +2259,15 @@ impl Island {
                 });
             }
         }
-        if fade > 0.001
-            && !self.stage.hidden()
-            && let Some(rim) = self.rim()
-        {
+        if fade > 0.001 && !self.stage.hidden() {
             let menu = merge.as_ref().map_or(1.0, |merge| {
                 (1.0 - merge.hang[3] / RIM_MENU_FADE).clamp(0.0, 1.0)
             });
-            sprites.extend(rim::draw(&rim, body, radius, fade * menu));
+            for rim in self.rims() {
+                // The menu hangs from the bottom.
+                let under = if rim.edge == Edge::Bottom { menu } else { 1.0 };
+                sprites.extend(rim::draw(&rim, body, radius, fade * under));
+            }
         }
         self.placed.clear();
         let clip = [body[0], body[1], body[0] + body[2], body[1] + body[3]];
@@ -2263,6 +2306,7 @@ impl Island {
                     continue;
                 };
                 let fold = [at, row, at + width, row + WIDGET_H];
+                self.row.push((*kind, [at, row, *width, WIDGET_H]));
                 let opacity = fade
                     * if *rest <= 0.0 {
                         smoothstep(*presence)
@@ -2649,15 +2693,7 @@ impl Island {
         let soon = now + self.on_beat(TICK);
         self.cache
             .retain(|_, cached| !(cached.moving && cached.redraw_at.is_some_and(|at| at <= soon)));
-        let wanted: Vec<Widget> = self
-            .stage
-            .layout
-            .widgets()
-            .filter(|kind| !self.cache.contains_key(kind))
-            .collect();
-        for kind in wanted {
-            self.draw_widget(kind, glyphs, painter, gpu, now);
-        }
+        self.draw_missing(glyphs, painter, gpu, now);
         laps.lap("widgets");
         self.sync_menu_icons();
         self.sync_droplets();
@@ -2682,8 +2718,11 @@ impl Island {
             .dress(&mut sprites, self.body, radius, self.scale, self.shown_at);
         laps.lap("compose");
         self.sync_regions(compositor);
+        let moved = self.sync_layer();
         laps.lap("regions");
-        self.show(&sprites, gpu, now);
+        if !self.show(&sprites, gpu, now) && moved {
+            self.layer.commit();
+        }
         laps.lap("present");
         if let Some(total) = laps.over(SLOW_FRAME) {
             debug!(
@@ -2797,11 +2836,11 @@ impl Island {
         tracing::trace!(target: "island::frames", pace = ?self.pace, dirty = self.dirty, "paced");
     }
 
-    /// Puts `sprites` on the surface, or sets up trying again.
+    /// Puts `sprites` on the surface, or sets up trying again; whether it went out.
     #[tracing::instrument(level = "trace", skip_all)]
-    fn show(&mut self, sprites: &[Sprite], gpu: &Gpu, now: Instant) {
+    fn show(&mut self, sprites: &[Sprite], gpu: &Gpu, now: Instant) -> bool {
         let Some(surface) = &self.surface else {
-            return;
+            return false;
         };
         let view = View {
             chain: self.chain,
@@ -2815,7 +2854,7 @@ impl Island {
                     surface = self.layer.wl_surface().id().protocol_id(),
                     "shown"
                 );
-                return;
+                return true;
             }
             Presented::Skipped => {}
             Presented::Outdated => {
@@ -2825,6 +2864,22 @@ impl Island {
             Presented::Lost => self.surface = None,
         }
         self.turn.missed(now);
+        false
+    }
+
+    /// Goes beneath fullscreen windows once nothing of it shows there, so the compositor can put
+    /// the window straight on the screen, and back over everything with the frame that shows
+    /// something again.
+    fn sync_layer(&mut self) -> bool {
+        let sunk = self.stage.sunk();
+        if sunk == self.sunk {
+            return false;
+        }
+        self.sunk = sunk;
+        self.layer
+            .set_layer(if sunk { Layer::Top } else { Layer::Overlay });
+        tracing::debug!(target: "island::frames", sunk, "layer changed");
+        true
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -2851,7 +2906,14 @@ impl Island {
                 )
             });
         // Both go into the key: over a fullscreen window the input stays empty while the blur
-        // still follows the island closing.
+        // follows the island closing until it has mostly faded.
+        let rows = if self.stage.hidden()
+            && self.stage.morph.layers[COLLAPSED_LAYER].value() < BLUR_GONE
+        {
+            Vec::new()
+        } else {
+            rows
+        };
         let mut key = holes.clone();
         key.push([-1; 4]);
         key.extend(rows.iter().copied());
@@ -3272,7 +3334,9 @@ impl Island {
                 .under(local)
                 .find(|hit| hit.on_click.is_some() || hit.hover.is_some() || hit.blocks)
             {
-                return if hit.on_click.is_some() && !hit.blocks || hit.hover.is_some() {
+                return if hit.typing.is_some() {
+                    Cursor::Text
+                } else if hit.on_click.is_some() && !hit.blocks || hit.hover.is_some() {
                     Cursor::Pointer
                 } else {
                     Cursor::Default

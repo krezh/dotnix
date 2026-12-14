@@ -253,14 +253,21 @@ impl Apps {
 
 /// The compositor's windows, each named once.
 fn clients(backend: &dyn Backend) -> Result<Vec<Client>, String> {
-    let clients = backend.clients()?;
+    let mut clients = backend.clients()?;
+    clients.retain(|client| {
+        let named = !client.address.is_empty();
+        if !named {
+            tracing::warn!(class = %client.class, "the compositor named a window with nothing; leaving it out");
+        }
+        named
+    });
     let mut seen = HashSet::new();
     for client in &clients {
-        if client.address.is_empty() {
-            return Err("the compositor named a window with nothing".to_owned());
-        }
         if !seen.insert(&client.address) {
-            return Err(format!("the compositor named window {} twice", client.address));
+            return Err(format!(
+                "the compositor named window {} twice",
+                client.address
+            ));
         }
     }
     Ok(clients)

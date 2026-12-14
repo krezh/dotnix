@@ -18,6 +18,7 @@
           overdrive.enable = true;
         };
       };
+      nixpkgs.config.rocmSupport = true;
 
       environment = {
         sessionVariables = {

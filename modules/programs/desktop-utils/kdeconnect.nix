@@ -4,6 +4,12 @@
       enable = true;
       indicator = true;
     };
+    xdg.configFile."autostart/org.kde.kdeconnect.daemon.desktop".text = ''
+      [Desktop Entry]
+      Type=Application
+      Name=KDE Connect
+      Hidden=true
+    '';
   };
   flake.modules.nixos.desktop-utils = {
     networking.firewall =

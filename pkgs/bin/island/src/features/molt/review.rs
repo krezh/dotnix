@@ -12,10 +12,11 @@ use molt_core::{
 use super::{
     build::{header, route, status, warnings},
     format::IslandUnits,
-    inputs::{body_h, row},
-    parts::{frame, hue},
+    inputs::{FOOTER_H as BUTTONS_H, body_h, row},
+    parts::{frame, hue, views},
     runtime::Molt,
-    view::{Focus, Screen, View},
+    saved::{self, Opened},
+    view::{Focus, Reviewed, Screen, View},
 };
 use crate::{
     components::{
@@ -26,19 +27,26 @@ use crate::{
     features::PanelCx,
     panel::{
         Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
-        IconButton, Item, Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
+        HeaderLead, HeaderStatus, IconButton, Item, Mark, Split, TabLabel, Table, TableRow, Trail,
+        TrailButton, Views, Width, on,
     },
-    theme::{ACCENT, CRITICAL, GREEN, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
-    ui::{BLOCK_GAP, DISPLAY_SIZE, TITLE_SIZE},
+    theme::{ACCENT, CRITICAL, GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
+    time,
+    ui::{BLOCK_GAP, DISPLAY_SIZE, INSET, SMALL_SIZE, TITLE_SIZE},
 };
 
+const LEAD: f32 = 36.0;
 const SIDE_W: f32 = 380.0;
 const TOOLBAR_H: f32 = 36.0;
 const FILTER_W: f32 = 220.0;
 const FOOTER_H: f32 = 20.0;
 const FILES_H: f32 = 170.0;
+/// The saved build's store chip, at the end of its line of facts.
+const STORE_W: f32 = 200.0;
+/// Between the saved build's facts.
+const FACT_GAP: f32 = 22.0;
 
-const fn ink(ink: Ink) -> u32 {
+pub(super) const fn ink(ink: Ink) -> u32 {
     match ink {
         Ink::Plain => TEXT,
         Ink::Old => SUBTEXT1,
@@ -49,7 +57,13 @@ const fn ink(ink: Ink) -> u32 {
     }
 }
 
-fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
+fn changes(
+    shown: &ReviewView,
+    reviewed: Reviewed,
+    height: f32,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> Block {
     let tabs = Filters {
         tabs: shown
             .tabs
@@ -65,7 +79,11 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
         on_select: {
             let statuses: Vec<_> = shown.tabs.iter().map(|(status, _, _)| *status).collect();
             p.on_local_with::<Molt, usize>(move |molt, _, tab| {
-                molt.review(Msg::Tab(statuses.get(tab).copied().flatten()));
+                send(
+                    molt,
+                    reviewed,
+                    Msg::Tab(statuses.get(tab).copied().flatten()),
+                );
             })
         },
     };
@@ -129,10 +147,10 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
                 on_click: opens.map(|opens| {
                     p.on_local::<Molt>(move |molt, view: &mut View| match &opens {
                         Opens::Changelog(index) => {
-                            molt.open_notes(*index);
-                            view.open(Screen::Notes(target));
+                            molt.open_notes(*index, reviewed);
+                            view.open(Screen::Notes(reviewed));
                         }
-                        Opens::Diff(index) => view.open(Screen::Diff(target, *index)),
+                        Opens::Diff(index) => view.open(Screen::Diff(reviewed, *index)),
                     })
                 }),
                 ..Line::default()
@@ -149,7 +167,7 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
                 glyph: None,
                 turned: false,
                 tint: Some(ACCENT),
-                on_click: p.call(|molt: &Molt| molt.review(Msg::ToggleFiles)),
+                on_click: p.call(move |molt: &Molt| send(molt, reviewed, Msg::ToggleFiles)),
             })
         });
         under.push(Block::Item(
@@ -180,6 +198,7 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
     }
     let listed = match shown.empty {
         Some(empty) => vec![Block::Empty(EmptyView {
+            tint: None,
             glyph: None,
             title: empty.into(),
             text: "".into(),
@@ -221,7 +240,7 @@ fn changes(shown: &ReviewView, target: Target, height: f32, view: &View, p: &Pan
     )
 }
 
-fn titled(
+pub(super) fn titled(
     id: &str,
     title: String,
     color: Option<u32>,
@@ -245,7 +264,7 @@ fn titled(
     Block::Frame(frame(id.to_owned(), None), blocks)
 }
 
-fn side(shown: &ReviewView, p: &PanelCx<'_>) -> Vec<Block> {
+fn side(shown: &ReviewView, reviewed: Reviewed, p: &PanelCx<'_>) -> Vec<Block> {
     let warnings = shown.warnings.as_ref().map(|card| warnings(card, None));
     if let Some(card) = &shown.activation {
         return std::iter::once(activation(card)).chain(warnings).collect();
@@ -329,7 +348,7 @@ fn side(shown: &ReviewView, p: &PanelCx<'_>) -> Vec<Block> {
                 glyph: None,
                 turned: false,
                 tint: Some(ACCENT),
-                on_click: p.call(|molt: &Molt| molt.review(Msg::ToggleOutput)),
+                on_click: p.call(move |molt: &Molt| send(molt, reviewed, Msg::ToggleOutput)),
             }));
         }
         if let Some((_, Some(output))) = &services.output {
@@ -472,6 +491,7 @@ pub(super) fn review(
         p,
     );
     head.status = Some(status(&shown.status));
+    let reviewed = Reviewed::Build(review.report.target);
     let body = body_h() - ROUTE_H - BLOCK_GAP;
     let (width, _) = screen.size();
     let list_w = width - 2.0 * crate::ui::INSET - crate::components::card::GAP - SIDE_W;
@@ -499,11 +519,122 @@ pub(super) fn review(
                     height: body,
                 },
                 vec![
-                    changes(&shown, review.report.target, body, view, p),
-                    Block::Scrolled("molt-review-side".into(), body, side(&shown, p)),
+                    changes(&shown, reviewed, body, view, p),
+                    Block::Scrolled("molt-review-side".into(), body, side(&shown, reviewed, p)),
                 ],
             ),
             row(buttons, None),
         ],
     )
+}
+
+/// A saved build's review: its facts where the steps would be, and nothing to activate.
+pub(super) fn saved(
+    opened: &Opened,
+    screen: Screen,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> (Views, Vec<Block>) {
+    let review = &opened.review;
+    let shown = present::view(review, &IslandUnits);
+    let words = saved::opened(opened, time::now());
+    let target = review.report.target;
+    let glyph = match target {
+        Target::NixOs => "molt-nixos",
+        Target::HomeManager => "molt-home-manager",
+    };
+    let mut head = views(
+        Some(HeaderLead {
+            mark: p
+                .glyph(glyph)
+                .map_or(Mark::Letter("S".into(), LAVENDER), |path| {
+                    Mark::Glyph(path, LAVENDER)
+                }),
+            size: LEAD,
+            overline: words.overline.into(),
+            title: words.title.into(),
+            title_color: None,
+            on_click: None,
+            on_point: None,
+        }),
+        Some(p.on_local::<Molt>(|_, view: &mut View| view.open(Screen::History))),
+        p,
+    );
+    head.status = Some(HeaderStatus {
+        text: words.status.into(),
+        figure: None,
+        color: OVERLAY2,
+        busy: false,
+    });
+    let facts: Vec<Block> = words
+        .facts
+        .iter()
+        .map(|(name, value, mono)| {
+            Block::Item(
+                Item {
+                    id: format!("molt-saved-{name}").into(),
+                    overline: Some((*name).into()),
+                    title: value.clone().into(),
+                    title_mono: *mono,
+                    title_size: mono.then_some(SMALL_SIZE),
+                    title_color: mono.then_some(OVERLAY1),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+        })
+        .collect();
+    let (kept, said) = words.store;
+    let store = Block::Item(
+        Item {
+            id: "molt-saved-store".into(),
+            title: "".into(),
+            trail: vec![Trail::Chip(Chip::new(
+                said,
+                if kept { GREEN } else { YELLOW },
+            ))],
+            ..Default::default()
+        },
+        Vec::new(),
+    );
+    let body = body_h() + BUTTONS_H - ROUTE_H;
+    let (width, _) = screen.size();
+    let list_w = width - 2.0 * INSET - crate::components::card::GAP - SIDE_W;
+    (
+        head,
+        vec![
+            Block::Frame(
+                frame("molt-saved-facts".to_owned(), Some(ROUTE_H)),
+                vec![Block::Columns(
+                    Split::Lead {
+                        width: width - 2.0 * (INSET + RAISED_PAD) - STORE_W,
+                        height: ROUTE_H - 2.0 * RAISED_PAD,
+                    },
+                    vec![Block::Row(FACT_GAP, facts), store],
+                )],
+            ),
+            Block::Columns(
+                Split::Lead {
+                    width: list_w,
+                    height: body,
+                },
+                vec![
+                    changes(&shown, Reviewed::Saved, body, view, p),
+                    Block::Scrolled(
+                        "molt-review-side".into(),
+                        body,
+                        side(&shown, Reviewed::Saved, p),
+                    ),
+                ],
+            ),
+        ],
+    )
+}
+
+/// To the review `reviewed` names.
+fn send(molt: &Molt, reviewed: Reviewed, msg: Msg) {
+    match reviewed {
+        Reviewed::Build(_) => molt.review(msg),
+        Reviewed::Saved => molt.history(saved::Msg::Review(msg)),
+    }
 }
