@@ -95,7 +95,7 @@
     };
 
     zen-browser = {
-      url = "github:0xc000022070/zen-browser-flake/ccce4d72ded1ed2fd1d471dc1f80eab6a89ee059";
+      url = "github:0xc000022070/zen-browser-flake/f9329a75d21aa2437f3d5364342e0c6130981aa0";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         home-manager.follows = "home-manager";
