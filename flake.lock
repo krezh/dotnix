@@ -809,16 +809,16 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796584730,
-        "narHash": "sha256-2GdrvY2/RLeKwbriC1AHC//5IQcF8ZEyxQGi+8ZCU7A=",
+        "lastModified": 1797348050,
+        "narHash": "sha256-w2CP2Tg1yCtwGgzfKl+HPxfrd3y5FnyHAfAt3HMYK8E=",
         "owner": "krezh",
         "repo": "nix-cachyos-kernel",
-        "rev": "17f0b8f85a90f11f90f9448326173529e72c2575",
+        "rev": "1e501670cf5c38bdc5b563f136cea170b5418968",
         "type": "github"
       },
       "original": {
         "owner": "krezh",
-        "ref": "v7.3.8-1",
+        "ref": "v7.3.9-1",
         "repo": "nix-cachyos-kernel",
         "type": "github"
       }
