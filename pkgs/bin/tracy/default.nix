@@ -5,12 +5,12 @@
 let
   pname = "tracy";
   # renovate: datasource=github-releases depName=wolfpld/tracy
-  version = "0.15.0";
+  version = "0.15.1";
   src = pkgs.fetchFromGitHub {
     owner = "wolfpld";
     repo = "tracy";
     tag = "v${version}";
-    hash = "sha256-Jzlw1wXNQ/pYhIK+jN47SGCMPftdH4QoDrmh36++VXE=";
+    hash = "sha256-r+s66sq6FhxYxrbI5pAAGvNCRqiuo1ZtnDmC+ss9sGQ=";
   };
 
   fromSystem = [
