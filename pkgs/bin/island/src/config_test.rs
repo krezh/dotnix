@@ -10,6 +10,27 @@ fn layouts_name_feature_widgets() {
 }
 
 #[test]
+fn over_fullscreen_names_widgets() {
+    let bar: Bar = toml::from_str("over_fullscreen = [\"disk\", \"molt\"]").unwrap();
+    assert_eq!(bar.over_fullscreen, vec![Widget("disk"), Widget("molt")]);
+    assert!(Bar::default().over_fullscreen.is_empty());
+    assert!(toml::from_str::<Bar>("over_fullscreen = [\"disc\"]").is_err());
+}
+
+#[test]
+fn disk_settings_are_checked() {
+    assert!(Disk::default().paths.is_empty());
+    let config = toml::from_str::<Config>("[features.disk]\npaths = ['/']\nlow_gib = 5")
+        .map_err(|error| error.to_string())
+        .and_then(Config::check);
+    assert!(config.is_ok());
+    let config = toml::from_str::<Config>("[features.disk]\nlow = 5")
+        .map_err(|error| error.to_string())
+        .and_then(Config::check);
+    assert!(config.is_err());
+}
+
+#[test]
 fn invalid_feature_settings_are_rejected() {
     for raw in [
         "[features.notifications.privacy]\nprivat = true",

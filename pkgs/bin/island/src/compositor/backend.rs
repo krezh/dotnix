@@ -84,6 +84,11 @@ pub trait Compositor: Send + Sync + Sized + 'static {
     fn run_keybind(&self, _run: &str) -> Result<(), String> {
         Err(format!("{} cannot run a keybind", Self::NAME))
     }
+
+    /// Turns every screen on or off, keeping what is on them.
+    fn power_screens(&self, _on: bool) -> Result<(), String> {
+        Err(format!("{} cannot turn the screens off", Self::NAME))
+    }
 }
 
 pub trait Backend: Send + Sync {
@@ -102,6 +107,7 @@ pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
     fn keybinds(&self) -> Result<Vec<Keybind>, String>;
     fn run_keybind(&self, run: &str) -> Result<(), String>;
+    fn power_screens(&self, on: bool) -> Result<(), String>;
 }
 
 impl<C: Compositor> Backend for C {
@@ -163,6 +169,10 @@ impl<C: Compositor> Backend for C {
 
     fn run_keybind(&self, run: &str) -> Result<(), String> {
         Compositor::run_keybind(self, run)
+    }
+
+    fn power_screens(&self, on: bool) -> Result<(), String> {
+        Compositor::power_screens(self, on)
     }
 }
 

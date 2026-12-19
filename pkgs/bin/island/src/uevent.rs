@@ -1,9 +1,17 @@
 //! The kernel's device events, heard over netlink the way udev hears them. Each listener reads
 //! the messages it cares about out of them.
 
+#![forbid(unsafe_code)]
+
 use std::{
-    io, mem,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    io,
+    mem::MaybeUninit,
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
+};
+
+use rustix::{
+    io::Errno,
+    net::{self, AddressFamily, RecvFlags, SocketFlags, SocketType, netlink},
 };
 
 /// The kernel's own multicast group, as opposed to udev's rebroadcast.
@@ -15,52 +23,24 @@ pub struct Socket(OwnedFd);
 
 impl Socket {
     pub fn open() -> io::Result<Self> {
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_NETLINK,
-                libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
-                libc::NETLINK_KOBJECT_UEVENT,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-        let mut address: libc::sockaddr_nl = unsafe { mem::zeroed() };
-        address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-        address.nl_groups = KERNEL;
-        let bound = unsafe {
-            libc::bind(
-                fd.as_raw_fd(),
-                (&raw const address).cast(),
-                mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t,
-            )
-        };
-        if bound < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let fd = net::socket_with(
+            AddressFamily::NETLINK,
+            SocketType::DGRAM,
+            SocketFlags::CLOEXEC,
+            Some(netlink::KOBJECT_UEVENT),
+        )?;
+        net::bind(&fd, &netlink::SocketAddrNetlink::new(0, KERNEL))?;
         Ok(Self(fd))
     }
 
     /// One message read and `parse`d; `None` when it is not one wanted, or some were dropped.
     pub fn read<T>(&self, parse: impl Fn(&[u8]) -> Option<T>) -> io::Result<Option<T>> {
-        let mut buffer = [0u8; MOST_BYTES];
-        let read = unsafe {
-            libc::recv(
-                self.0.as_raw_fd(),
-                buffer.as_mut_ptr().cast(),
-                buffer.len(),
-                0,
-            )
-        };
-        if read < 0 {
-            let error = io::Error::last_os_error();
-            return match error.raw_os_error() {
-                Some(libc::EINTR | libc::ENOBUFS) => Ok(None),
-                _ => Err(error),
-            };
+        let mut buffer = [MaybeUninit::<u8>::uninit(); MOST_BYTES];
+        match net::recv(&self.0, &mut buffer, RecvFlags::empty()) {
+            Ok(((message, _), _)) => Ok(parse(message)),
+            Err(Errno::INTR | Errno::NOBUFS) => Ok(None),
+            Err(error) => Err(error.into()),
         }
-        Ok(parse(&buffer[..read as usize]))
     }
 
     /// Waits for the next message `parse` wants.

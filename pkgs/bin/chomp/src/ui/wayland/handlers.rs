@@ -129,10 +129,14 @@ impl LayerShellHandler for App {
         for i in 0..self.output_surfaces.len() {
             if &self.output_surfaces[i].layer_surface == layer {
                 self.output_surfaces[i].configured = true;
-                self.output_surfaces[i].width = configure.new_size.0;
-                self.output_surfaces[i].height = configure.new_size.1;
-
-                let _ = self.draw_index(i, qh);
+                if configure.new_size.0 > 0 {
+                    self.output_surfaces[i].width = configure.new_size.0;
+                }
+                if configure.new_size.1 > 0 {
+                    self.output_surfaces[i].height = configure.new_size.1;
+                }
+                self.output_surfaces[i].needs_render = true;
+                self.draw_index(i, qh);
                 break;
             }
         }

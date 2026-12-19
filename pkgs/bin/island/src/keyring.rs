@@ -1,15 +1,19 @@
 //! A locked keyring is asked to unlock, which may show its prompt.
 
+#![forbid(unsafe_code)]
+
 use std::{collections::HashMap, time::Duration};
 
 use futures::StreamExt;
+use rustix::rand::{GetRandomFlags, getrandom};
 use tracing::info;
 use zbus::{
     Connection, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant, Proxy, Variant, block_on,
     message::Type,
 };
+use zeroize::Zeroize;
 
-use crate::dbus::uncached;
+use crate::{dbus::uncached, lock::SecretBytes};
 
 const SECRETS: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
@@ -31,14 +35,19 @@ fn none(path: &OwnedObjectPath) -> bool {
     path.as_str() == "/"
 }
 
-fn random_key() -> Result<Vec<u8>, String> {
-    let mut key = vec![0_u8; 32];
-    let filled = unsafe { libc::getrandom(key.as_mut_ptr().cast(), key.len(), 0) };
-    if usize::try_from(filled).ok() != Some(key.len()) {
-        return Err(format!(
-            "cannot make a key: {}",
-            std::io::Error::last_os_error()
-        ));
+fn random_key() -> Result<SecretBytes, String> {
+    let mut key = SecretBytes::new(32)?;
+    let bytes = key.as_mut_bytes();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let filled = rustix::io::retry_on_intr(|| {
+            getrandom(&mut bytes[offset..], GetRandomFlags::empty())
+        })
+        .map_err(|error| format!("cannot make a key: {error}"))?;
+        if filled == 0 {
+            return Err("cannot make a key: unexpected empty getrandom".to_owned());
+        }
+        offset += filled;
     }
     Ok(key)
 }
@@ -134,7 +143,7 @@ fn unlock(
 }
 
 /// Made and stored the first time. With `ask` off, a locked keyring is not asked to unlock.
-pub fn database_key(ask: bool) -> Result<Vec<u8>, Failure> {
+pub fn database_key(ask: bool) -> Result<SecretBytes, Failure> {
     let connection =
         block_on(Connection::session()).map_err(|error| format!("no session bus: {error}"))?;
     let (service, session): (Proxy<'_>, OwnedObjectPath) = block_on(async {
@@ -158,14 +167,16 @@ pub fn database_key(ask: bool) -> Result<Vec<u8>, Failure> {
         (None, None) => None,
     };
     if let Some(item) = item {
-        let (_, _, key, _): Secret = block_on(async {
+        let (_, _, mut key, _): Secret = block_on(async {
             uncached(&connection, SECRETS, item.as_str(), ITEM)
                 .await?
                 .call("GetSecret", &(&session,))
                 .await
         })
         .map_err(|error| format!("cannot read the database key: {error}"))?;
-        return Ok(key);
+        let locked_key = SecretBytes::from_slice(&key);
+        key.as_mut_slice().zeroize();
+        return Ok(locked_key?);
     }
 
     let collection: OwnedObjectPath = block_on(service.call("ReadAlias", &("default",)))
@@ -189,8 +200,8 @@ pub fn database_key(ask: bool) -> Result<Vec<u8>, Failure> {
     ]);
     let secret = (
         &session,
-        Vec::<u8>::new(),
-        key.clone(),
+        &[] as &[u8],
+        key.as_bytes(),
         "application/octet-stream",
     );
     let (_, prompt): (OwnedObjectPath, OwnedObjectPath) = block_on(async {

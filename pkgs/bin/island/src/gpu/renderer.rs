@@ -2,23 +2,29 @@
 
 use std::{
     cell::RefCell,
-    ffi::c_void,
-    ptr::NonNull,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
-use super::damage::{Damage, covered};
-use crate::merge::{MAX_DROPS, Merge, Split};
-
-use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle,
-    WaylandDisplayHandle, WaylandWindowHandle,
+use super::{
+    damage::{Damage, covered},
+    export::DeviceTexture,
 };
+use crate::{
+    merge::{MAX_DROPS, Merge, Split},
+    share::Image,
+};
+
+use ash::ext;
+use bytemuck::{NoUninit, must_cast_slice};
 use tracing::{error, info, warn};
-use wayland_client::{Connection, Proxy, protocol::wl_surface::WlSurface};
+use wgpu::hal::api::Vulkan;
+
+#[path = "window.rs"]
+mod window;
+pub(crate) use window::{LockNative, Window};
 
 /// The atlas's side when the device opens; it grows once, to [`MOST_ATLAS`], before it is ever
 /// emptied to make room.
@@ -611,7 +617,7 @@ pub fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, NoUninit)]
 pub struct Sprite {
     pub rect: [f32; 4],
     pub uv: [f32; 4],
@@ -625,6 +631,8 @@ pub struct Sprite {
     /// the bottom edge and how much, each over the shader's `EDGE_DEPTH`.
     pub edges: [f32; 4],
 }
+
+const _: () = assert!(size_of::<Sprite>() == 6 * size_of::<[f32; 4]>());
 
 /// For a sprite that fades under no edge.
 pub const NO_EDGES: [f32; 4] = [0.0; 4];
@@ -1083,25 +1091,6 @@ fn sprite_room(device: &wgpu::Device, sprites: usize) -> wgpu::Buffer {
     })
 }
 
-pub(super) fn bytes<T>(items: &[T]) -> &[u8] {
-    // Sprites are plain floats, and the screen's size is too.
-    unsafe { std::slice::from_raw_parts(items.as_ptr().cast(), std::mem::size_of_val(items)) }
-}
-
-#[derive(Debug)]
-struct Display(NonNull<c_void>);
-// Only ever handed to wgpu, which keeps it for the connection's life.
-unsafe impl Send for Display {}
-unsafe impl Sync for Display {}
-
-impl HasDisplayHandle for Display {
-    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
-        let raw = RawDisplayHandle::Wayland(WaylandDisplayHandle::new(self.0));
-        // The connection outlives the instance holding this.
-        Ok(unsafe { DisplayHandle::borrow_raw(raw) })
-    }
-}
-
 const SCALE_SHADER: &str = r"
 struct Scale {
     content: vec4<f32>,
@@ -1229,7 +1218,7 @@ impl Scaler {
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("scale"),
-                contents: bytes(&uniform),
+                contents: must_cast_slice(&uniform),
                 usage: wgpu::BufferUsages::UNIFORM,
             },
         );
@@ -1285,7 +1274,6 @@ pub struct Gpu {
     screen: wgpu::Buffer,
     size: [f32; 2],
     instance: wgpu::Instance,
-    display: NonNull<c_void>,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -1301,65 +1289,115 @@ pub struct Gpu {
     present_mode: wgpu::PresentMode,
     /// Set once the driver lost the device, such as after a GPU reset.
     lost: Arc<AtomicBool>,
+    export_device_id: u64,
 }
 
-fn surface(
-    instance: &wgpu::Instance,
-    display: NonNull<c_void>,
-    window: &WlSurface,
-) -> Result<wgpu::Surface<'static>, String> {
-    let window = NonNull::new(window.id().as_ptr().cast()).ok_or("the surface is gone")?;
-    // The Wayland surface outlives this one: an island drops its wgpu surface first.
-    unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(RawDisplayHandle::Wayland(WaylandDisplayHandle::new(
-                display,
-            ))),
-            raw_window_handle: RawWindowHandle::Wayland(WaylandWindowHandle::new(window)),
-        })
+#[derive(Clone)]
+pub(super) struct DeviceQueue {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+impl DeviceQueue {
+    pub(super) fn device(&self) -> &wgpu::Device {
+        &self.device
     }
-    .map_err(|error| format!("cannot draw on the surface: {error}"))
+
+    pub(super) fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    fn into_parts(self) -> (wgpu::Device, wgpu::Queue) {
+        (self.device, self.queue)
+    }
+}
+
+fn open_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<DeviceQueue, wgpu::RequestDeviceError> {
+    if !adapter.features().contains(desc.required_features)
+        || (desc
+            .required_features
+            .intersects(wgpu::Features::all_experimental_mask())
+            && !desc.experimental_features.is_enabled())
+        || !desc.required_limits.check_limits(&adapter.limits())
+    {
+        return pollster::block_on(adapter.request_device(desc))
+            .map(|(device, queue)| DeviceQueue { device, queue });
+    }
+    // Borrow the HAL adapter without taking ownership of its physical device.
+    #[expect(unsafe_code)]
+    let hal = unsafe { adapter.as_hal::<Vulkan>() };
+    let open = hal.and_then(|hal_adapter| {
+        if !hal_adapter
+            .physical_device_capabilities()
+            .supports_extension(ext::queue_family_foreign::NAME)
+        {
+            return None;
+        }
+        // Features and limits were checked above. Only add the supported foreign queue extension.
+        #[expect(unsafe_code)]
+        unsafe {
+            hal_adapter.open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(|args| {
+                    if !args.extensions.contains(&ext::queue_family_foreign::NAME) {
+                        args.extensions.push(ext::queue_family_foreign::NAME);
+                    }
+                })),
+            )
+        }
+        .ok()
+    });
+    if let Some(hal_device) = open {
+        // The same adapter opened this device with exactly the requested features.
+        #[expect(unsafe_code)]
+        return unsafe { adapter.create_device_from_hal::<Vulkan>(hal_device, desc) }
+            .map(|(device, queue)| DeviceQueue { device, queue });
+    }
+    pollster::block_on(adapter.request_device(desc))
+        .map(|(device, queue)| DeviceQueue { device, queue })
 }
 
 impl Gpu {
-    /// Started from the first surface, as an adapter has to be able to draw on it. `size` is what
-    /// sprites are placed in.
-    pub fn new(
-        conn: &Connection,
-        window: &WlSurface,
+    fn open(
+        instance: wgpu::Instance,
+        first: &wgpu::Surface<'_>,
         size: [f32; 2],
-    ) -> Result<(Self, wgpu::Surface<'static>), String> {
-        let display = NonNull::new(conn.backend().display_ptr().cast())
-            .ok_or("no Wayland display to draw on")?;
-        let mut descriptor =
-            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Display(display)));
-        descriptor.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(descriptor);
-        let first = surface(&instance, display, window)?;
+    ) -> Result<Self, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&first),
+            compatible_surface: Some(first),
             ..Default::default()
         }))
         .map_err(|error| format!("no graphics adapter: {error}"))?;
         info!(adapter = adapter.get_info().name, "drawing with wgpu");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))
+        let paired = open_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            },
+        )
         .map_err(|error| format!("cannot open the graphics device: {error}"))?;
-        device.on_uncaptured_error(Arc::new(|fault| {
+        paired.device().on_uncaptured_error(Arc::new(|fault| {
             error!("the graphics device refused something: {fault}");
         }));
         let lost = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&lost);
-        device.set_device_lost_callback(move |reason, message| {
-            if matches!(reason, wgpu::DeviceLostReason::Unknown) {
-                error!("lost the graphics device: {message}");
-                flag.store(true, Ordering::Relaxed);
-            }
-        });
-        super::export::Images::offer(&device, &queue);
+        paired
+            .device()
+            .set_device_lost_callback(move |reason, message| {
+                if matches!(reason, wgpu::DeviceLostReason::Unknown) {
+                    error!("lost the graphics device: {message}");
+                    flag.store(true, Ordering::Relaxed);
+                }
+            });
+        let export_device_id = super::export::Images::offer(&paired);
+        let (device, queue) = paired.into_parts();
         let caps = first.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -1410,9 +1448,9 @@ impl Gpu {
         queue.write_buffer(
             &screen,
             0,
-            bytes(&[size[0], size[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            must_cast_slice(&[size[0], size[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         );
-        queue.write_buffer(&screen, 32, bytes(&NO_CHAIN));
+        queue.write_buffer(&screen, 32, must_cast_slice(&NO_CHAIN));
         let items = RefCell::new(sprite_room(&device, FIRST_ROOM));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -1473,29 +1511,26 @@ impl Gpu {
             &atlas_view,
             (&sampler, &smooth),
         );
-        Ok((
-            Self {
-                screen,
-                size,
-                instance,
-                display,
-                adapter,
-                device,
-                queue,
-                pipeline,
-                bind_group,
-                atlas,
-                atlas_view,
-                samplers: (sampler, smooth),
-                scaler,
-                items,
-                format,
-                alpha_mode,
-                present_mode,
-                lost,
-            },
-            first,
-        ))
+        Ok(Self {
+            screen,
+            size,
+            instance,
+            adapter,
+            device,
+            queue,
+            pipeline,
+            bind_group,
+            atlas,
+            atlas_view,
+            samplers: (sampler, smooth),
+            scaler,
+            items,
+            format,
+            alpha_mode,
+            present_mode,
+            lost,
+            export_device_id,
+        })
     }
 
     /// A bigger atlas in place of the full one, empty; whether there was room to grow it.
@@ -1535,33 +1570,42 @@ impl Gpu {
         self.queue.submit([encoder.finish()]);
     }
 
+    pub(super) fn export_device_id(&self) -> u64 {
+        self.export_device_id
+    }
+
+    pub fn can_scale(&self, source: &Image) -> bool {
+        source
+            .downcast_ref::<DeviceTexture>()
+            .is_some_and(|frame| frame.same_device(self.export_device_id))
+    }
+
     /// Draws `source` into the atlas at `slot`, scaled to fill `content`, the part of the slot
     /// it covers as shares of it, and clears the rest of the slot.
     pub fn scale_into(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        source: &wgpu::Texture,
+        source: &Image,
         slot: [u32; 4],
         content: [f32; 4],
         opaque: bool,
-    ) {
+    ) -> bool {
+        let Some(frame) = source.downcast_ref::<DeviceTexture>() else {
+            return false;
+        };
+        if !frame.same_device(self.export_device_id) {
+            return false;
+        }
         self.scaler.draw(
             &self.device,
             encoder,
-            source,
+            frame.texture(),
             &self.atlas_view,
             slot,
             content,
             opaque,
         );
-    }
-
-    pub fn surface(&self, window: &WlSurface) -> Result<wgpu::Surface<'static>, String> {
-        let made = surface(&self.instance, self.display, window)?;
-        if !self.adapter.is_surface_supported(&made) {
-            return Err("the graphics adapter cannot draw on this surface".to_owned());
-        }
-        Ok(made)
+        true
     }
 
     pub fn configure(&self, surface: &wgpu::Surface<'_>, width: u32, height: u32) {
@@ -1642,8 +1686,9 @@ impl Gpu {
         screen[0] = [width, height, scale, 0.0];
         screen[1] = [x, y, 0.0, 0.0];
         screen[2..].copy_from_slice(&view.chain);
-        self.queue.write_buffer(&self.screen, 0, bytes(&screen));
-        self.queue.write_buffer(&items, 0, bytes(sprites));
+        self.queue
+            .write_buffer(&self.screen, 0, must_cast_slice(&screen));
+        self.queue.write_buffer(&items, 0, must_cast_slice(sprites));
     }
 
     fn record(

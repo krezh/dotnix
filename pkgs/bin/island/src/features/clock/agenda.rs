@@ -1,6 +1,8 @@
 //! An event as a row: its hours and calendar over its title and place, led by its calendar's
 //! color, saying when it is under way or how soon it starts; opened, what it says and what to do.
 
+use chrono::NaiveDate;
+
 use super::{
     runtime::Clock,
     state::{Calendar, Event},
@@ -47,6 +49,33 @@ pub fn details_height(lines: usize, buttons: bool) -> f32 {
     }
 }
 
+fn maps_url(location: &str) -> String {
+    let mut query = String::with_capacity(location.len());
+    for byte in location.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                query.push(byte as char);
+            }
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(query, "%{byte:02X}");
+            }
+        }
+    }
+    format!("https://www.openstreetmap.org/search?query={query}")
+}
+
+fn overline(event: &Event, calendar: &Calendar, day: NaiveDate) -> String {
+    let name = calendar.name(event);
+    words::day_progress(event, day)
+        .into_iter()
+        .chain([words::hours(event)])
+        .chain((!name.is_empty()).then(|| name.to_owned()))
+        .chain(event.tentative.then(|| "Tentative".to_owned()))
+        .chain(event.free.then(|| "Free".to_owned()))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
 fn place(y: f32, height: f32, opacity: f32, drawn: Option<f32>) -> Place {
     Place {
         inset: 0.0,
@@ -87,12 +116,21 @@ fn details(event: &Event, open: f32, full: f32, p: &PanelCx<'_>) -> Option<Block
         });
     }
     if let Some(location) = event.location.clone() {
+        let maps = maps_url(&location);
         buttons.push(IconButton {
             glyph: p.glyph("calendar-copy"),
             ..IconButton::text(
                 "Copy location",
                 false,
                 on(move |_| copy::text(location.clone())),
+            )
+        });
+        buttons.push(IconButton {
+            glyph: p.glyph("calendar-maps"),
+            ..IconButton::text(
+                "Maps",
+                false,
+                on(move |_| launch::open(&maps, "the event's location")),
             )
         });
     }
@@ -159,6 +197,7 @@ fn trail(event: &Event, now: i64, today: bool) -> Option<Trail> {
 pub fn row(
     event: &Event,
     calendar: &Calendar,
+    day: NaiveDate,
     now: i64,
     today: bool,
     unfolding: Option<(f32, f32)>,
@@ -167,6 +206,7 @@ pub fn row(
 ) -> Block {
     let tint = calendar.color(event);
     let past = event.ends() <= now;
+    let muted = past || event.tentative;
     let glyph = if event.all_day() {
         "calendar-day"
     } else {
@@ -177,12 +217,12 @@ pub fn row(
         lead: Some(Lead {
             mark: p.glyph(glyph).map(|path| Mark::Glyph(path, tint)),
             tint: Some(tint),
-            faded: past,
+            faded: muted,
             ..Default::default()
         }),
-        overline: Some(format!("{} · {}", words::hours(event), calendar.name(event)).into()),
+        overline: Some(overline(event, calendar, day).into()),
         title: event.title.clone().into(),
-        title_color: past.then_some(OVERLAY1),
+        title_color: muted.then_some(OVERLAY1),
         detail: event.location.clone().unwrap_or_default().into(),
         trail: trail(event, now, today).into_iter().collect(),
         ..Default::default()
@@ -193,13 +233,19 @@ pub fn row(
         .into_iter()
         .collect();
     let key = event.key.clone();
-    let opens = event.description.is_some() || event.link.is_some() || event.location.is_some();
+    let description = event.description.clone();
+    let buttons = event.link.is_some() || event.location.is_some();
+    let opens = description.is_some() || buttons;
     Block::Frame(
         FrameView {
             id: format!("calendar-frame-{}", event.key).into(),
             look: Look::Inset,
             on_click: click.or_else(|| {
-                opens.then(|| p.on_local::<Clock>(move |_, view: &mut View| view.toggle(&key)))
+                opens.then(|| {
+                    p.on_local::<Clock>(move |_, view: &mut View| {
+                        view.toggle(&key, description.clone(), buttons);
+                    })
+                })
             }),
             on_dismiss: None,
             countdown: None,
@@ -211,3 +257,7 @@ pub fn row(
         vec![Block::Item(item, under)],
     )
 }
+
+#[cfg(test)]
+#[path = "agenda_test.rs"]
+mod tests;

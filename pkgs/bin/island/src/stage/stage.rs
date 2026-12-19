@@ -12,7 +12,9 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{COLLAPSED_H, COLLAPSED_LAYER, FOLD_SPRING, Grab, Mode, Morph, Panel, Shape, Stance};
+use super::{
+    COLLAPSED_H, COLLAPSED_LAYER, FOLD_SPRING, Grab, Mode, Morph, Panel, Perches, Shape, Stance,
+};
 use crate::{
     config,
     features::{self, AnyLocal, Features, IslandInfo, PanelCx},
@@ -41,6 +43,7 @@ pub struct Stage {
     pub shown: RefCell<HashSet<&'static str>>,
     pub hovered: bool,
     pub fullscreen: bool,
+    pub clearing: bool,
     /// Hidden by a panel closing over a fullscreen window, so it folds away whole, not fading.
     pub folding: bool,
     pub morph: Morph,
@@ -55,6 +58,11 @@ pub struct Stage {
     pub monitor_stale: bool,
     /// Widgets that asked to be shown in a droplet of their own, so are not in the bar.
     pub droplets: HashSet<&'static str>,
+    /// Widgets the layout keeps over a fullscreen window whose droplets are out there, so the
+    /// island stands as them alone rather than hiding.
+    pub perched: HashSet<&'static str>,
+    /// When each of those shows whole or rests as its glyph.
+    pub perches: Perches,
 }
 
 fn monitor_of(workspaces: Option<&Snapshot>, display: Option<Uuid>) -> Option<&Monitor> {
@@ -95,6 +103,7 @@ impl Stage {
             shown: RefCell::default(),
             hovered: false,
             fullscreen: false,
+            clearing: false,
             folding: false,
             morph: Morph::new(),
             features,
@@ -105,13 +114,26 @@ impl Stage {
             workspaces,
             display: None,
             droplets: HashSet::new(),
+            perched: HashSet::new(),
+            perches: Perches::default(),
         };
         stage.sync_held();
         stage
     }
 
     pub fn hidden(&self) -> bool {
-        self.mode == Mode::Collapsed && self.fullscreen
+        self.mode == Mode::Collapsed
+            && self.fullscreen
+            && (self.clearing || self.perched.is_empty())
+    }
+
+    /// Over a fullscreen window as only the droplets kept there, which the pointer passes
+    /// through.
+    pub fn perching(&self) -> bool {
+        self.mode == Mode::Collapsed
+            && self.fullscreen
+            && !self.clearing
+            && !self.perched.is_empty()
     }
 
     /// Hidden as the bar was, so it fades with the bar's layer.
@@ -254,7 +276,7 @@ impl Stage {
 
     pub fn active_layer(&self) -> Option<usize> {
         match self.mode {
-            Mode::Collapsed if self.fullscreen => None,
+            Mode::Collapsed if self.hidden() => None,
             Mode::Collapsed => Some(COLLAPSED_LAYER),
             Mode::Open(kind) => Some(kind.layer()),
         }
@@ -263,7 +285,12 @@ impl Stage {
     /// `bar` is the bar's width at rest, once it is known.
     pub fn desired_shape(&self, bar: Option<f32>) -> Option<Shape> {
         match self.mode {
-            Mode::Collapsed if self.fullscreen => Some(Shape { w: 0.0, h: 0.0 }),
+            Mode::Collapsed if self.hidden() => Some(Shape { w: 0.0, h: 0.0 }),
+            // Never narrower than tall, so one resting as its glyph is round.
+            Mode::Collapsed if self.fullscreen => bar.map(|bar| Shape {
+                w: bar.max(COLLAPSED_H),
+                h: COLLAPSED_H,
+            }),
             Mode::Collapsed => bar.map(|bar| Shape {
                 w: collapsed_width(bar, self.hovered),
                 h: COLLAPSED_H,
@@ -276,6 +303,8 @@ impl Stage {
     /// `local_still` judges each part.
     pub fn still(&self, local_still: impl Fn(&dyn AnyLocal) -> bool) -> bool {
         self.morph.is_settled()
+            && !self.clearing
+            && self.perches.is_settled()
             && (self.hidden() || self.locals.iter().all(|(_, local)| local_still(&**local)))
             && self.held.is_settled()
     }

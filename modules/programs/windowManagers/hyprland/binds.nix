@@ -105,6 +105,21 @@
               rule = exec "${shell.run} toggle keybinds";
               desc = "Keybinds";
             };
+            "SUPER_L" = {
+              rule = exec "${shell.run} reach on";
+              desc = "Reach droplets over fullscreen";
+              ignore_mods = true;
+              non_consuming = true;
+              transparent = true;
+            };
+            "SUPER + SUPER_L" = {
+              rule = exec "${shell.run} reach off";
+              desc = "Let go of droplets over fullscreen";
+              release = true;
+              ignore_mods = true;
+              non_consuming = true;
+              transparent = true;
+            };
             "${mainMod} + B" = {
               rule = exec "${shell.run} toggle which-key browser";
               desc = "Browser";

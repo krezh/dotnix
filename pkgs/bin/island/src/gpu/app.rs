@@ -152,7 +152,7 @@ impl App {
     fn island_of(&mut self, surface: &wl_surface::WlSurface) -> Option<&mut Island> {
         self.islands
             .iter_mut()
-            .find(|island| island.layer.wl_surface() == surface)
+            .find(|island| island.layer().wl_surface() == surface)
     }
 
     fn open(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
@@ -186,7 +186,7 @@ impl App {
             bubble: self.config.bubble,
         };
         let mut island = Island::new(stage, layer, output, scale as f32, look);
-        let surface = island.layer.wl_surface().clone();
+        let surface = island.layer().wl_surface().clone();
         match (&self.viewporter, &self.fractional) {
             (Some(viewporter), Some(fractional)) => {
                 let viewport = viewporter.get_viewport(&surface, &self.scale_handle, ());
@@ -204,34 +204,24 @@ impl App {
             island.set_output_name(&name);
         }
         island.blur = self.blur_manager.as_ref().map(|manager| {
-            manager.get_background_effect(island.layer.wl_surface(), &self.blur_handle, ())
+            manager.get_background_effect(island.layer().wl_surface(), &self.blur_handle, ())
         });
-        island.layer.commit();
+        island.layer().commit();
         info!("opened an island");
         self.islands.push(island);
     }
 
     fn start_drawing(&mut self, index: usize) {
         let island = &mut self.islands[index];
-        let window = island.layer.wl_surface();
         let size = [SURFACE_W, SURFACE_H];
-        let surface = match &self.gpu {
-            Some(gpu) => gpu.surface(window),
-            None => Gpu::new(&self.conn, window, size).map(|(gpu, surface)| {
+        let result = match &self.gpu {
+            Some(gpu) => island.bind_surface(gpu),
+            None => island.start_gpu(&self.conn, size).map(|gpu| {
                 self.gpu = Some(gpu);
-                surface
             }),
         };
-        match surface {
-            Ok(surface) => {
-                if let Some(gpu) = &self.gpu {
-                    let (width, height) = island.buffer_size();
-                    gpu.configure(&surface, width, height);
-                }
-                island.surface = Some(surface);
-                island.dirty = true;
-            }
-            Err(error) => error!("{error}"),
+        if let Err(error) = result {
+            error!("{error}");
         }
     }
 
@@ -277,7 +267,7 @@ impl App {
         let focused = self.keyboard_on.clone();
         self.islands
             .iter_mut()
-            .find(|island| Some(island.layer.wl_surface()) == focused.as_ref())
+            .find(|island| Some(island.layer().wl_surface()) == focused.as_ref())
     }
 
     fn key(&mut self, key: &Key) {
@@ -384,12 +374,12 @@ impl App {
                 else {
                     continue;
                 };
-                island.layer.set_size(0, height.max(1) as u32);
+                island.layer().set_size(0, height.max(1) as u32);
             } else {
-                island.layer.set_size(0, SURFACE_H as u32);
+                island.layer().set_size(0, SURFACE_H as u32);
             }
             island.stand.asked = wanted;
-            island.layer.commit();
+            island.layer().commit();
         }
     }
 
@@ -448,6 +438,18 @@ impl App {
                     island.dismiss();
                 }
                 Ok(Report::did(Row::said("Closed what was open")).into())
+            }
+            Control::Reach(switch) => {
+                let mut reaching = false;
+                for island in &mut self.islands {
+                    reaching |= island.reach(switch);
+                }
+                let said = if reaching {
+                    "Droplets over fullscreen take the pointer"
+                } else {
+                    "Droplets over fullscreen let the pointer through"
+                };
+                Ok(Report::did(Row::said(said)).into())
             }
             Control::Feature(name, args) => self
                 .features
@@ -571,7 +573,7 @@ impl CompositorHandler for App {
         if let Some(island) = self
             .islands
             .iter_mut()
-            .find(|island| island.layer.wl_surface() == surface)
+            .find(|island| island.layer().wl_surface() == surface)
             .filter(|island| island.fractional.is_none())
         {
             surface.set_buffer_scale(scale);
@@ -581,7 +583,7 @@ impl CompositorHandler for App {
         if let Some(cover) = self
             .covers
             .iter_mut()
-            .find(|cover| cover.layer.wl_surface() == surface)
+            .find(|cover| cover.layer().wl_surface() == surface)
         {
             cover.rescale(scale, gpu);
         }
@@ -676,8 +678,8 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.islands.retain(|island| &island.layer != layer);
-        self.covers.retain(|cover| &cover.layer != layer);
+        self.islands.retain(|island| island.layer() != layer);
+        self.covers.retain(|cover| cover.layer() != layer);
     }
 
     fn configure(
@@ -691,7 +693,7 @@ impl LayerShellHandler for App {
         if let Some(island) = self
             .islands
             .iter_mut()
-            .find(|island| &island.layer == layer)
+            .find(|island| island.layer() == layer)
         {
             island.configured = true;
             island.resized(configure.new_size, self.gpu.as_ref());
@@ -701,7 +703,7 @@ impl LayerShellHandler for App {
             .holder()
             .map(|island| (island.output.clone(), island.holes()));
         if let (Some(cover), Some(gpu)) = (
-            self.covers.iter_mut().find(|cover| &cover.layer == layer),
+            self.covers.iter_mut().find(|cover| cover.layer() == layer),
             &self.gpu,
         ) {
             cover.size = configure.new_size;
@@ -710,9 +712,7 @@ impl LayerShellHandler for App {
                 .filter(|(output, _)| *output == cover.output)
                 .map_or(&[][..], |(_, holes)| holes.as_slice());
             cover.take_pointer_around(own, &self.compositor);
-            if cover.surface.is_none() {
-                cover.surface = gpu.surface(cover.layer.wl_surface()).ok();
-            }
+            cover.init_surface(gpu);
             cover.draw(gpu);
         }
     }
@@ -795,7 +795,7 @@ impl PointerHandler for App {
             if self
                 .covers
                 .iter()
-                .any(|cover| cover.layer.wl_surface() == &event.surface)
+                .any(|cover| cover.layer().wl_surface() == &event.surface)
             {
                 if matches!(event.kind, PointerEventKind::Press { .. })
                     && let Some(island) = self.holder()
@@ -1077,7 +1077,7 @@ pub fn run(
             app.open(&qh, output);
         }
         for index in 0..app.islands.len() {
-            if app.islands[index].configured && app.islands[index].surface.is_none() {
+            if app.islands[index].configured && !app.islands[index].has_surface() {
                 app.start_drawing(index);
             }
         }
@@ -1126,7 +1126,7 @@ pub fn run(
             if let Some(island) = app
                 .islands
                 .iter_mut()
-                .find(|island| island.layer.wl_surface() == &surface)
+                .find(|island| island.layer().wl_surface() == &surface)
             {
                 island.set_scale(scale, gpu);
             }
@@ -1156,11 +1156,12 @@ pub fn run(
             for island in &mut app.islands {
                 if island.wants_frame() {
                     drew = true;
-                    let surface = island.layer.wl_surface();
                     if island.turn.start() {
+                        let surface = island.layer().wl_surface();
                         surface.frame(&qh, FrameCallbackData(surface.clone()));
                     }
                     if let Some(presentation) = &presentation {
+                        let surface = island.layer().wl_surface();
                         presentation.feedback(surface, &app.scale_handle, surface.clone());
                     }
                     island.frame(&app.glyphs, &mut app.painter, gpu, &app.compositor);
@@ -1180,7 +1181,7 @@ pub fn run(
         if app.gpu.as_ref().is_some_and(Gpu::lost) {
             warn!("opening the graphics device again");
             for island in &mut app.islands {
-                island.surface = None;
+                island.clear_surface();
                 island.forget_atlas();
             }
             app.painter.empty();

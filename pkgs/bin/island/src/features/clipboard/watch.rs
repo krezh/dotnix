@@ -1,8 +1,10 @@
+#![forbid(unsafe_code)]
+
 use std::{
     collections::HashMap,
     fs::File,
     io::{self, ErrorKind, Read},
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::fd::{AsFd, OwnedFd},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -195,16 +197,6 @@ fn send(fd: OwnedFd, data: Arc<Vec<u8>>) {
     });
 }
 
-fn readable(fd: &impl AsRawFd, timeout: Duration) -> bool {
-    let mut poll = libc::pollfd {
-        fd: fd.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let millis = libc::c_int::try_from(timeout.as_millis()).unwrap_or(libc::c_int::MAX);
-    (unsafe { libc::poll(&mut poll, 1, millis) }) > 0
-}
-
 /// `None` when it is larger than `limit` or the app takes too long.
 fn receive(
     connection: &Connection,
@@ -220,8 +212,7 @@ fn receive(
     let mut data = Vec::new();
     let mut chunk = [0; 64 * 1024];
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() || !readable(&reader, left) {
+        if pipe::readable(&reader, deadline).is_err() {
             debug!(mime, "the app took too long to hand over its copy");
             return Ok(None);
         }
@@ -568,10 +559,14 @@ pub(super) fn run(
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
-        match wake::wait(guard, wake.as_raw_fd(), watch.paste_at) {
+        match wake::wait(guard, wake.as_fd(), watch.paste_at) {
             Ok(true) => wake.drain(),
             Ok(false) => {}
             Err(error) => return Ended::Failed(error),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "watch_test.rs"]
+mod tests;

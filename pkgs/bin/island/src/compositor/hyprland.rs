@@ -646,6 +646,12 @@ impl Compositor for Hyprland {
     fn run_keybind(&self, run: &str) -> Result<(), String> {
         hyprland_binds::run(run)
     }
+
+    fn power_screens(&self, on: bool) -> Result<(), String> {
+        let state = if on { "on" } else { "off" };
+        dispatch(&format!("hl.dsp.dpms({{ action = \"{state}\" }})"))
+            .map_err(|error| format!("cannot turn the screens {state}: {error}"))
+    }
 }
 
 #[cfg(test)]

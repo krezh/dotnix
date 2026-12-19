@@ -11,8 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wayland_client::Connection;
 
-use super::hardware::HardwareEncoder;
+use super::hardware::{HardwareEncoder, HardwareFrame};
 use super::ipc::{ReplayStatus, ServiceState};
+use super::parameters::ReplayParameters;
 use crate::cli::Settings;
 use crate::compositor::{
     self, CaptureHandle, Compositor, TaggedWindow,
@@ -20,7 +21,6 @@ use crate::compositor::{
         foreign_toplevel::ForeignToplevelCapture, hyprland_toplevel::HyprlandToplevelCapture,
     },
 };
-use crate::replay::hardware::HardwareFrame;
 
 /// The toplevel capture protocol of the running compositor.
 enum ToplevelCapture {
@@ -70,13 +70,33 @@ pub struct SavedReplay {
     pub duration: Duration,
 }
 
-struct BufferedPacket {
-    packet: ffmpeg::Packet,
-    timestamp_micros: i64,
+// Start a batch at each keyframe, or mid-GOP if a save still holds the previous batch.
+struct PacketBatch {
+    packets: Vec<ffmpeg::Packet>,
+    start_micros: i64,
+    end_micros: i64,
+    bytes: u64,
+}
+
+impl PacketBatch {
+    fn starts_with_keyframe(&self) -> bool {
+        self.packets[0].is_key()
+    }
+}
+
+struct ReplaySnapshot {
+    batches: Vec<Arc<PacketBatch>>,
+    duration: Duration,
+}
+
+impl ReplaySnapshot {
+    fn packets(&self) -> impl Iterator<Item = &ffmpeg::Packet> {
+        self.batches.iter().flat_map(|batch| &batch.packets)
+    }
 }
 
 struct PacketRing {
-    packets: VecDeque<BufferedPacket>,
+    batches: VecDeque<Arc<PacketBatch>>,
     duration_micros: i64,
     bytes: u64,
     max_bytes: u64,
@@ -86,7 +106,7 @@ struct PacketRing {
 impl PacketRing {
     fn new(duration: Duration) -> Self {
         Self {
-            packets: VecDeque::new(),
+            batches: VecDeque::new(),
             duration_micros: duration.as_micros() as i64,
             bytes: 0,
             max_bytes: u64::MAX,
@@ -101,29 +121,29 @@ impl PacketRing {
             }
             self.waiting_for_keyframe = false;
         }
-        self.bytes += packet.size() as u64;
-        self.packets.push_back(BufferedPacket {
-            packet,
-            timestamp_micros,
-        });
-        let cutoff = timestamp_micros - self.duration_micros;
-        let retain = self
-            .packets
-            .iter()
-            .enumerate()
-            .filter(|(_, packet)| packet.packet.is_key() && packet.timestamp_micros <= cutoff)
-            .map(|(index, _)| index)
-            .next_back();
-        if let Some(retain) = retain {
-            self.drain_before(retain);
+        let size = packet.size() as u64;
+        self.bytes += size;
+        let tail = self.batches.back_mut().filter(|_| !packet.is_key());
+        if let Some(batch) = tail.and_then(Arc::get_mut) {
+            batch.packets.push(packet);
+            batch.end_micros = timestamp_micros;
+            batch.bytes += size;
+        } else {
+            self.batches.push_back(Arc::new(PacketBatch {
+                packets: vec![packet],
+                start_micros: timestamp_micros,
+                end_micros: timestamp_micros,
+                bytes: size,
+            }));
         }
+        self.trim_duration();
         while self.bytes > self.max_bytes {
             let Some(retain) = self
-                .packets
+                .batches
                 .iter()
                 .enumerate()
                 .skip(1)
-                .find(|(_, packet)| packet.packet.is_key())
+                .find(|(_, batch)| batch.starts_with_keyframe())
                 .map(|(index, _)| index)
             else {
                 self.clear();
@@ -133,87 +153,65 @@ impl PacketRing {
             self.drain_before(retain);
         }
     }
+
     fn set_duration(&mut self, duration: Duration) {
         self.duration_micros = duration.as_micros() as i64;
-        if let Some(last) = self.packets.back() {
-            let cutoff = last.timestamp_micros - self.duration_micros;
-            let retain = self
-                .packets
-                .iter()
-                .enumerate()
-                .filter(|(_, packet)| packet.packet.is_key() && packet.timestamp_micros <= cutoff)
-                .map(|(index, _)| index)
-                .next_back();
-            if let Some(retain) = retain {
-                self.drain_before(retain);
-            }
+        self.trim_duration();
+    }
+
+    fn keyframe_at_cutoff(&self, cutoff: i64) -> usize {
+        self.batches
+            .iter()
+            .rposition(|batch| batch.start_micros <= cutoff && batch.starts_with_keyframe())
+            .unwrap_or(0)
+    }
+
+    fn trim_duration(&mut self) {
+        if let Some(last) = self.batches.back() {
+            let cutoff = last.end_micros.saturating_sub(self.duration_micros);
+            self.drain_before(self.keyframe_at_cutoff(cutoff));
         }
     }
 
-    fn packets_for_duration(&self, duration: Option<Duration>) -> (Vec<ffmpeg::Packet>, Duration) {
-        if self.packets.is_empty() {
-            return (Vec::new(), Duration::ZERO);
-        }
-        let last = self.packets.back().unwrap();
-
-        let start_index = match duration {
-            Some(requested) => {
-                let requested_micros = requested.as_micros() as i64;
-                let cutoff = last.timestamp_micros.saturating_sub(requested_micros);
-                self.packets
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.packet.is_key() && p.timestamp_micros <= cutoff)
-                    .map(|(idx, _)| idx)
-                    .next_back()
-                    .unwrap_or(0)
-            }
-            None => 0,
-        };
-
-        let packets = self
-            .packets
-            .range(start_index..)
-            .map(|p| p.packet.clone())
-            .collect();
-        let start_ts = self.packets[start_index].timestamp_micros;
-        let actual_duration =
-            Duration::from_micros(last.timestamp_micros.saturating_sub(start_ts) as u64);
-        (packets, actual_duration)
+    fn snapshot(&self, duration: Option<Duration>) -> Option<ReplaySnapshot> {
+        let end = self.batches.back()?.end_micros;
+        let start = duration.map_or(0, |requested| {
+            self.keyframe_at_cutoff(end.saturating_sub(requested.as_micros() as i64))
+        });
+        let elapsed = end.saturating_sub(self.batches[start].start_micros);
+        Some(ReplaySnapshot {
+            batches: self.batches.range(start..).cloned().collect(),
+            duration: Duration::from_micros(elapsed as u64),
+        })
     }
 
     fn set_max_bytes(&mut self, max_bytes: u64) {
         self.max_bytes = max_bytes;
     }
+
     fn drain_before(&mut self, retain: usize) {
-        for _ in 0..retain {
-            if let Some(packet) = self.packets.pop_front() {
-                self.bytes -= packet.packet.size() as u64;
-            }
+        for batch in self.batches.drain(..retain) {
+            self.bytes -= batch.bytes;
         }
     }
 
     fn clear(&mut self) {
-        self.packets.clear();
+        self.batches.clear();
         self.bytes = 0;
     }
 
     fn buffered_duration(&self) -> Duration {
-        let Some(first) = self.packets.front() else {
+        let (Some(first), Some(last)) = (self.batches.front(), self.batches.back()) else {
             return Duration::ZERO;
         };
-        let Some(last) = self.packets.back() else {
-            return Duration::ZERO;
-        };
-        Duration::from_micros(last.timestamp_micros.saturating_sub(first.timestamp_micros) as u64)
+        Duration::from_micros(last.end_micros.saturating_sub(first.start_micros) as u64)
     }
 }
 
 struct SharedCapture {
     status: ReplayStatus,
     ring: PacketRing,
-    parameters: Option<ffmpeg::codec::Parameters>,
-    time_base: ffmpeg::Rational,
+    parameters: Option<ReplayParameters>,
 }
 
 struct CaptureWorker {
@@ -262,7 +260,6 @@ impl ReplayController {
             },
             ring: PacketRing::new(duration),
             parameters: None,
-            time_base: ffmpeg::Rational(1, 1_000_000),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let thread_shared = shared.clone();
@@ -352,32 +349,30 @@ impl ReplayController {
             .worker
             .as_ref()
             .context("Instant replay is not running")?;
-        let (packets, parameters, time_base, duration) = {
+        let (snapshot, parameters) = {
             let shared = worker
                 .shared
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Replay buffer lock is poisoned"))?;
             let parameters = shared
                 .parameters
-                .clone()
+                .as_ref()
                 .context("Replay encoder is waiting for a tagged game")?;
-            anyhow::ensure!(!shared.ring.packets.is_empty(), "Replay buffer is empty");
             let requested = duration_seconds.map(|s| Duration::from_secs(s as u64));
-            let (packets, duration) = shared.ring.packets_for_duration(requested);
-            anyhow::ensure!(
-                !packets.is_empty(),
-                "No replay packets available for requested duration"
-            );
-            (packets, parameters, shared.time_base, duration)
+            let snapshot = shared
+                .ring
+                .snapshot(requested)
+                .context("Replay buffer is empty")?;
+            (snapshot, parameters.snapshot()?)
         };
         let output = match output {
             Some(path) => path,
             None => crate::unique_output_path(&self.settings.save_path, "mp4")?,
         };
-        mux_replay(&output, packets, parameters, time_base)?;
+        mux_replay(&output, &snapshot, parameters)?;
         Ok(SavedReplay {
             path: output,
-            duration,
+            duration: snapshot.duration,
         })
     }
 }
@@ -467,13 +462,13 @@ fn capture_loop(
                 capture_format,
                 std::path::Path::new(&settings.replay.dri_device),
             )?;
+            let parameters = ReplayParameters::from_encoder(next.codec(), next.time_base())?;
             let mut state = shared.lock().unwrap_or_else(|lock| lock.into_inner());
             state.ring.clear();
             state.ring.set_max_bytes(
                 bitrate as u64 * u64::from(settings.replay.duration_seconds) * 3 / 2,
             );
-            state.parameters = Some(next.parameters());
-            state.time_base = next.time_base();
+            state.parameters = Some(parameters);
             state.status.target = Some(format!(
                 "{} — {} ({})",
                 window.class, window.title, window.address
@@ -585,9 +580,8 @@ fn resolve_bitrate_bytes(value: &str, width: u32, height: u32, fps: u32) -> Resu
 
 fn mux_replay(
     output: &PathBuf,
-    packets: Vec<ffmpeg::Packet>,
-    parameters: ffmpeg::codec::Parameters,
-    time_base: ffmpeg::Rational,
+    snapshot: &ReplaySnapshot,
+    parameters: ReplayParameters,
 ) -> Result<()> {
     anyhow::ensure!(
         output
@@ -606,32 +600,39 @@ fn mux_replay(
     let result = (|| -> Result<()> {
         let mut context =
             ffmpeg::format::output_as(&temporary, "mp4").context("Failed to create replay MP4")?;
-        let mut stream = context
-            .add_stream(ffmpeg::encoder::find(parameters.id()))
-            .context("Failed to add replay video stream")?;
-        stream.set_parameters(parameters);
-        stream.set_time_base(time_base);
-        let stream_index = stream.index();
-        context
-            .write_header()
-            .context("Failed to write MP4 header")?;
-        let output_time_base = context
+        let stream_index = parameters.add_stream(&mut context)?;
+        // Single-stream replay: let MP4 rebase timestamps without mutating shared packets.
+        let mut options = ffmpeg::Dictionary::new();
+        options.set("avoid_negative_ts", "make_zero");
+        options.set(
+            "video_track_timescale",
+            &parameters.time_base.denominator().to_string(),
+        );
+        anyhow::ensure!(
+            context
+                .write_header_with(options)
+                .context("Failed to write MP4 header")?
+                .iter()
+                .next()
+                .is_none(),
+            "Unsupported replay MP4 options"
+        );
+        let stream = context
             .stream(stream_index)
-            .context("Replay stream disappeared")?
-            .time_base();
-        let first_timestamp = packets
-            .iter()
-            .filter_map(|packet| packet.dts().or_else(|| packet.pts()))
-            .min()
-            .context("Replay contains no timestamps")?;
-        for mut packet in packets {
-            packet.set_pts(packet.pts().map(|pts| pts - first_timestamp));
-            packet.set_dts(packet.dts().map(|dts| dts - first_timestamp));
-            packet.set_stream(stream_index);
-            packet.rescale_ts(time_base, output_time_base);
-            packet.set_position(-1);
+            .context("Replay stream disappeared")?;
+        anyhow::ensure!(
+            stream.time_base() == parameters.time_base,
+            "MP4 changed the replay time base"
+        );
+        snapshot
+            .packets()
+            .next()
+            .and_then(|packet| packet.dts().or_else(|| packet.pts()))
+            .context("Replay contains no initial timestamp")?;
+        for packet in snapshot.packets() {
+            // write_interleaved takes ownership even though its Rust receiver is &self.
             packet
-                .write_interleaved(&mut context)
+                .write(&mut context)
                 .context("Failed to write replay packet")?;
         }
         context

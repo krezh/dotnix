@@ -1,6 +1,8 @@
 //! Locking, sleeping and ending the session; ending it closes every app first, then switches the
 //! island off like an old screen.
 
+#![forbid(unsafe_code)]
+
 mod action;
 mod apps;
 mod changes;

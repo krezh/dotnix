@@ -156,28 +156,30 @@ fn transient_unit(launch: &Launch, program: &Path) -> zbus::Result<String> {
     Ok(unit)
 }
 
-fn detached(launch: &Launch, program: &Path) {
+fn detached_command(launch: &Launch, program: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .args(&launch.argv[1..])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove("NOTIFY_SOCKET")
-        .current_dir(
-            launch
-                .directory
-                .clone()
-                .or_else(paths::home)
-                .unwrap_or_else(|| "/".into()),
-        );
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
+        .env_remove("NOTIFY_SOCKET");
+    if let Some(directory) = &launch.directory {
+        command.current_dir(directory);
+    } else {
+        command.current_dir(paths::home().as_deref().unwrap_or(Path::new("/")));
     }
-    match command.spawn() {
+    // A process group alone would keep the controlling terminal. Between fork and
+    // exec, only run the setsid syscall and convert its errno without allocating.
+    #[expect(unsafe_code)]
+    unsafe {
+        command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
+    }
+    command
+}
+
+fn detached(launch: &Launch, program: &Path) {
+    match detached_command(launch, program).spawn() {
         Ok(mut child) => {
             info!(app = launch.name, pid = child.id(), "launched directly");
             let _ = child.wait();

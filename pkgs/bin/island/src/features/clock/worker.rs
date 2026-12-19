@@ -352,6 +352,8 @@ impl<'a> Worker<'a> {
                         link: occurrence.link.clone(),
                         when: occurrence.when.clone(),
                         alarm: occurrence.alarm,
+                        tentative: occurrence.tentative,
+                        free: occurrence.free,
                     }
                 })
             })

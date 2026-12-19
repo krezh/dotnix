@@ -253,10 +253,7 @@ fn show_live(
     entry: Entry,
     frame: &Frame,
     framing: Framing,
-) {
-    let Some(texture) = frame.image.downcast_ref::<wgpu::Texture>() else {
-        return;
-    };
+) -> bool {
     let (width, height) = (frame.size.0 as f32, frame.size.1 as f32);
     let (box_w, box_h) = (entry.w as f32, entry.h as f32);
     let ratio = fit_ratio(framing, (width, height), (box_w, box_h));
@@ -272,11 +269,11 @@ fn show_live(
     ];
     gpu.scale_into(
         scaling,
-        texture,
+        &frame.image,
         [entry.x, entry.y, entry.w, entry.h],
         content,
         frame.opaque,
-    );
+    )
 }
 
 /// Pixels kept blue first, as the compositor and the tray hand them over, turned red first.
@@ -626,15 +623,16 @@ impl Painter {
             if version == slot.version {
                 continue;
             }
-            show_live(
+            if show_live(
                 gpu,
                 &mut scaling,
                 slot.entry,
                 &slot.live.frame(),
                 slot.framing,
-            );
-            slot.version = version;
-            changed = true;
+            ) {
+                slot.version = version;
+                changed = true;
+            }
         }
         if changed {
             gpu.submit(scaling);
@@ -1448,22 +1446,29 @@ impl Painter {
                     Some(slot) => Some(slot.entry),
                     None => {
                         let version = live.version();
-                        let entry = self.room(size.0, size.1, 0, 0);
-                        if let Some(entry) = entry {
-                            let mut scaling = gpu.scaling();
-                            show_live(gpu, &mut scaling, entry, &live.frame(), framing);
-                            gpu.submit(scaling);
-                            self.live.insert(
-                                key,
-                                LiveSlot {
-                                    live: live.clone(),
-                                    entry,
-                                    framing,
-                                    version,
-                                },
-                            );
+                        let frame = live.frame();
+                        if !gpu.can_scale(&frame.image) {
+                            None
+                        } else {
+                            let entry = self.room(size.0, size.1, 0, 0);
+                            entry.and_then(|entry| {
+                                let mut scaling = gpu.scaling();
+                                if !show_live(gpu, &mut scaling, entry, &frame, framing) {
+                                    return None;
+                                }
+                                gpu.submit(scaling);
+                                self.live.insert(
+                                    key,
+                                    LiveSlot {
+                                        live: live.clone(),
+                                        entry,
+                                        framing,
+                                        version,
+                                    },
+                                );
+                                Some(entry)
+                            })
                         }
-                        entry
                     }
                 }
             }

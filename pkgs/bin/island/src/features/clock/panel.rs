@@ -314,6 +314,7 @@ fn events(state: &State, view: &View, day: NaiveDate, room: f32, p: &PanelCx<'_>
             agenda::row(
                 event,
                 calendar,
+                day,
                 now,
                 day == today,
                 view.unfolding(&event.key),

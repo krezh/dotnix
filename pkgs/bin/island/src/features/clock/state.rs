@@ -103,6 +103,8 @@ pub struct Event {
     pub link: Option<String>,
     pub when: When,
     pub alarm: Option<i64>,
+    pub tentative: bool,
+    pub free: bool,
 }
 
 impl Event {

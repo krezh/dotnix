@@ -101,7 +101,7 @@ fn login(name: &str, chosen: usize, script: Vec<(&'static str, &'static str)>) -
 }
 
 fn attempt(login: &mut Login) -> Verdict {
-    let mut password = Password::default();
+    let mut password = Password::new().unwrap();
     password.push("pw");
     login.greetd.check(&password)
 }
@@ -300,7 +300,7 @@ fn a_reply_too_long_drops_the_connection() {
     );
     greetd.stream = Some(ours);
     theirs.write_all(&u32::MAX.to_ne_bytes()).unwrap();
-    let verdict = greetd.check(&Password::default());
+    let verdict = greetd.check(&Password::new().unwrap());
     assert_eq!(verdict, Verdict::Failed("Cannot reach greetd".to_owned()));
     assert!(greetd.stream.is_none());
 }

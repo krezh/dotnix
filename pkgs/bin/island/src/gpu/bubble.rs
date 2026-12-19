@@ -5,7 +5,7 @@
 use std::{collections::HashMap, time::Instant};
 
 use super::{
-    panel,
+    fold, panel,
     renderer::{Sprite, inside},
     widget::{Drawn, Hit},
 };
@@ -15,7 +15,7 @@ use crate::{
     math::smooth,
     merge::{MAX_DROPS, Split},
     spring::{Spring, SpringConfig},
-    stage::{COLLAPSED_H, CONTENT_DRIFT},
+    stage::{COLLAPSED_H, CONTENT_DRIFT, SHAPE_SPRING},
 };
 
 /// Between a settled droplet and what it split off.
@@ -64,7 +64,7 @@ struct Droplet {
     /// of the panel's way but never pulled in.
     held: Option<f32>,
     /// How wide it stands.
-    natural: f32,
+    width: Spring,
     rect: [f32; 4],
     split: Option<Split>,
     /// Where its widget was last drawn.
@@ -72,7 +72,7 @@ struct Droplet {
 }
 
 impl Droplet {
-    fn new(id: u64, widget: Widget, animate: bool) -> Self {
+    fn new(id: u64, widget: Widget, width: f32, animate: bool) -> Self {
         let from = if animate { 0.0 } else { 1.0 };
         let mut out = Spring::new(from, SPLIT, 0.0005);
         out.retarget(1.0, SPLIT);
@@ -91,7 +91,7 @@ impl Droplet {
             parent: None,
             anchor: 0.0,
             held: None,
-            natural: 0.0,
+            width: Spring::new(width, SHAPE_SPRING, 0.1),
             rect: [0.0; 4],
             split: None,
             carried_at: None,
@@ -145,6 +145,7 @@ impl Droplet {
         self.words.advance(dt, now);
         self.neck.advance(dt, now);
         self.offset.advance(dt, now);
+        self.width.advance(dt, now);
     }
 
     fn is_settled(&self) -> bool {
@@ -152,6 +153,7 @@ impl Droplet {
             && self.words.is_settled()
             && self.neck.is_settled()
             && self.offset.is_settled()
+            && self.width.is_settled()
     }
 }
 
@@ -209,7 +211,11 @@ impl Bubble {
                 continue;
             }
             self.next += 1;
-            let drop = Droplet::new(self.next, widget, animate);
+            let width = carried
+                .iter()
+                .find(|(other, _)| *other == widget)
+                .map_or(0.0, |(_, width)| *width);
+            let drop = Droplet::new(self.next, widget, width, animate);
             match self.inside.iter().position(|inside| *inside == widget) {
                 Some(at) => {
                     self.inside.remove(at);
@@ -220,7 +226,11 @@ impl Bubble {
         }
         for drop in self.drops.iter_mut().filter(|drop| !drop.leaving) {
             if let Some((_, width)) = carried.iter().find(|(widget, _)| *widget == drop.widget) {
-                drop.natural = *width;
+                if !animate {
+                    drop.width.reset(*width);
+                } else if (*width - drop.width.target()).abs() >= 0.5 {
+                    drop.width.retarget(*width, SHAPE_SPRING);
+                }
             }
         }
     }
@@ -232,8 +242,32 @@ impl Bubble {
         self.drops.retain(|drop| !drop.gone());
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.drops.is_empty()
+    }
+
     pub fn is_settled(&self) -> bool {
         self.drops.iter().all(Droplet::is_settled)
+    }
+
+    pub fn shift_view(&mut self, dx: f32, chain: &mut [Split]) {
+        for split in chain {
+            split.x += dx;
+            split.anchor += dx;
+            if let Some(cut) = &mut split.cut {
+                *cut += dx;
+            }
+        }
+        for drop in &mut self.drops {
+            if let Some(split) = &mut drop.split {
+                drop.rect[0] += dx;
+                split.x += dx;
+                split.anchor += dx;
+                if let Some(cut) = &mut split.cut {
+                    *cut += dx;
+                }
+            }
+        }
     }
 
     /// The droplets against the island `body` at its `side`, innermost first, for the island to
@@ -292,12 +326,12 @@ impl Bubble {
                 drop.offset.retarget(0.0, CLOSE);
             }
             drop.parent = Some(parent);
-            if drop.natural <= 0.0 {
+            let width = drop.width.value();
+            if width <= 0.5 {
                 drop.rect = [0.0; 4];
                 drop.split = None;
                 continue;
             }
-            let width = drop.natural;
             let half = width / 2.0;
             // Where its edge nearest the island would stand while it keeps to itself: where it
             // is, unless what it split off now reaches past that.
@@ -458,6 +492,7 @@ impl Bubble {
         &mut self,
         carried: &HashMap<Widget, (Drawn, bool)>,
         scale: f32,
+        reveal: impl Fn(&str) -> f32,
         out: &mut Vec<Sprite>,
     ) {
         for drop in &mut self.drops {
@@ -470,23 +505,49 @@ impl Bubble {
             };
             let [start, top, width, height] = drop.rect;
             let shown = drop.words.value().clamp(0.0, 1.0) * smooth(0.7, 0.98, drop.out.value());
+            let offset = ((width - drawn.width) / 2.0).max(0.0);
             let at = (
-                ((start + (width - drawn.width) / 2.0) * scale).round() / scale,
+                ((start + offset) * scale).round() / scale,
                 top + height / 2.0 - WIDGET_H / 2.0,
             );
-            let first = out.len();
-            out.extend(drawn.sprites.iter().copied());
-            for morph in &drawn.morphs {
-                panel::morph_sprites(morph, out);
-            }
             let clip = [start, top, start + width, top + height];
-            for sprite in &mut out[first..] {
-                *sprite = sprite
-                    .moved(at.0, at.1 + (1.0 - shown) * CONTENT_DRIFT / 2.0)
-                    .faded(shown)
-                    .within(clip);
+            let dy = (1.0 - shown) * CONTENT_DRIFT / 2.0;
+            let first = out.len();
+            let rev = reveal(drop.widget.0);
+            if rev < 0.999
+                && let Some((lead_end, lead_right)) = drawn.lead
+            {
+                let slide = -(1.0 - rev) * fold::C1_SLIDE;
+                let text_fade = shown * smooth(0.0, fold::C1_FADE_END, rev);
+                let text_clip = [(at.0 + lead_right).max(clip[0]), clip[1], clip[2], clip[3]];
+                out.extend(drawn.sprites.iter().copied());
+                for morph in &drawn.morphs {
+                    panel::morph_sprites(morph, out);
+                }
+                for (index, sprite) in out[first..].iter_mut().enumerate() {
+                    if index < lead_end {
+                        *sprite = sprite.moved(at.0, at.1 + dy).faded(shown).within(clip);
+                    } else {
+                        *sprite = sprite
+                            .moved(at.0 + slide, at.1 + dy)
+                            .faded(text_fade)
+                            .within(text_clip);
+                    }
+                }
+            } else {
+                out.extend(drawn.sprites.iter().copied());
+                for morph in &drawn.morphs {
+                    panel::morph_sprites(morph, out);
+                }
+                for sprite in &mut out[first..] {
+                    *sprite = sprite.moved(at.0, at.1 + dy).faded(shown).within(clip);
+                }
             }
             drop.carried_at = Some(at);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bubble_test.rs"]
+mod tests;

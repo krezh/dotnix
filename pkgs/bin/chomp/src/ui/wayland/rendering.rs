@@ -1,10 +1,15 @@
 //! Rendering logic for output surfaces
 
 use anyhow::{Context, Result};
-use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
+use arrayvec::ArrayVec;
+use cairo::{Format, ImageSurface};
+use smithay_client_toolkit::shm::{
+    Shm,
+    slot::{Buffer, Slot, SlotPool},
+};
 use wayland_client::protocol::wl_shm;
 
-use crate::render::{FrozenFrame, Rect, Selection, SelectionHud};
+use crate::render::{FrozenFrame, Overlay, Rect, Selection, SelectionHud};
 
 use super::output::OutputSurface;
 pub struct DrawState<'a> {
@@ -38,269 +43,164 @@ pub fn create_local_selection(global_rect: Rect, offset_x: i32, offset_y: i32) -
     Selection::from_rect(local_rect)
 }
 
-/// Takes a full-surface buffer from the pool, growing the pool if it is exhausted.
-///
-/// Two buffers are kept in flight so the compositor always has one to show while
-/// the next frame is drawn, which is what exhausts the pool when a frame is still
-/// held. The canvas comes from `Buffer::canvas`, keeping the pool borrow with the
-/// caller.
-fn create_buffer(pool: &mut SlotPool, width: i32, height: i32) -> Result<Buffer> {
-    let stride = width * 4;
+// Cairo owns the entire pool so no resize can relocate the slot under a live surface.
+struct OverlayPixels {
+    pool: SlotPool,
+    slot: Slot,
+}
 
-    match pool.create_buffer(width, height, stride, wl_shm::Format::Argb8888) {
-        Ok((buffer, _)) => Ok(buffer),
-        Err(e) => {
-            log::warn!("Failed to create buffer: {}. Resizing pool.", e);
-            pool.resize((width * height * 4 * 2) as usize)?;
-            let (buffer, _) =
-                pool.create_buffer(width, height, stride, wl_shm::Format::Argb8888)?;
-            Ok(buffer)
+impl AsMut<[u8]> for OverlayPixels {
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.pool.raw_data_mut(&self.slot)
+    }
+}
+
+struct OverlayFrame {
+    buffer: Buffer,
+    slot: Slot,
+    image: ImageSurface,
+}
+
+pub(super) fn frame_layout(width: i32, height: i32) -> Result<(i32, usize)> {
+    anyhow::ensure!(
+        width > 0 && height > 0,
+        "Invalid overlay size {width}x{height}"
+    );
+    let stride = Format::ARgb32.stride_for_width(width as u32)?;
+    // SCTK rounds slots up to 64 bytes. The entire pool must fit wl_shm's signed size.
+    let size = stride
+        .checked_mul(height)
+        .and_then(|bytes| bytes.checked_add(63))
+        .context("Overlay pool size overflow")?
+        & !63;
+    Ok((stride, size as usize))
+}
+
+impl OverlayFrame {
+    fn new(shm: &Shm, width: i32, height: i32) -> Result<Self> {
+        let (stride, size) = frame_layout(width, height)?;
+        let mut pool = SlotPool::new(size, shm)?;
+        let (buffer, _) = pool.create_buffer(width, height, stride, wl_shm::Format::Argb8888)?;
+        let pixels = OverlayPixels {
+            pool,
+            slot: buffer.slot(),
+        };
+        let image = ImageSurface::create_for_data(pixels, Format::ARgb32, width, height, stride)?;
+        Ok(Self {
+            slot: buffer.slot(),
+            buffer,
+            image,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OverlayFrames {
+    // A compositor may still hold both earlier frames when it requests the next.
+    frames: ArrayVec<OverlayFrame, 3>,
+}
+
+impl OverlayFrames {
+    fn acquire(&mut self, shm: &Shm, width: i32, height: i32) -> Result<&mut OverlayFrame> {
+        if self
+            .frames
+            .first()
+            .is_some_and(|frame| frame.image.width() != width || frame.image.height() != height)
+        {
+            self.frames.clear();
         }
+        // A frame callback paces rendering; only wl_buffer.release permits reuse.
+        if let Some(index) = self
+            .frames
+            .iter()
+            .position(|frame| !frame.slot.has_active_buffers())
+        {
+            return Ok(&mut self.frames[index]);
+        }
+        let frame = OverlayFrame::new(shm, width, height)?;
+        if self.frames.is_full() {
+            // SCTK defers destruction of a displaced busy buffer until release.
+            self.frames.remove(0);
+        }
+        self.frames.push(frame);
+        Ok(self.frames.last_mut().unwrap())
     }
 }
 
-/// Commits a fully transparent frame, hiding the UI without unmapping it.
-///
-/// Unmapping makes the compositor play its layer close animation, during which
-/// chomp's own pixels are still composited and end up in the capture. The frame
-/// callback lets the caller wait until a frame without the UI has been presented.
-pub fn draw_transparent(
-    output_surface: &mut OutputSurface,
-    qh: &wayland_client::QueueHandle<super::App>,
-) -> Result<()> {
-    if !output_surface.configured {
-        return Ok(());
-    }
-
-    let width = output_surface.width as i32;
-    let height = output_surface.height as i32;
-
-    let Some(pool) = output_surface.pool.as_mut() else {
-        return Ok(());
-    };
-
-    let buffer = create_buffer(pool, width, height)?;
-    let canvas = buffer
-        .canvas(pool)
-        .context("Buffer slot is still in use by the compositor")?;
-
-    canvas.fill(0);
-
-    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-
-    let callback = output_surface.surface.frame(qh, ());
-    output_surface.frame_callback = Some(callback);
-    output_surface.waiting_for_frame = true;
-    output_surface.needs_render = true;
-
-    output_surface
-        .surface
-        .attach(Some(buffer.wl_buffer()), 0, 0);
-    output_surface.surface.damage_buffer(0, 0, width, height);
-    output_surface.surface.commit();
-
-    Ok(())
-}
-
-/// Renders the current selection state to a specific output surface.
+/// A pending capture needs a transparent commit even if the previous frame is in flight.
 pub fn draw_output(
-    output_surface: &mut OutputSurface,
-    state: &DrawState<'_>,
+    output: &mut OutputSurface,
+    state: Option<&DrawState<'_>>,
+    shm: &Shm,
     qh: &wayland_client::QueueHandle<super::App>,
 ) -> Result<()> {
-    let selection = state.selection;
-    let is_mode_select = state.is_mode_select;
-    let keybinds = state.keybinds;
-    let mode_select = state.mode_select;
-    let is_recording = state.is_recording;
-    let supports_window_capture = state.supports_window_capture;
-    let intro_progress = state.intro_progress;
-    let hovered_action = state.hovered_action;
-    let selection_hud = state.selection_hud;
-    if !output_surface.configured {
+    if !output.configured || (state.is_some() && output.waiting_for_frame) {
         return Ok(());
     }
 
-    if output_surface.waiting_for_frame {
-        return Ok(());
-    }
-
-    let width = output_surface.width as i32;
-    let height = output_surface.height as i32;
-    let offset_x = output_surface.x;
-    let offset_y = output_surface.y;
-
-    let Some(renderer) = output_surface.renderer.as_ref() else {
-        return Ok(());
-    };
-    let Some(pool) = output_surface.pool.as_mut() else {
-        return Ok(());
-    };
-
-    let buffer = create_buffer(pool, width, height)?;
-    let canvas = buffer
-        .canvas(pool)
-        .context("Buffer slot is still in use by the compositor")?;
-
-    log::debug!("Got buffer, canvas ptr: {:p}", canvas.as_ptr());
-
-    if is_mode_select {
-        if !state.is_palette_output {
-            if !output_surface.needs_render {
+    let width = i32::try_from(output.width).context("Surface width overflow")?;
+    let height = i32::try_from(output.height).context("Surface height overflow")?;
+    let local_selection;
+    let overlay = match state {
+        None => None,
+        Some(state) if state.is_mode_select => {
+            if !output.needs_render {
                 return Ok(());
             }
-            output_surface.needs_render = false;
-
-            canvas.fill(0);
-            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-            let callback = output_surface.surface.frame(qh, ());
-            output_surface.frame_callback = Some(callback);
-            output_surface.waiting_for_frame = true;
-            output_surface
-                .surface
-                .attach(Some(buffer.wl_buffer()), 0, 0);
-            output_surface.surface.damage_buffer(0, 0, width, height);
-            output_surface.surface.commit();
-            return Ok(());
+            state.is_palette_output.then_some(Overlay::Palette {
+                keybinds: state.keybinds,
+                style: state.mode_select,
+                is_recording: state.is_recording,
+                supports_window_capture: state.supports_window_capture,
+                replay_status: state.replay_status,
+                replay_configured: state.replay_configured,
+                hovered_action: state.hovered_action,
+                intro_progress: state.intro_progress,
+            })
         }
-
-        if !output_surface.needs_render {
-            return Ok(());
+        Some(state) => {
+            let bounds = Rect::new(output.x, output.y, width, height);
+            let rect = state
+                .selection
+                .get_rect()
+                .filter(|rect| rect.intersects(&bounds));
+            if !output.needs_render && rect.is_none() && !output.last_had_selection {
+                return Ok(());
+            }
+            output.last_had_selection = rect.is_some();
+            local_selection = rect.map_or_else(Selection::new, |rect| {
+                create_local_selection(rect, output.x, output.y)
+            });
+            Some(Overlay::Selection {
+                selection: &local_selection,
+                frozen: output.frozen_buffer.as_ref().map(|image| FrozenFrame {
+                    image,
+                    dimmed: output.frozen_dimmed.as_ref(),
+                }),
+                hud: state.selection_hud,
+            })
         }
-        output_surface.needs_render = false;
-
-        renderer.render_mode_select(
-            canvas,
-            keybinds,
-            mode_select,
-            is_recording,
-            supports_window_capture,
-            state.replay_status,
-            state.replay_configured,
-            hovered_action,
-            intro_progress,
-        )?;
-
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-        let callback = output_surface.surface.frame(qh, ());
-        output_surface.frame_callback = Some(callback);
-        output_surface.waiting_for_frame = true;
-        output_surface
-            .surface
-            .attach(Some(buffer.wl_buffer()), 0, 0);
-        output_surface.surface.damage_buffer(0, 0, width, height);
-        output_surface.surface.commit();
-        return Ok(());
-    }
-
-    let frozen = output_surface
-        .frozen_buffer
-        .as_ref()
-        .map(|img| FrozenFrame {
-            pixels: &img.data,
-            dimmed: output_surface.frozen_dimmed.as_deref(),
-            stride: img.stride as i32,
-        });
-
-    let output_rect = Rect::new(offset_x, offset_y, width, height);
-    let has_selection_now = selection
-        .get_rect()
-        .map(|rect| rect.intersects(&output_rect))
-        .unwrap_or(false);
-
-    // Skip rendering ONLY if:
-    // 1. Not first render AND
-    // 2. State hasn't changed AND
-    // 3. Currently has NO selection (if it has selection, always render as rect changes)
-    let skip_render = !output_surface.needs_render
-        && has_selection_now == output_surface.last_had_selection
-        && !has_selection_now;
-
-    if skip_render {
-        return Ok(());
-    }
-
-    // Update state
-    output_surface.last_had_selection = has_selection_now;
-    output_surface.needs_render = false;
-
-    let has_selection = if let Some(rect) = selection.get_rect() {
-        let output_rect = Rect::new(offset_x, offset_y, width, height);
-
-        if rect.intersects(&output_rect) {
-            let clip_x = rect.x.max(offset_x);
-            let clip_y = rect.y.max(offset_y);
-            let clip_right = (rect.x + rect.width).min(offset_x + width);
-            let clip_bottom = (rect.y + rect.height).min(offset_y + height);
-            let clip_width = clip_right - clip_x;
-            let clip_height = clip_bottom - clip_y;
-
-            log::debug!(
-                "RENDERING SELECTION at ({},{}) {}x{} - global rect: ({},{}) {}x{}, clipped: ({},{}) {}x{}",
-                offset_x,
-                offset_y,
-                width,
-                height,
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                clip_x,
-                clip_y,
-                clip_width,
-                clip_height
-            );
-
-            let local_rect_x = rect.x - offset_x;
-            let local_rect_y = rect.y - offset_y;
-
-            log::debug!(
-                "Creating local selection: global rect ({},{}) {}x{} -> local rect ({},{}) {}x{}",
-                rect.x,
-                rect.y,
-                rect.width,
-                rect.height,
-                local_rect_x,
-                local_rect_y,
-                rect.width,
-                rect.height
-            );
-
-            let local_selection = create_local_selection(rect, offset_x, offset_y);
-
-            renderer.render_to_buffer(&local_selection, canvas, frozen, selection_hud)?;
-            true
-        } else {
-            log::debug!("SKIPPING - no intersection");
-            false
-        }
-    } else {
-        false
     };
 
-    if !has_selection {
-        log::debug!("RENDERING DIMMED ONLY");
-        renderer.render_to_buffer(&Selection::new(), canvas, frozen, selection_hud)?;
+    let frame = output.frames.acquire(shm, width, height)?;
+    if let Some(overlay) = overlay {
+        output.renderer.resize(width, height);
+        output.renderer.render(&mut frame.image, overlay)?;
+    } else {
+        frame.image.data()?.fill(0);
     }
+    frame.image.flush();
+    frame.image.status()?;
 
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-
-    let callback = output_surface.surface.frame(qh, ());
-    output_surface.frame_callback = Some(callback);
-    output_surface.waiting_for_frame = true;
-
-    log::debug!(
-        "Committing buffer to surface at offset ({},{}) with damage {}x{}",
-        offset_x,
-        offset_y,
-        width,
-        height
-    );
-    output_surface
-        .surface
-        .attach(Some(buffer.wl_buffer()), 0, 0);
-    output_surface.surface.damage_buffer(0, 0, width, height);
-    output_surface.surface.commit();
-
+    frame
+        .buffer
+        .attach_to(&output.surface)
+        .context("Failed to activate overlay buffer")?;
+    output.frame_callback = Some(output.surface.frame(qh, ()));
+    output.waiting_for_frame = true;
+    output.needs_render = state.is_none();
+    output.surface.damage_buffer(0, 0, width, height);
+    output.surface.commit();
     Ok(())
 }

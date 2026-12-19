@@ -62,9 +62,8 @@ fn handle_client(
 ) -> Result<ReplayReply> {
     let credentials =
         getsockopt(stream, PeerCredentials).context("Failed to inspect replay client")?;
-    let current_uid = unsafe { libc::geteuid() };
     anyhow::ensure!(
-        credentials.uid() == current_uid,
+        credentials.uid() == nix::unistd::geteuid().as_raw(),
         "Replay client belongs to another user"
     );
 

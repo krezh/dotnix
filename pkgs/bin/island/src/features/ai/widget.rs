@@ -1,22 +1,32 @@
 use std::fmt::Write as _;
 
 use super::{
-    Ai, format, logos, mascot,
-    session::Activity,
+    Ai,
+    chat::Away,
+    mascot,
+    providers::logos,
+    sessions::session::Activity,
     settings::Display,
     state::{Provider, Severity, State},
+    usage::format,
     view::View,
 };
 use crate::{
-    bar_widget::{BarWidget, Part},
+    bar_widget::{BarWidget, Emphasis, Part},
     features::{Surface, WidgetCx},
     panel::SharedString,
     theme::{ACCENT, CRITICAL, GREEN, OVERLAY2, SUBTEXT1, YELLOW},
-    time,
+    time, units,
 };
 
 /// Jelly in the bar: a little larger than a glyph, as its face needs the room.
 const JELLY: f32 = 22.0;
+/// The chat's widget, beside the usage one.
+pub(super) const CHAT: &str = "ai-chat";
+const CHAT_PANEL: &str = "ai";
+const CHAT_VIEW: &str = "chat";
+/// How much of the question the chat's widget quotes in its tooltip, in characters.
+const TIP_ASKED: usize = 60;
 
 pub(super) fn tooltip(ai: &Ai, state: &State) -> String {
     if ai.settings.sources.is_empty() {
@@ -146,6 +156,52 @@ fn provider_badge(provider: &Provider, now: i64, state: Option<&State>, w: &Widg
         ))
     }));
     Part::Cluster { color: tint, parts }
+}
+
+/// The chat's own widget, a droplet only while a reply went on, or came, with the chat closed:
+/// working on it, then done until the chat is opened again.
+pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
+    let (color, words): (u32, SharedString) = match state.away {
+        Away::Seen => return None,
+        Away::Working => (
+            ACCENT,
+            state.chat.activity.as_deref().map_or_else(
+                || "Thinking…".into(),
+                |activity| format!("{}…", units::capitalise(activity)).into(),
+            ),
+        ),
+        Away::Done => (GREEN, "Done".into()),
+        Away::Failed => (CRITICAL, "Cannot answer".into()),
+    };
+    let asked = state
+        .chat
+        .lines
+        .iter()
+        .rev()
+        .find(|line| line.mine)
+        .map(|line| units::truncate(line.text.trim(), TIP_ASKED));
+    let tip = match (state.away, asked) {
+        (Away::Working, Some(asked)) => format!("Answering · {asked}"),
+        (_, Some(asked)) => format!("{words} · {asked}"),
+        (_, None) => words.to_string(),
+    };
+    let glyph = match w.glyph("ai-chat") {
+        Some(path) => Part::glyph(path, color),
+        None => Part::plain("AI"),
+    };
+    Some(
+        w.compact()
+            .color(color)
+            .tip(tip)
+            .part(glyph)
+            .part(Part::text(words, Emphasis::Label))
+            .part(Part::Busy(state.away == Away::Working))
+            .on_click(w.on_island::<Ai>(|_, _, ui| {
+                ui.open_named(CHAT_PANEL, Some(CHAT_VIEW), false);
+            }))
+            .on_right(w.call(Ai::chat_seen))
+            .droplet(),
+    )
 }
 
 /// One mark for usage and Claude Code alike: a session at work runs the moving border, and

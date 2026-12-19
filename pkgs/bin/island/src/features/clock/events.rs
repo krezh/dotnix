@@ -29,6 +29,8 @@ pub struct Occurrence {
     pub when: When,
     /// How long before it starts its own alarm goes off, in seconds, if it has one.
     pub alarm: Option<i64>,
+    pub tentative: bool,
+    pub free: bool,
 }
 
 /// The stretch of time laid out, as instants.
@@ -126,6 +128,47 @@ fn link_in(text: &str) -> Option<String> {
     Some(rest[..end].trim_end_matches(['.', ',', ';']).to_owned())
 }
 
+fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        let Some(semi) = after.find(';') else {
+            out.push_str(&rest[amp..]);
+            rest = "";
+            break;
+        };
+        let entity = &after[..semi];
+        let decoded = match entity {
+            "nbsp" => Some(' '),
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|dec| dec.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(ch) => {
+                out.push(ch);
+                rest = &after[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Tags some calendars put in descriptions, taken out, with breaks kept as lines.
 fn plain(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -144,13 +187,7 @@ fn plain(text: &str) -> String {
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
-    let out = out
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+    let out = decode_entities(&out);
     let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
     lines.join("\n").trim().to_owned()
 }
@@ -193,15 +230,28 @@ struct Details {
     description: Option<String>,
     link: Option<String>,
     alarm: Option<i64>,
+    tentative: bool,
+    free: bool,
+}
+
+fn web_link(value: Option<&str>) -> Option<String> {
+    let value = text(value)?;
+    link_in(&value).filter(|found| found == &value)
 }
 
 fn details(event: &Raw) -> Details {
     let location = text(event.get_location());
     let description = text(event.get_description()).map(|text| plain(&text));
-    let link = text(event.get_url())
-        .or_else(|| text(event.property_value("X-GOOGLE-CONFERENCE")))
+    let link = web_link(event.get_url())
+        .or_else(|| web_link(event.property_value("CONFERENCE")))
+        .or_else(|| web_link(event.property_value("X-GOOGLE-CONFERENCE")))
+        .or_else(|| web_link(event.property_value("X-MICROSOFT-SKYPETEAMSMEETINGURL")))
         .or_else(|| location.as_deref().and_then(link_in))
         .or_else(|| description.as_deref().and_then(link_in));
+    let tentative = event.get_status() == Some(EventStatus::Tentative);
+    let free = event
+        .property_value("TRANSP")
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("TRANSPARENT"));
     Details {
         title: text(event.get_summary()).unwrap_or_else(|| "Untitled event".to_owned()),
         location: location
@@ -209,6 +259,8 @@ fn details(event: &Raw) -> Details {
         description: description.filter(|text| !text.is_empty()),
         link,
         alarm: alarm(event),
+        tentative,
+        free,
     }
 }
 
@@ -338,6 +390,8 @@ fn occurrence(uid: &str, details: &Details, when: When) -> Occurrence {
         link: details.link.clone(),
         when,
         alarm: details.alarm,
+        tentative: details.tentative,
+        free: details.free,
     }
 }
 

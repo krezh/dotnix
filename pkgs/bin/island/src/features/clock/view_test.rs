@@ -58,3 +58,25 @@ fn a_calendar_added_clears_the_fields() {
     assert!(view.link.is_empty() && view.name.is_empty());
     assert_eq!(view.field, Field::None);
 }
+
+#[test]
+fn toggling_an_event_queues_its_details_for_measure_without_sync() {
+    use crate::features::Local;
+
+    let mut view = View::default();
+    view.toggle("event-a", Some("Notes".to_owned()), true);
+    assert_eq!(view.details, vec![("event-a".to_owned(), Some("Notes".to_owned()), true)]);
+
+    let lines = |_: &str, _: f32, _: f32| 1;
+    assert!(view.measure(&Measure::new(&lines)));
+    assert!(view.unfolding("event-a").is_some());
+
+    view.toggle("event-b", None, true);
+    assert_eq!(view.details.len(), 2);
+    assert!(view.measure(&Measure::new(&lines)));
+    assert!(view.unfolding("event-b").is_some());
+
+    view.toggle("event-b", None, true);
+    assert_eq!(view.opened, None);
+    assert_eq!(view.details, vec![("event-b".to_owned(), None, true)]);
+}

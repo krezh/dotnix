@@ -1,7 +1,6 @@
 //! Per-output surface management and rendering
 
 use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
-use smithay_client_toolkit::shm::slot::SlotPool;
 use wayland_client::protocol::{wl_callback, wl_output, wl_surface};
 
 use crate::capture::buffer::CapturedImage;
@@ -18,11 +17,11 @@ pub struct OutputSurface {
     pub x: i32,
     pub y: i32,
     pub configured: bool,
-    pub pool: Option<SlotPool>,
-    pub renderer: Option<Renderer>,
+    pub(super) frames: super::rendering::OverlayFrames,
+    pub renderer: Renderer,
     pub frozen_buffer: Option<CapturedImage>,
     /// `frozen_buffer` with the overlay's dim already applied.
-    pub frozen_dimmed: Option<Vec<u8>>,
+    pub frozen_dimmed: Option<CapturedImage>,
     pub last_had_selection: bool,
     pub needs_render: bool,
     pub frame_callback: Option<wl_callback::WlCallback>,

@@ -13,6 +13,8 @@ fn event(title: &str, when: When, alarm: Option<i64>) -> Event {
         link: None,
         when,
         alarm,
+        tentative: false,
+        free: false,
     }
 }
 

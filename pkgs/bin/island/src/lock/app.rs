@@ -50,7 +50,7 @@ use super::{
     field::Field,
     greeting::Greeting,
     item::Item,
-    keyboard::Keyboard,
+    keyboard::{Keyboard, Keystroke, wipe_event},
     news::{self, News},
     overlay::{self, Overlay},
     papers::Papers,
@@ -64,7 +64,7 @@ use super::{
     sleep::Hold,
     view::{Shared, Song, View},
     wallpaper::{self, Wallpaper, Wallpapers},
-    watchdog,
+    watchdog::Watchdog,
 };
 use crate::{
     compositor,
@@ -72,7 +72,7 @@ use crate::{
         Feed,
         media::{self, Control, Player, Players},
     },
-    gpu::{Backdrop, Clearing, Gpu, Painter, Scales, Waves, Woken, doze, drain, wait},
+    gpu::{Backdrop, Clearing, Gpu, Painter, Scales, Waves, Woken, doze, drain, wait_with},
     portrait::{Portrait, Sitter, Wanted},
     profile, resume, screensaver, supervisor,
     time::instant_at,
@@ -209,10 +209,10 @@ impl App {
             .as_ref()
             .map(|(names, chosen)| Pick::new(names.clone(), chosen.clone()));
         let papers = Papers::new(self.shared.settings.transition);
-        let mut screen = Screen::new((output, name), surface.clone(), scale, papers, view);
+        let scaled = self.scaled(&surface);
+        let mut screen = Screen::new((output, name), surface.clone(), scaled, scale, papers, view);
         screen.windows = windows;
-        screen.fractional = self.scaled(&surface);
-        if screen.fractional.is_none() {
+        if !screen.has_fractional() {
             screen.scale = info.scale_factor as f32;
             surface.set_buffer_scale(info.scale_factor);
         }
@@ -232,8 +232,7 @@ impl App {
     /// Opens the graphics device, on the first screen's surface.
     fn start_drawing(&mut self) -> Result<(), String> {
         let screen = self.screens.first_mut().ok_or("there is no screen")?;
-        let (gpu, surface) = Gpu::new(&self.conn, &screen.surface, [1600.0, 900.0])?;
-        screen.window = Some(surface);
+        let gpu = screen.start_gpu(&self.conn, [1600.0, 900.0])?;
         let backdrop = Backdrop::new(&gpu);
         self.gpu = Some((gpu, backdrop));
         Ok(())
@@ -256,10 +255,10 @@ impl App {
                 .output_state
                 .info(&screen.output)
                 .is_some_and(|info| info.transform == wl_output::Transform::Normal);
-            let Some(shot) = shot.filter(|_| upright) else {
+            let Some(mut shot) = shot.filter(|_| upright) else {
                 continue;
             };
-            let picture = match &shot.pixels {
+            let picture = match &mut shot.pixels {
                 Pixels::Shared(image) => backdrop.shared(image),
                 Pixels::Mapped(buffer) => {
                     Some(backdrop.picture(shot.size.into(), buffer.pixels(), true))
@@ -365,10 +364,7 @@ impl App {
             return;
         };
         for screen in &mut self.screens {
-            if screen.lock.is_none() {
-                let surface = lock.create_lock_surface(screen.surface.clone(), &screen.output, qh);
-                screen.lock = Some(surface);
-            }
+            screen.cover(|surface, output| lock.create_lock_surface(surface, output, qh));
         }
     }
 
@@ -380,7 +376,7 @@ impl App {
         };
         for index in 0..self.screens.len() {
             let screen = &self.screens[index];
-            if screen.overlay.is_some() || screen.over {
+            if screen.has_overlay() || screen.is_over() {
                 continue;
             }
             let surface = self.compositor.create_surface(qh);
@@ -396,7 +392,7 @@ impl App {
                 Some(&screen.output),
             );
             let overlay = Overlay::new(layer, scaled, &self.compositor);
-            self.screens[index].overlay = Some(overlay);
+            self.screens[index].set_overlay(overlay);
         }
     }
 
@@ -511,8 +507,8 @@ impl App {
         }
     }
 
-    fn key(&mut self, key: &crate::key::Key, now: Instant) {
-        if key.name == "escape" {
+    fn key(&mut self, key: &Keystroke, now: Instant) {
+        if matches!(key, Keystroke::Escape) {
             let picks = self
                 .screens
                 .iter_mut()
@@ -624,12 +620,13 @@ impl App {
                 continue;
             }
             if screen.turn.start() {
-                let data = FrameCallbackData(screen.surface.clone());
-                screen.surface.frame(qh, data);
+                let surface = screen.surface().clone();
+                let data = FrameCallbackData(surface.clone());
+                surface.frame(qh, data);
             }
             if let Some(presentation) = presentation {
-                let surface = screen.surface.clone();
-                presentation.feedback(&screen.surface, &self.scale_handle, surface);
+                let surface = screen.surface().clone();
+                presentation.feedback(&surface, &self.scale_handle, surface.clone());
             }
             let drawn = (gpu, backdrop, self.waves.as_ref());
             screen.frame(&mut self.shared, drawn, &mut self.painter);
@@ -673,7 +670,7 @@ impl SessionLockHandler for App {
         let Some((gpu, backdrop)) = &self.gpu else {
             return;
         };
-        let covered = |screen: &&mut Screen| screen.surface == *surface.wl_surface();
+        let covered = |screen: &&mut Screen| screen.surface() == surface.wl_surface();
         let Some(screen) = self.screens.iter_mut().find(covered) else {
             return;
         };
@@ -699,10 +696,7 @@ impl SessionLockHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         for screen in &mut self.screens {
-            let gone = |overlay: &mut Overlay| overlay.layer == *layer;
-            if !screen.over && screen.overlay.as_mut().is_some_and(gone) {
-                screen.overlay = None;
-            }
+            screen.close_overlay(layer);
         }
     }
 
@@ -717,12 +711,8 @@ impl LayerShellHandler for App {
         let Some((gpu, _)) = &self.gpu else {
             return;
         };
-        for screen in self.screens.iter_mut().filter(|screen| !screen.over) {
-            let pixels = screen.buffer_size();
-            let overlay = screen.overlay.as_mut();
-            if let Some(overlay) = overlay.filter(|overlay| overlay.layer == *layer) {
-                overlay.fit(gpu, configure.new_size, pixels);
-            }
+        for screen in &mut self.screens {
+            screen.fit_overlay(gpu, layer, configure.new_size);
         }
     }
 }
@@ -736,7 +726,7 @@ impl CompositorHandler for App {
         scale: i32,
     ) {
         let whole =
-            |screen: &&mut Screen| screen.surface == *surface && screen.fractional.is_none();
+            |screen: &&mut Screen| screen.surface() == surface && !screen.has_fractional();
         if let Some(screen) = self.screens.iter_mut().find(whole) {
             surface.set_buffer_scale(scale);
             screen.scale = scale as f32;
@@ -763,7 +753,7 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
-        let drawn = |screen: &&mut Screen| screen.surface == *surface;
+        let drawn = |screen: &&mut Screen| screen.surface() == surface;
         if let Some(screen) = self.screens.iter_mut().find(drawn) {
             screen.turn.answered();
         }
@@ -897,7 +887,7 @@ impl PointerHandler for App {
                 PointerEventKind::Motion { .. } => self.nudged(at, now),
                 _ => {}
             }
-            let under = |screen: &&mut Screen| screen.surface == event.surface;
+            let under = |screen: &&mut Screen| screen.surface() == &event.surface;
             let Some(screen) = self.screens.iter_mut().find(under) else {
                 continue;
             };
@@ -956,8 +946,9 @@ impl KeyboardHandler for App {
         event: KeyEvent,
     ) {
         let now = Instant::now();
-        let key = self.keys.press(&event, now);
-        self.key(&key, now);
+        if let Some(key) = self.keys.press(event, now) {
+            self.key(&key, now);
+        }
     }
 
     fn repeat_key(
@@ -966,8 +957,9 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        mut event: KeyEvent,
     ) {
+        wipe_event(&mut event);
     }
 
     fn release_key(
@@ -978,7 +970,7 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
-        self.keys.release(&event);
+        self.keys.release(event);
     }
 
     fn update_repeat_info(
@@ -1046,7 +1038,7 @@ fn settle(queue: &mut EventQueue<App>, app: &mut App) -> Result<(), String> {
 }
 
 /// Locks the screen and runs until it is unlocked.
-pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
+pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(), Stopped> {
     let greets = start.greeting.is_some();
     let sitting = (!greets).then(sit);
     let conn =
@@ -1207,10 +1199,16 @@ pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
     let mut player = (!greets).then_some(player);
 
     loop {
-        watchdog::expect(watchdog::ANSWERS_WITHIN);
+        if app.locked.is_none() {
+            watchdog.confirm()?;
+        }
+        watchdog.arm(Instant::now())?;
         queue
             .dispatch_pending(&mut app)
             .map_err(|error| format!("the Wayland connection failed: {error}"))?;
+        if app.locked.is_none() {
+            watchdog.confirm()?;
+        }
         if app.finished {
             return match app.locked {
                 Some(_) => Err(Stopped::refused()),
@@ -1260,7 +1258,7 @@ pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
         let _ = scale_queue.dispatch_pending(&mut scales);
         for (surface, shown) in scales.shown.drain(..) {
             for screen in &mut app.screens {
-                if screen.surface == surface {
+                if *screen.surface() == surface {
                     screen.beat.shown = Some(shown);
                 }
             }
@@ -1268,7 +1266,7 @@ pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
         let mut rescaled = false;
         for (surface, scale) in scales.scales.drain(..) {
             for screen in &mut app.screens {
-                if screen.surface == surface && screen.scale != scale {
+                if *screen.surface() == surface && screen.scale != scale {
                     screen.scale = scale;
                     rescaled = true;
                     if let Some((gpu, backdrop)) = &app.gpu {
@@ -1284,7 +1282,7 @@ pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
         for screen in &mut app.screens {
             screen.beat.clock = scales.clock;
             screen.turn.elapse(now);
-            if screen.window.is_none()
+            if !screen.has_window()
                 && screen.size.0 > 0
                 && let Some((gpu, backdrop)) = &app.gpu
             {
@@ -1321,13 +1319,14 @@ pub fn run(start: Start, checker: Checker) -> Result<(), Stopped> {
             return Err("lost the graphics device".to_owned().into());
         }
         let until = app.next_wake();
-        watchdog::rest();
-        wait(
+        wait_with(
             (&mut queue, &mut app),
             (&mut scale_queue, &mut scales),
             &conn,
             &wake_fd,
             until,
+            |idle| watchdog.before_poll(idle, Instant::now()),
+            || watchdog.after_poll(Instant::now()),
         )?;
     }
 

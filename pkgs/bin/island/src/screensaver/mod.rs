@@ -13,7 +13,7 @@ mod span;
 
 pub use face::{Face, SHADOW};
 pub use playing::{Playing, now as playing};
-pub use run::{OPTIONS, run};
+pub use run::{OPTIONS, run, start};
 pub use sea::Sea;
 pub use settings::Settings;
 pub use span::{Placed, span};

@@ -24,7 +24,7 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
         }
         let coming: Vec<_> = calendar
             .on(day)
-            .filter(|event| event.ends() > now && !(day == today && event.all_day()))
+            .filter(|event| event.ends() > now)
             .take(left)
             .collect();
         if coming.is_empty() {
@@ -39,6 +39,7 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
             blocks.push(agenda::row(
                 event,
                 calendar,
+                day,
                 now,
                 day == today,
                 None,

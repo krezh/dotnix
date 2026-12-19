@@ -5,9 +5,12 @@ use crate::bar_widget::BarWidget;
 use std::any::Any;
 
 use super::{
-    hook, keys, mascot, panel,
+    keys,
+    mascot::{self, Feeling},
+    panel,
+    providers::claude::hook,
     runtime::{self, Ai},
-    session::Event,
+    sessions::session::Event,
     settings,
     state::State,
     view::View,
@@ -113,7 +116,16 @@ impl Surface for Ai {
         view.sync(state, island.panel_open);
     }
 
-    fn widget(&self, _: &str, state: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+    const WIDGETS: &'static [&'static str] = &[Self::NAME, widget::CHAT];
+
+    fn present(widget: &str, state: &State) -> bool {
+        widget != widget::CHAT || state.away.waits()
+    }
+
+    fn widget(&self, name: &str, state: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+        if name == widget::CHAT {
+            return widget::chat(state, w);
+        }
         Some(widget::widget(self, state, w))
     }
 
@@ -126,8 +138,7 @@ impl Surface for Ai {
     }
 
     fn panel_opened(&self) -> Option<Box<dyn Any>> {
-        self.opened();
-        None
+        Some(Box::new(self.opened()))
     }
 
     fn elapse(&self, view: &mut View, _hovered: bool) {
@@ -142,7 +153,7 @@ impl Surface for Ai {
 
     fn lead(&self, view: &View, mood: Option<&str>) -> Option<Mark> {
         view.pose()?;
-        let feeling = mood.and_then(mascot::Feeling::named);
+        let feeling = mood.and_then(Feeling::named);
         Some(mascot::mark(mascot::Pose::feeling(feeling)))
     }
 

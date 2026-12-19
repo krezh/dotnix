@@ -39,17 +39,17 @@ use wayland_client::{
 use super::{
     auth::Checker,
     entry::{Entry, Phase},
-    keyboard::Keyboard,
+    keyboard::{Keyboard, Keystroke, wipe_event},
     news::News,
     run::Stopped,
     session,
     sketch::{self, Letters, Shown},
-    watchdog,
+    watchdog::Watchdog,
 };
 use crate::{
-    gpu::{Scales, Woken, drain, wait},
+    gpu::{Scales, Woken, drain, wait_with},
     picture, profile,
-    shm::Buffer,
+    share::shm::{Attached, Buffer},
 };
 
 /// Takes what the compositor says about buffers, which is of no interest here.
@@ -66,7 +66,7 @@ struct Sheet {
     size: (u32, u32),
     scale: i32,
     /// What is on screen and what was before, which the compositor may not be done with.
-    buffers: [Option<Buffer>; 2],
+    buffers: [Option<Attached>; 2],
     dirty: bool,
 }
 
@@ -89,12 +89,12 @@ impl Sheet {
         picture::swap_red_blue(pixmap.data_mut());
         buffer.pixels_mut().copy_from_slice(pixmap.data());
         self.surface.set_buffer_scale(scale as i32);
-        self.surface.attach(Some(&buffer.buffer), 0, 0);
+        let attached = buffer.attach(&self.surface);
         self.surface
             .damage_buffer(0, 0, size.0 as i32, size.1 as i32);
         self.surface.commit();
         self.buffers.swap(0, 1);
-        self.buffers[0] = Some(buffer);
+        self.buffers[0] = Some(attached);
         self.dirty = false;
     }
 }
@@ -144,7 +144,7 @@ impl Plain {
         }
     }
 
-    fn key(&mut self, key: &crate::key::Key, now: Instant) {
+    fn key(&mut self, key: &Keystroke, now: Instant) {
         if self.checker.key(&mut self.entry, key, now) {
             self.touch();
         }
@@ -328,8 +328,9 @@ impl KeyboardHandler for Plain {
         event: KeyEvent,
     ) {
         let now = Instant::now();
-        let key = self.keys.press(&event, now);
-        self.key(&key, now);
+        if let Some(key) = self.keys.press(event, now) {
+            self.key(&key, now);
+        }
     }
 
     fn repeat_key(
@@ -338,8 +339,9 @@ impl KeyboardHandler for Plain {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        mut event: KeyEvent,
     ) {
+        wipe_event(&mut event);
     }
 
     fn release_key(
@@ -350,7 +352,7 @@ impl KeyboardHandler for Plain {
         _: u32,
         event: KeyEvent,
     ) {
-        self.keys.release(&event);
+        self.keys.release(event);
     }
 
     fn update_repeat_info(
@@ -397,6 +399,7 @@ pub fn run(
     locked: Box<dyn FnOnce()>,
     unlocked: Box<dyn FnOnce()>,
     checker: Checker,
+    mut watchdog: Watchdog,
 ) -> Result<(), Stopped> {
     let conn =
         Connection::connect_to_env().map_err(|error| format!("no Wayland display: {error}"))?;
@@ -438,6 +441,9 @@ pub fn run(
             .roundtrip(&mut app)
             .map_err(|error| format!("the Wayland connection failed: {error}"))?;
     }
+    if app.locked.is_none() {
+        watchdog.confirm()?;
+    }
     app.cover(&qh);
     if !profile::preview() {
         session::listen(news);
@@ -446,10 +452,16 @@ pub fn run(
     let mut letters = None;
     let mut lettered = false;
     loop {
-        watchdog::expect(watchdog::ANSWERS_WITHIN);
+        if app.locked.is_none() {
+            watchdog.confirm()?;
+        }
+        watchdog.arm(Instant::now())?;
         queue
             .dispatch_pending(&mut app)
             .map_err(|error| format!("the Wayland connection failed: {error}"))?;
+        if app.locked.is_none() {
+            watchdog.confirm()?;
+        }
         let _ = papers.dispatch_pending(&mut Paper);
         if app.finished {
             return match app.locked {
@@ -493,13 +505,14 @@ pub fn run(
             }
         }
         let until = app.keys.next();
-        watchdog::rest();
-        wait(
+        wait_with(
             (&mut queue, &mut app),
             (&mut scale_queue, &mut Scales::default()),
             &conn,
             &wake_fd,
             until,
+            |idle| watchdog.before_poll(idle, Instant::now()),
+            || watchdog.after_poll(Instant::now()),
         )?;
     }
 }

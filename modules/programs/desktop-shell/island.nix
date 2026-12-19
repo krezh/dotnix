@@ -13,8 +13,11 @@
         bar = {
           widgets = [
             "workspaces"
+            "disk"
+            "power"
             "molt"
             "ai"
+            "ai-chat"
             "media"
             "tray"
             "caffeine"
@@ -34,6 +37,12 @@
             "audio"
             "headset"
             "zowie"
+          ];
+          overFullscreen = [
+            "disk"
+            "power"
+            "molt"
+            "ai-chat"
           ];
         };
 

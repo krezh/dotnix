@@ -38,7 +38,8 @@ pub(crate) fn capture_region(
         covering.len()
     );
 
-    let mut captures = Vec::with_capacity(covering.len());
+    let single = covering.len() == 1;
+    let mut captures = Vec::new();
     for (output, overlap) in covering {
         let local = Rect::new(
             overlap.x - output.logical.x,
@@ -46,10 +47,12 @@ pub(crate) fn capture_region(
             overlap.width,
             overlap.height,
         );
-        captures.push((
-            overlap,
-            screencopy.capture_region(&output.output, local, output.transform)?,
-        ));
+        let image = screencopy.capture_region(&output.output, local, output.transform)?;
+        // Screencopy already cropped the overlap. Rescaling it can stretch fractional-scale edges.
+        if single {
+            return Ok(image);
+        }
+        captures.push((overlap, image));
     }
 
     let parts: Vec<_> = captures

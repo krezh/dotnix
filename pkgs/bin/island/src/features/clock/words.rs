@@ -35,6 +35,22 @@ pub fn hours(event: &Event) -> String {
     }
 }
 
+/// `Day 2 of 4` for a multi-day all-day event on `day`.
+pub fn day_progress(event: &Event, day: NaiveDate) -> Option<String> {
+    if !event.all_day() {
+        return None;
+    }
+    let (first, last) = event.days();
+    let total = (last - first).num_days() + 1;
+    if total <= 1 {
+        return None;
+    }
+    let index = (day - first).num_days() + 1;
+    (1..=total)
+        .contains(&index)
+        .then(|| format!("Day {index} of {total}"))
+}
+
 pub fn short_day(day: NaiveDate) -> String {
     day.format("%a %-d %b").to_string()
 }

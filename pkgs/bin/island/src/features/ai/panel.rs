@@ -1,8 +1,11 @@
 use std::time::Duration;
 
 use super::{
-    Ai, asking, chat, format, jelly, overview,
+    Ai, chat,
+    mascot::jelly,
+    sessions::asking,
     state::State,
+    usage::{format, overview},
     view::{Tab, View},
 };
 use crate::{

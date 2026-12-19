@@ -215,7 +215,7 @@ fn an_account_becoming_empty_returns_at_the_end_when_populated() {
 
 #[test]
 fn unverified_badges_preserve_usage_instead_of_counting_down_to_reset() {
-    use crate::features::ai::format;
+    use crate::features::ai::usage::format;
 
     let mut account = provider(Source::Claude, "cached", 87.0);
     let limit = &mut account.limits[0];
@@ -238,7 +238,7 @@ fn unverified_badges_preserve_usage_instead_of_counting_down_to_reset() {
 
 #[test]
 fn unverified_reset_changes_at_the_boundary_without_claiming_a_new_window() {
-    use crate::features::ai::format;
+    use crate::features::ai::usage::format;
 
     let at = Some(120_000);
     for freshness in [Freshness::Cached, Freshness::Stale] {

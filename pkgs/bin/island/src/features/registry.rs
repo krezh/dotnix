@@ -6,8 +6,8 @@ use crate::{cli::Client, control::Command};
 
 use super::{
     Arrivals, Feature, Features, GlyphSpec, Surface, ai, audio, bluetooth, brightness, caffeine,
-    clipboard, clock, feature::widgets_of, gotify, headset, instance::start_one, keybinds,
-    launcher, media, molt, network, notifications, session, switcher, system, tray, which_key,
+    clipboard, clock, disk, feature::widgets_of, gotify, headset, idle, instance::start_one, keybinds,
+    launcher, media, molt, network, notifications, power, session, switcher, system, tray, which_key,
     workspaces, zowie,
 };
 
@@ -198,6 +198,7 @@ features![
     workspaces::Workspaces,
     tray::Tray,
     caffeine::Caffeine,
+    idle::Idle,
     molt::Molt,
     ai::Ai,
     headset::Headset,
@@ -215,4 +216,6 @@ features![
     switcher::Switcher,
     gotify::Gotify,
     system::System,
+    disk::Disk,
+    power::Power,
 ];

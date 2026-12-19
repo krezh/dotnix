@@ -3,9 +3,15 @@
 
 use std::{
     collections::HashSet,
-    fs, io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    fs,
+    os::fd::OwnedFd,
     time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
+    io::{self, Errno, retry_on_intr},
+    process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
 
 /// A process by its number and when it started, which no later one with that number shares.
@@ -30,115 +36,98 @@ pub struct Stat {
 impl Process {
     /// `None` if it has already gone.
     pub fn open(pid: i32) -> Result<Option<Self>, String> {
+        Ok(Self::open_for(pid, None)?.map(|(found, _)| found))
+    }
+
+    pub fn open_for(
+        pid: i32,
+        expected: Option<Identity>,
+    ) -> Result<Option<(Self, String)>, String> {
         let Some(before) = stat(pid)? else {
             return Ok(None);
         };
         if before.dead {
             return Ok(None);
         }
-        // A new descriptor, which `OwnedFd` then owns.
-        let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if raw < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(None);
-            }
-            return Err(format!("cannot follow process {pid}: {error}"));
+        if let Some(expected) = expected
+            && before.identity != expected
+        {
+            return Ok(None);
         }
-        let fd = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
+        let Some(target) = Pid::from_raw(pid) else {
+            return Ok(None);
+        };
+        let fd = match pidfd_open(target, PidfdFlags::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::SRCH) => return Ok(None),
+            Err(error) => return Err(format!("cannot follow process {pid}: {error}")),
+        };
         let Some(after) = stat(pid)? else {
             return Ok(None);
         };
         if after.dead || before.identity != after.identity {
+            if expected.is_some() {
+                return Ok(None);
+            }
             return Err(format!("process {pid} changed while it was looked at"));
         }
-        Ok(Some(Self {
-            identity: before.identity,
-            fd,
-        }))
+        Ok(Some((
+            Self {
+                identity: before.identity,
+                fd,
+            },
+            after.name,
+        )))
     }
 
-    pub fn fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+    pub fn fd(&self) -> PollFd<'_> {
+        PollFd::new(&self.fd, PollFlags::IN)
     }
 
     pub fn alive(&self) -> Result<bool, String> {
         Ok(!readable(self.fd(), Duration::ZERO)?)
     }
 
-    pub fn signal(&self, signal: i32) -> Result<(), String> {
-        // The pidfd stays with the process it was opened on, whatever its number is given to next.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_pidfd_send_signal,
-                self.fd(),
-                signal,
-                std::ptr::null::<libc::siginfo_t>(),
-                0,
-            )
-        };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(format!(
-                    "cannot signal process {}: {error}",
-                    self.identity.pid
-                ));
-            }
+    pub fn signal(&self, signal: Signal) -> Result<(), String> {
+        // The pidfd stays with the process it was opened on, even if its number is reused.
+        match pidfd_send_signal(&self.fd, signal) {
+            Ok(()) | Err(Errno::SRCH) => Ok(()),
+            Err(error) => Err(format!(
+                "cannot signal process {}: {error}",
+                self.identity.pid
+            )),
         }
-        Ok(())
     }
 }
 
 /// Whether `fd` becomes readable within `timeout`.
-pub fn readable(fd: RawFd, timeout: Duration) -> Result<bool, String> {
-    let ready = wait(&[fd], Some(Instant::now() + timeout))?;
-    Ok(!ready.is_empty())
+fn readable(fd: PollFd<'_>, timeout: Duration) -> Result<bool, String> {
+    let mut fds = [fd];
+    wait(&mut fds, Some(Instant::now() + timeout))?;
+    Ok(fds[0]
+        .revents()
+        .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR))
 }
 
-/// The descriptors among `fds` that became readable by `until`, or by any time without it.
-pub fn wait(fds: &[RawFd], until: Option<Instant>) -> Result<Vec<RawFd>, String> {
-    let mut polled: Vec<libc::pollfd> = fds
-        .iter()
-        .map(|&fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        })
-        .collect();
-    loop {
-        let timeout = until.map_or(-1, |until| {
-            until
-                .saturating_duration_since(Instant::now())
-                .as_nanos()
-                .div_ceil(1_000_000)
-                .min(i32::MAX as u128) as i32
-        });
-        // Every descriptor lives past the call.
-        let result =
-            unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, timeout) };
-        if result < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(format!("cannot wait: {error}"));
-        }
-        if polled.iter().any(|fd| fd.revents & libc::POLLNVAL != 0) {
-            return Err("a descriptor waited on became invalid".to_owned());
-        }
-        return Ok(polled
-            .iter()
-            .filter(|fd| fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0)
-            .map(|fd| fd.fd)
-            .collect());
+/// Waits for any descriptor to wake, indefinitely if there is no deadline.
+pub fn wait(fds: &mut [PollFd<'_>], until: Option<Instant>) -> Result<(), String> {
+    let ready = match until {
+        Some(deadline) => crate::time::poll_until(fds, deadline),
+        None => retry_on_intr(|| poll(fds, None)),
     }
+    .map_err(|error| format!("cannot wait: {error}"))?;
+    if ready != 0 && fds.iter().any(|fd| fd.revents().contains(PollFlags::NVAL)) {
+        return Err("a descriptor waited on became invalid".to_owned());
+    }
+    Ok(())
 }
 
 pub fn stat(pid: i32) -> Result<Option<Stat>, String> {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(line) => parse_stat(pid, &line).map(Some),
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => Ok(None),
+        Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::NOENT | Errno::SRCH)) => {
+            Ok(None)
+        }
         Err(error) => Err(format!("cannot look at process {pid}: {error}")),
     }
 }
@@ -209,28 +198,31 @@ pub struct Bell(OwnedFd);
 
 impl Bell {
     pub fn new() -> Result<Self, String> {
-        // A new descriptor, which `OwnedFd` then owns.
-        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err("cannot make an eventfd".to_owned());
-        }
-        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd) }))
+        eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)
+            .map(Self)
+            .map_err(|_| "cannot make an eventfd".to_owned())
     }
 
-    pub fn fd(&self) -> RawFd {
-        self.0.as_raw_fd()
+    pub fn fd(&self) -> PollFd<'_> {
+        PollFd::new(&self.0, PollFlags::IN)
     }
 
     pub fn ring(&self) {
         let one = 1_u64.to_ne_bytes();
-        // Full only if it is already ringing.
-        unsafe { libc::write(self.fd(), one.as_ptr().cast(), one.len()) };
+        if let Err(error) = retry_on_intr(|| io::write(&self.0, &one))
+            && error != Errno::WOULDBLOCK
+        {
+            tracing::warn!("cannot ring session bell: {error}");
+        }
     }
 
     pub fn quiet(&self) {
         let mut count = [0_u8; 8];
-        // Nothing to read is the same as having read it.
-        unsafe { libc::read(self.fd(), count.as_mut_ptr().cast(), count.len()) };
+        if let Err(error) = retry_on_intr(|| io::read(&self.0, &mut count[..]))
+            && error != Errno::WOULDBLOCK
+        {
+            tracing::warn!("cannot quiet session bell: {error}");
+        }
     }
 }
 

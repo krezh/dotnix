@@ -250,10 +250,12 @@ fn close(
         }
         let linger = (started.elapsed() < LINGER).then_some(started + LINGER);
         let until = [apps.next_ask(), linger].into_iter().flatten().min();
-        let mut fds = apps.fds();
-        fds.push(bell.fd());
-        fds.extend(events.as_ref().map(Changes::fd));
-        process::wait(&fds, until)?;
+        let mut fds: Vec<_> = apps
+            .fds()
+            .chain([bell.fd()])
+            .chain(events.as_ref().map(Changes::fd))
+            .collect();
+        process::wait(&mut fds, until)?;
         bell.quiet();
         if events.as_mut().is_some_and(|events| !events.drain()) {
             events = None;
@@ -290,7 +292,7 @@ fn close(
 fn settle(orders: &Receiver<Order>, bell: &Bell) -> Option<Order> {
     let until = Instant::now() + SETTLE;
     while Instant::now() < until {
-        let _ = process::wait(&[bell.fd()], Some(until));
+        let _ = process::wait(&mut [bell.fd()], Some(until));
         bell.quiet();
         if let Some(order @ Order::Cancel) = orders
             .try_iter()
@@ -344,7 +346,7 @@ fn rehearse(shared: &Shared, orders: &Receiver<Order>, bell: &Bell) -> Result<En
     let mut gone = 0;
     while gone < keys.len() {
         let due = started + FIRST_CLOSE + NEXT_CLOSE * gone as u32;
-        let _ = process::wait(&[bell.fd()], Some(due));
+        let _ = process::wait(&mut [bell.fd()], Some(due));
         bell.quiet();
         for order in orders.try_iter() {
             match order {

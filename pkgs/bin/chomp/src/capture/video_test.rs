@@ -1,4 +1,30 @@
 use super::*;
+use crate::replay::hardware::tests::{assert_decodable_mp4, encoded_samples};
+
+#[test]
+fn recording_stream_keeps_codec_parameters_after_encoder_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.mp4");
+    let (encoder, packets) = encoded_samples(&[7000]);
+    let mut writer = VideoWriter::new(&path, encoder.as_ref(), encoder.time_base()).unwrap();
+    drop(encoder);
+    writer.write(packets).unwrap();
+    writer.finish().unwrap();
+    assert_decodable_mp4(&path, &[0], 40);
+}
+
+#[test]
+fn recording_keeps_irregular_timestamps_and_displays_the_last_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.mp4");
+    let (encoder, packets) = encoded_samples(&[7000, 7020, 7090]);
+    let mut writer = VideoWriter::new(&path, encoder.as_ref(), encoder.time_base()).unwrap();
+    for packet in packets {
+        writer.write(vec![packet]).unwrap();
+    }
+    writer.finish().unwrap();
+    assert_decodable_mp4(&path, &[0, 20, 90], 130);
+}
 
 fn options(bitrate: &str, encode_resolution: &str, max_fps: u32) -> RecordingOptions {
     RecordingOptions {

@@ -1,3 +1,5 @@
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
+
 mod activation;
 mod apps;
 #[cfg(test)]
@@ -16,7 +18,6 @@ mod copy;
 mod db;
 mod dbus;
 mod desktop;
-mod dmabuf;
 mod drawing;
 mod features;
 mod glyphs;
@@ -51,7 +52,7 @@ mod run;
 mod screensaver;
 mod session_lock;
 mod share;
-mod shm;
+mod signals;
 mod spring;
 mod stage;
 mod supervisor;
@@ -67,6 +68,7 @@ mod uevent;
 mod ui;
 mod units;
 mod uri;
+mod user;
 mod wake;
 mod wm;
 
@@ -141,6 +143,10 @@ fn reach_preview() {
 }
 
 fn main() {
+    if let Err(error) = signals::restore_default(rustix::process::Signal::CHILD) {
+        eprintln!("cannot configure SIGCHLD: {error}");
+        std::process::exit(1);
+    }
     let mut args = std::env::args().skip(1).peekable();
     if args.next_if(|arg| arg == "--preview").is_some() {
         match args.peek().map(String::as_str) {

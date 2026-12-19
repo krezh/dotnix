@@ -435,6 +435,7 @@ fn attempt(
         title: None,
         changed: request.change.is_some(),
         rows,
+        lines: Vec::new(),
     })
 }
 

@@ -449,6 +449,11 @@ impl Compositor for Umbriel {
     fn run_keybind(&self, run: &str) -> Result<(), String> {
         umbriel_binds::run(run)
     }
+
+    fn power_screens(&self, on: bool) -> Result<(), String> {
+        let name = if on { "dpms-on" } else { "dpms-off" };
+        action(name, json!({})).map_err(|error| format!("cannot run {name}: {error}"))
+    }
 }
 
 #[cfg(test)]

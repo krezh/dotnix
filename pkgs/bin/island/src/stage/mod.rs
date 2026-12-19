@@ -4,6 +4,7 @@
 mod morph;
 mod motion;
 mod panel;
+mod perch;
 pub mod report;
 #[allow(clippy::module_inception)]
 mod stage;
@@ -14,6 +15,7 @@ pub use motion::{
     CONTENT_DRIFT, CONTENT_IN, CONTENT_OUT, FOLD_SPRING, GROW_SPRING, SHAPE_SPRING, glide,
 };
 pub use panel::{COLLAPSED_LAYER, Grab, LAYERS, Mode, Panel};
+pub use perch::Perches;
 pub use stage::{Stage, collapsed_width};
 pub use stance::{SWITCH_OFF, Stance};
 

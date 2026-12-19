@@ -1,4 +1,4 @@
-use super::{marketing, pci_name, unescaped};
+use super::{marketing, pci_name, statvfs_bytes, unescaped};
 
 #[test]
 fn mount_paths_are_unescaped() {
@@ -63,4 +63,11 @@ fn marketing_names_come_from_pci_ids_entries() {
         "Sapphire Pulse Radeon RX 9070 XT"
     );
     assert_eq!(marketing("GeForce RTX 4090"), "GeForce RTX 4090");
+}
+
+#[test]
+fn statvfs_bytes_rejects_overflowing_products() {
+    assert_eq!(statvfs_bytes(4096, 100, 25), Some((75 * 4096, 100 * 4096)));
+    assert_eq!(statvfs_bytes(4096, u64::MAX, 0), None);
+    assert_eq!(statvfs_bytes(4096, 10, u64::MAX), None);
 }

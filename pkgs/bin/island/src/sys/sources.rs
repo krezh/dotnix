@@ -1,6 +1,7 @@
+#![forbid(unsafe_code)]
+
 use std::{
     collections::HashMap,
-    ffi::CString,
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -290,16 +291,16 @@ pub(super) fn read_disks(disks: &[String]) -> Option<(u64, u64)> {
     Some(totals)
 }
 
-pub(super) fn statvfs(path: &str) -> Option<(u64, u64)> {
-    let path = CString::new(path).ok()?;
-    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return None;
-    }
-    let block = stat.f_frsize as u64;
-    let total = stat.f_blocks as u64 * block;
-    let available = stat.f_bavail as u64 * block;
+fn statvfs_bytes(frsize: u64, blocks: u64, bavail: u64) -> Option<(u64, u64)> {
+    let total = blocks.checked_mul(frsize)?;
+    let available = bavail.checked_mul(frsize)?;
     Some((total.saturating_sub(available), total))
+}
+
+/// Bytes used and in all on the filesystem holding `path`.
+pub fn statvfs(path: &str) -> Option<(u64, u64)> {
+    let stat = rustix::fs::statvfs(path).ok()?;
+    statvfs_bytes(stat.f_frsize, stat.f_blocks, stat.f_bavail)
 }
 
 pub(super) fn cpu_model() -> String {
@@ -503,6 +504,15 @@ pub(super) fn mounts() -> Vec<Mount> {
     let mut mounts: Vec<Mount> = best.into_iter().map(|(_, mount)| mount).collect();
     mounts.sort_by_key(|mount| (rank(&mount.mount), mount.mount.clone()));
     mounts
+}
+
+/// Real block-backed mount points worth watching for low free space, excluding boot partitions.
+pub fn disk_mounts() -> Vec<String> {
+    mounts()
+        .into_iter()
+        .map(|mount| mount.mount)
+        .filter(|mount| mount != "/boot" && !mount.starts_with("/boot/"))
+        .collect()
 }
 
 pub(super) fn drives(partitions: &[Partition]) -> Vec<Drive> {

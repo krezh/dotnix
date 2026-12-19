@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json};
 
 use super::parse::Control;
+use crate::cli::Line;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Shown {
@@ -87,6 +88,10 @@ pub struct Report {
     pub title: Option<String>,
     pub changed: bool,
     pub rows: Vec<Row>,
+    /// How a terminal shows it, in place of the rows, for a command laid out its own way; `--json`
+    /// still gives the rows.
+    #[serde(default)]
+    pub lines: Vec<Line>,
 }
 
 impl Report {
@@ -96,6 +101,7 @@ impl Report {
             title: None,
             changed: false,
             rows,
+            lines: Vec::new(),
         }
     }
 
@@ -105,7 +111,14 @@ impl Report {
             title: None,
             changed: true,
             rows: vec![row],
+            lines: Vec::new(),
         }
+    }
+
+    /// Shown in a terminal as `lines`, in place of the rows.
+    pub fn laid_out(mut self, lines: Vec<Line>) -> Self {
+        self.lines = lines;
+        self
     }
 
     pub fn json(&self) -> Json {

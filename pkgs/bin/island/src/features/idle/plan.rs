@@ -1,0 +1,137 @@
+//! What to do as the session goes idle and comes back, and as apps ask for it to stay awake,
+//! without doing any of it.
+
+use std::time::Duration;
+
+use super::{state::Awake, step::Step};
+
+/// What happened.
+#[derive(Debug, PartialEq)]
+pub enum Heard {
+    /// Nothing was touched for as long as the step waits.
+    Idled(Step),
+    /// Something was touched after a step's wait was over.
+    Resumed(Step),
+    /// Something was touched while the screens were off.
+    Touched,
+    /// Every app asking for the screen to stay awake.
+    Apps(Vec<Awake>),
+    /// Everything holding logind back from going idle.
+    System(Vec<Awake>),
+    /// What in island itself keeps the screen awake, as caffeine does.
+    Island(Vec<Awake>),
+    /// logind asks for the session to be locked, as `loginctl lock-session` does.
+    LockAsked,
+    /// The machine woke from sleep.
+    Woke,
+}
+
+/// What to do about it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    /// Wait for each step afresh, from now.
+    Arm(Vec<(Step, Duration)>),
+    /// Wait for none.
+    Disarm,
+    Take(Step),
+    /// Lock without any grace.
+    Lock,
+    ScreensOn,
+    /// Hear the next touch, whatever keeps the screen awake.
+    WatchTouch,
+}
+
+pub struct Plan {
+    steps: Vec<(Step, Duration)>,
+    apps: Vec<Awake>,
+    system: Vec<Awake>,
+    island: Vec<Awake>,
+    screens_off: bool,
+}
+
+impl Plan {
+    pub fn new(steps: Vec<(Step, Duration)>) -> Self {
+        Self {
+            steps,
+            apps: Vec::new(),
+            system: Vec::new(),
+            island: Vec::new(),
+            screens_off: false,
+        }
+    }
+
+    pub fn start(&self) -> Vec<Do> {
+        if self.kept_awake() {
+            Vec::new()
+        } else {
+            vec![Do::Arm(self.steps.clone())]
+        }
+    }
+
+    pub fn kept_awake(&self) -> bool {
+        !self.apps.is_empty() || !self.system.is_empty() || !self.island.is_empty()
+    }
+
+    pub fn awake(&self) -> Vec<Awake> {
+        self.island
+            .iter()
+            .chain(&self.apps)
+            .chain(&self.system)
+            .cloned()
+            .collect()
+    }
+
+    pub fn hear(&mut self, heard: Heard) -> Vec<Do> {
+        match heard {
+            Heard::Idled(_) if self.kept_awake() => Vec::new(),
+            Heard::Idled(Step::ScreensOff) => {
+                self.screens_off = true;
+                vec![Do::Take(Step::ScreensOff), Do::WatchTouch]
+            }
+            Heard::Idled(step) => vec![Do::Take(step)],
+            Heard::Resumed(_) | Heard::Touched => self.screens_on(),
+            Heard::Apps(apps) => {
+                let was = self.kept_awake();
+                self.apps = apps;
+                self.rearm(was)
+            }
+            Heard::System(system) => {
+                let was = self.kept_awake();
+                self.system = system;
+                self.rearm(was)
+            }
+            Heard::Island(island) => {
+                let was = self.kept_awake();
+                self.island = island;
+                self.rearm(was)
+            }
+            Heard::LockAsked => vec![Do::Lock],
+            Heard::Woke => {
+                self.screens_off = false;
+                vec![Do::ScreensOn]
+            }
+        }
+    }
+
+    fn screens_on(&mut self) -> Vec<Do> {
+        if std::mem::take(&mut self.screens_off) {
+            vec![Do::ScreensOn]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Waits afresh once nothing keeps the screen awake any more, so a video that just ended does
+    /// not leave the screen to go dark at once; and waits for nothing while something does.
+    fn rearm(&self, was: bool) -> Vec<Do> {
+        match (was, self.kept_awake()) {
+            (true, false) => vec![Do::Arm(self.steps.clone())],
+            (false, true) => vec![Do::Disarm],
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "plan_test.rs"]
+mod tests;

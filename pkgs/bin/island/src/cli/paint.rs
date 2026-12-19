@@ -2,9 +2,11 @@
 
 use std::{fmt::Write, io::IsTerminal};
 
-use crate::theme::{BLUE, GREEN, MAUVE, OVERLAY1, PEACH, RED, SUBTEXT1, YELLOW};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use crate::theme::{BLUE, GREEN, MAUVE, OVERLAY1, PEACH, RED, SUBTEXT1, SURFACE1, YELLOW};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tone {
     Plain,
     Strong,
@@ -13,6 +15,8 @@ pub enum Tone {
     /// A value of the caller's to put in, such as `<percent>`.
     Value,
     Faint,
+    /// The empty part of a bar, fainter than [`Tone::Faint`].
+    Track,
     Muted,
     Heading,
     Bad,
@@ -35,6 +39,7 @@ impl Tone {
             Tone::Command => rgb(BLUE, false),
             Tone::Value => rgb(PEACH, false),
             Tone::Faint => rgb(OVERLAY1, false),
+            Tone::Track => rgb(SURFACE1, false),
             Tone::Muted => rgb(SUBTEXT1, false),
             Tone::Heading => rgb(MAUVE, true),
             Tone::Bad => rgb(RED, true),
@@ -46,7 +51,7 @@ impl Tone {
 }
 
 /// Text in parts, each with its tone.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line(pub Vec<(Tone, String)>);
 
 impl Line {

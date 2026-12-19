@@ -8,7 +8,9 @@ use std::{
 
 use rusqlite::{Connection, ErrorCode};
 
-use super::{Owner, PLAIN_HEADER, REFUSED, ask_again, open_at, refused, unlock};
+use super::{
+    Owner, PLAIN_HEADER, REFUSED, UnlockError, ask_again, open_at, pragma_key_sql, refused, unlock,
+};
 use crate::testing;
 
 fn scratch(name: &str) -> PathBuf {
@@ -96,7 +98,7 @@ fn encrypts_the_file_and_refuses_the_wrong_key() {
 
     let wrong = unlock(&path, &[8; 32]).err().unwrap();
     assert!(
-        matches!(wrong, rusqlite::Error::SqliteFailure(error, _) if error.code == ErrorCode::NotADatabase)
+        matches!(wrong, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase)
     );
     let right = unlock(&path, &[7; 32]).unwrap();
     let text: String = right
@@ -111,6 +113,12 @@ fn an_unencrypted_database_reads_as_not_a_database() {
     fs::write(&path, [PLAIN_HEADER.as_slice(), &[0; 100]].concat()).unwrap();
     let error = unlock(&path, &[7; 32]).err().unwrap();
     assert!(
-        matches!(error, rusqlite::Error::SqliteFailure(error, _) if error.code == ErrorCode::NotADatabase)
+        matches!(error, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase)
     );
+}
+
+#[test]
+fn pragma_key_sql_encodes_hex_in_a_secret_page() {
+    let sql = pragma_key_sql(&[0x00, 0x0a, 0xfe, 0xff]).unwrap();
+    assert_eq!(sql.as_bytes(), b"PRAGMA key = \"x'000afeff'\";");
 }

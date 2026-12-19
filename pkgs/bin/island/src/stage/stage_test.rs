@@ -73,6 +73,50 @@ fn a_fullscreen_window_hides_the_bar_only_while_collapsed() {
 }
 
 #[test]
+fn droplets_kept_over_a_fullscreen_window_stand_alone_there() {
+    let mut stage = stage();
+    stage.fullscreen = true;
+    stage.perched.insert("disk");
+    assert!(!stage.hidden());
+    assert!(stage.perching());
+    assert!(!stage.sunk());
+    assert_eq!(stage.active_layer(), Some(COLLAPSED_LAYER));
+    assert_eq!(
+        stage.desired_shape(Some(90.0)),
+        Some(Shape {
+            w: 90.0,
+            h: COLLAPSED_H
+        })
+    );
+    stage.mode = Mode::Open(Panel::Dashboard);
+    assert!(!stage.perching());
+    stage.mode = Mode::Collapsed;
+    stage.perched.clear();
+    assert!(stage.hidden());
+    assert!(!stage.perching());
+}
+
+#[test]
+fn clearing_hides_and_fades_even_when_a_droplet_is_perched() {
+    let mut stage = stage();
+    stage.fullscreen = true;
+    stage.clearing = true;
+    stage.perched.insert("disk");
+    assert!(stage.hidden());
+    assert!(stage.fading());
+    assert!(!stage.perching());
+    assert_eq!(
+        stage.desired_shape(Some(90.0)),
+        Some(Shape { w: 0.0, h: 0.0 })
+    );
+    assert!(!stage.still(|local| local.is_settled()));
+    stage.clearing = false;
+    assert!(!stage.hidden());
+    assert!(stage.perching());
+    assert!(stage.still(|local| local.is_settled()));
+}
+
+#[test]
 fn a_hidden_bar_sinks_only_once_it_has_faded() {
     let mut stage = stage();
     assert!(stage.morph.fit(Some(Shape {

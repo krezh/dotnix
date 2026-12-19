@@ -32,6 +32,8 @@ fn event(title: &str, from: i64, to: i64) -> Event {
         link: None,
         when: When::Span(from, to),
         alarm: None,
+        tentative: false,
+        free: false,
     }
 }
 
