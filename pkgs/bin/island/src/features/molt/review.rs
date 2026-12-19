@@ -98,6 +98,7 @@ fn changes(
                 width: FILTER_W,
                 focused: view.focus == Focus::Filter,
                 on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+                folded: p.glyph("molt-search"),
             })],
             ..Default::default()
         },

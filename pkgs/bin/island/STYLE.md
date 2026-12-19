@@ -46,6 +46,11 @@ Always format through `units.rs`, so a value reads the same everywhere.
   `glides()`. Buttons, tiles and bar widgets light where they are. What is chosen in a list the
   pointer and the keys both move through is glass that always shows (`glass()`).
 - A field to type in hovers as the same glass, under the text cursor: mark it `types()`.
+- A filter field that leaves its row's tabs no room folds to its glyph on the field's fill, lit like
+  a button, while it is empty and takes no typing. Clicked, it opens to its width over the row's end,
+  led by the same glyph, and folds again once it is empty and let go. Its left edge glides on the
+  strip pill's spring, the glyph riding with it, and its words fade in as it opens and out as it
+  folds.
 - What is currently selected uses `ui::selected_fill`, the gray. It marks a choice, not the pointer.
 - A strip's picked tab is the same glass in that gray (`chosen_glass()`), its glyph or label white;
   on the top strip, while the dashboard's views are out, the picked view's glyph is accent blue. It

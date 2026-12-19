@@ -13,7 +13,10 @@
             "umbriel"
             "gtk"
           ];
-          "org.freedesktop.impl.portal.FileChooser" = "gtk";
+          "org.freedesktop.impl.portal.FileChooser" = [
+            "luciole"
+            "gtk"
+          ];
           "org.freedesktop.impl.portal.Print" = "gtk";
         };
       };

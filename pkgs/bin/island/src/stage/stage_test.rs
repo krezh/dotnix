@@ -94,6 +94,17 @@ fn a_hidden_bar_sinks_only_once_it_has_faded() {
 }
 
 #[test]
+fn a_panel_closing_over_a_fullscreen_window_folds_instead_of_fading() {
+    let mut stage = stage();
+    stage.fullscreen = true;
+    assert!(stage.fading());
+    stage.mode = Mode::Collapsed;
+    stage.folding = true;
+    assert!(stage.hidden());
+    assert!(!stage.fading());
+}
+
+#[test]
 fn the_bar_grows_under_the_pointer() {
     let mut stage = stage();
     let rest = stage.desired_shape(Some(500.0)).unwrap();

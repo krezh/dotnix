@@ -329,6 +329,7 @@ fn retention(setting: &Retention, view: &View, p: &PanelCx<'_>) -> Block {
             on_focus: setting
                 .enabled
                 .then(|| p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Journals)),
+            folded: None,
         }),
     };
     Block::Frame(

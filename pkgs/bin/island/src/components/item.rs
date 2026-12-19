@@ -77,6 +77,9 @@ pub struct Field {
     pub width: f32,
     pub focused: bool,
     pub on_focus: Option<Handler>,
+    /// While it is empty and takes no typing, only this glyph, such as a magnifying glass; clicked,
+    /// it opens to its width over what is before it in the row.
+    pub folded: Option<PathBuf>,
 }
 
 pub struct TrailButton {

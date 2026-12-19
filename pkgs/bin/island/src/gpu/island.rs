@@ -746,6 +746,7 @@ impl Island {
         if self.stage.fullscreen {
             self.close_menu();
             if !was_fullscreen && self.stage.mode == Mode::Collapsed {
+                self.stage.folding = false;
                 self.stage.morph.layers[COLLAPSED_LAYER].retarget(0.0, CONTENT_OUT);
             }
         }
@@ -959,6 +960,7 @@ impl Island {
             self.scrolled
                 .insert(panel, std::mem::take(&mut self.offsets));
         }
+        self.stage.folding = mode == Mode::Collapsed && self.stage.mode != Mode::Collapsed;
         self.stage.mode = mode;
         let features = self.stage.features.clone();
         if let Mode::Open(Panel::Feature(name)) = mode
@@ -2182,7 +2184,7 @@ impl Island {
         let fade = self.stage.morph.layers[COLLAPSED_LAYER]
             .value()
             .clamp(0.0, 1.0);
-        let vanish = if self.stage.hidden() { fade } else { 1.0 };
+        let vanish = if self.stage.fading() { fade } else { 1.0 };
         let faded = |paint: [f32; 4]| paint.map(|channel| channel * vanish);
         if strength > 0.0 {
             let shade = faded([0.0, 0.0, 0.0, 0.35 * strength]);
@@ -2907,7 +2909,7 @@ impl Island {
             });
         // Both go into the key: over a fullscreen window the input stays empty while the blur
         // follows the island closing until it has mostly faded.
-        let rows = if self.stage.hidden()
+        let rows = if self.stage.fading()
             && self.stage.morph.layers[COLLAPSED_LAYER].value() < BLUR_GONE
         {
             Vec::new()
