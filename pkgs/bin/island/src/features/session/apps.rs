@@ -4,10 +4,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    os::fd::RawFd,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+use rustix::{event::PollFd, process::Signal};
 
 use super::{
     changes::Changes,
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     compositor::{self, Backend},
-    wm::Client,
+    wm::{Client, Layer},
 };
 
 /// How often windows still open are asked again.
@@ -31,6 +32,22 @@ pub struct Open {
     pub pid: i32,
     pub window: bool,
     identity: Option<Identity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Source {
+    Client(Option<Identity>),
+    Layer(Option<Identity>),
+    Child(Identity),
+}
+
+impl Source {
+    fn expected(self) -> Option<Identity> {
+        match self {
+            Self::Client(expected) | Self::Layer(expected) => expected,
+            Self::Child(expected) => Some(expected),
+        }
+    }
 }
 
 pub struct Apps {
@@ -55,17 +72,26 @@ impl Apps {
         let clients = clients(backend.as_ref())?;
         let layers = backend.layers()?;
         let children = process::children_of(pid)?;
-        let mut open: Vec<Open> = clients
+        let child_identities: HashMap<i32, Identity> = children
+            .iter()
+            .map(|child| (child.identity.pid, child.identity))
+            .collect();
+        let mut candidates: Vec<(Open, Source)> = clients
             .iter()
             .filter(|client| !kept.contains(&client.pid))
-            .map(|client| Open {
-                key: client.address.clone(),
-                address: client.address.clone(),
-                class: client.class.clone(),
-                title: client.title.clone(),
-                pid: client.pid,
-                window: true,
-                identity: None,
+            .map(|client| {
+                (
+                    Open {
+                        key: client.address.clone(),
+                        address: client.address.clone(),
+                        class: client.class.clone(),
+                        title: client.title.clone(),
+                        pid: client.pid,
+                        window: true,
+                        identity: None,
+                    },
+                    Source::Client(child_identities.get(&client.pid).copied()),
+                )
             })
             .collect();
         let windowed = windowed(&clients);
@@ -78,15 +104,18 @@ impl Apps {
                 && !windowed.contains(&layer.pid)
                 && alone.insert(layer.pid)
             {
-                open.push(Open {
-                    key: format!("pid-{}", layer.pid),
-                    address: String::new(),
-                    class: layer.namespace,
-                    title: String::new(),
-                    pid: layer.pid,
-                    window: false,
-                    identity: None,
-                });
+                candidates.push((
+                    Open {
+                        key: format!("pid-{}", layer.pid),
+                        address: String::new(),
+                        class: layer.namespace,
+                        title: String::new(),
+                        pid: layer.pid,
+                        window: false,
+                        identity: None,
+                    },
+                    Source::Layer(child_identities.get(&layer.pid).copied()),
+                ));
             }
         }
         for child in children {
@@ -96,41 +125,50 @@ impl Apps {
                 && !windowed.contains(&pid)
                 && alone.insert(pid)
             {
-                open.push(Open {
-                    key: format!("pid-{pid}"),
-                    address: String::new(),
-                    class: child.name,
-                    title: String::new(),
-                    pid,
-                    window: false,
-                    identity: None,
-                });
+                candidates.push((
+                    Open {
+                        key: format!("pid-{pid}"),
+                        address: String::new(),
+                        class: child.name,
+                        title: String::new(),
+                        pid,
+                        window: false,
+                        identity: None,
+                    },
+                    Source::Child(child.identity),
+                ));
             }
         }
         let mut processes = HashMap::new();
         let mut identities = HashMap::new();
-        for app in &mut open {
+        for (app, source) in &mut candidates {
             if app.pid <= 0 {
                 continue;
             }
             let identity = match identities.get(&app.pid) {
                 Some(identity) => *identity,
                 None => {
-                    let found = Process::open(app.pid)?;
-                    let identity = found.as_ref().map(|found| found.identity);
-                    if let Some(found) = found {
-                        if process::stat(app.pid)?.is_some_and(|stat| stat.name == "Xwayland") {
-                            kept.insert(app.pid);
-                        }
-                        processes.insert(found.identity, found);
-                    }
+                    let found = Process::open_for(app.pid, source.expected())?;
+                    let identity = accept_opened(app.pid, found, &mut kept, &mut processes);
                     identities.insert(app.pid, identity);
                     identity
                 }
             };
             app.identity = identity;
         }
-        open.retain(|app| !kept.contains(&app.pid) && (app.window || app.identity.is_some()));
+        let confirmed_clients = self::clients(backend.as_ref())?;
+        let confirmed_layers = backend.layers()?;
+        let mut open: Vec<Open> = candidates
+            .into_iter()
+            .filter(|(app, source)| {
+                !kept.contains(&app.pid)
+                    && confirmed(app, *source, &confirmed_clients, &confirmed_layers)
+            })
+            .map(|(app, _)| app)
+            .collect();
+        let live_identities: HashSet<Identity> =
+            open.iter().filter_map(|app| app.identity).collect();
+        processes.retain(|identity, _| live_identities.contains(identity));
         open.sort_by(|left, right| {
             (&left.class, &left.title, left.pid).cmp(&(&right.class, &right.title, right.pid))
         });
@@ -168,12 +206,11 @@ impl Apps {
     }
 
     /// What to wait on: each process still followed, and the compositor's own.
-    pub fn fds(&self) -> Vec<RawFd> {
+    pub fn fds(&self) -> impl Iterator<Item = PollFd<'_>> {
         self.processes
             .values()
             .map(Process::fd)
             .chain([self.compositor.fd()])
-            .collect()
     }
 
     /// When windows still open are next asked again.
@@ -217,7 +254,7 @@ impl Apps {
         }
         for identity in signals {
             if let Some(found) = self.processes.get(&identity) {
-                found.signal(libc::SIGTERM)?;
+                found.signal(Signal::TERM)?;
             }
             self.termed.insert(identity);
         }
@@ -236,7 +273,7 @@ impl Apps {
             .identity
             .and_then(|identity| self.processes.get(&identity))
         {
-            Some(found) => found.signal(libc::SIGKILL),
+            Some(found) => found.signal(Signal::KILL),
             None if app.window => Err(format!(
                 "cannot force {} to quit: its process is unknown",
                 app.class
@@ -291,6 +328,46 @@ pub fn window_present(app: &Open, clients: &[Client]) -> bool {
     clients
         .iter()
         .any(|client| client.address == app.address && client.pid == app.pid)
+}
+
+pub(super) fn accept_opened(
+    pid: i32,
+    found: Option<(Process, String)>,
+    kept: &mut HashSet<i32>,
+    processes: &mut HashMap<Identity, Process>,
+) -> Option<Identity> {
+    let (found, name) = found?;
+    if name == "Xwayland" {
+        kept.insert(pid);
+        return None;
+    }
+    let identity = found.identity;
+    processes.insert(identity, found);
+    Some(identity)
+}
+
+pub(super) fn confirmed(
+    app: &Open,
+    source: Source,
+    clients: &[Client],
+    layers: &[Layer],
+) -> bool {
+    match source {
+        Source::Client(expected) => {
+            window_present(app, clients)
+                && expected.is_none_or(|expected| {
+                    app.identity.is_none_or(|identity| identity == expected)
+                })
+        }
+        Source::Layer(expected) => {
+            app.identity.is_some()
+                && expected.is_none_or(|expected| app.identity == Some(expected))
+                && layers
+                    .iter()
+                    .any(|layer| layer.pid == app.pid && layer.namespace == app.class)
+        }
+        Source::Child(expected) => app.identity == Some(expected),
+    }
 }
 
 /// A process with no window left is sent SIGTERM once, and again each time windows are asked again.

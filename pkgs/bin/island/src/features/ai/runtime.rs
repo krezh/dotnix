@@ -11,20 +11,30 @@ use std::{
 use tracing::{debug, warn};
 
 use super::{
-    alerts::Alerts,
-    cache,
-    conversation::{self, Chat, Conversation, EFFORTS, MODELS, effort_index, model_index},
-    converse::Streamed,
-    format, history,
-    hook::{self, Hook, server::Call},
-    model::{self, Notice, Tracker},
-    notify::Posted,
-    requests::{self, Waiting},
-    session::{Answer, Event},
+    chat::{
+        Away,
+        conversation::{
+            self, Chat, Conversation, MODELS, Programs, effort_index, model_backend, model_index,
+        },
+        converse::Streamed,
+        wording,
+    },
+    providers::{
+        self, Failure,
+        claude::hook::{self, Hook, server::Call},
+    },
+    sessions::{
+        alerts::Alerts,
+        requests::{self, Waiting},
+        session::{Answer, Event},
+    },
     settings::Settings,
-    sources::{self, Failure},
     state::{Provider, Source, SourceReport, State},
-    wording,
+    usage::{
+        cache, format, history,
+        model::{self, Notice, Tracker},
+        notify::Posted,
+    },
 };
 use crate::{
     features::Feed,
@@ -48,6 +58,10 @@ const STALE_MS: i64 = 6 * 60 * 60 * 1000;
 enum Message {
     Refresh,
     Opened,
+    /// A panel that opened has closed.
+    Closed,
+    /// What the chat finished while closed was dismissed without opening it.
+    Seen,
     Snapshot(Option<String>, Option<Provider>),
     Read(Source, Result<SourceReport, Failure>),
     Call(Call),
@@ -93,8 +107,17 @@ impl Ai {
         }
     }
 
-    pub(super) fn opened(&self) {
+    /// Its panel opened; it counts as open until the result is dropped.
+    pub(super) fn opened(&self) -> Watched {
         let _ = self.requests.send(Message::Opened);
+        Watched {
+            requests: self.requests.clone(),
+        }
+    }
+
+    /// Dismisses the chat's droplet saying a reply came while it was closed.
+    pub(super) fn chat_seen(&self) {
+        let _ = self.requests.send(Message::Seen);
     }
 
     pub(super) fn answer(&self, id: u64, answer: Answer) {
@@ -178,7 +201,7 @@ fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str) -> bool {
     if let Err(error) = thread::Builder::new()
         .name("ai-redeem".to_owned())
         .spawn(move || {
-            let _ = replies.send(Message::Redeemed(sources::redeem(&grant)));
+            let _ = replies.send(Message::Redeemed(providers::redeem(&grant)));
         })
     {
         state.redeem.busy = false;
@@ -200,6 +223,17 @@ impl Drop for Held {
     }
 }
 
+/// Held while its panel is open on an island.
+pub(super) struct Watched {
+    requests: Sender<Message>,
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        let _ = self.requests.send(Message::Closed);
+    }
+}
+
 /// A chat left alone this long is cleared, as one closed and walked away from.
 const CHAT_IDLE: Duration = Duration::from_secs(10 * 60);
 
@@ -211,6 +245,10 @@ fn chat(
     message: ChatMessage,
 ) -> bool {
     let chat = Arc::make_mut(&mut state.chat);
+    let programs = Programs {
+        claude: &settings.claude,
+        agy: &settings.agy,
+    };
     let replies = || {
         let replies = sender.clone();
         move |run: u64, streamed: Streamed| {
@@ -219,19 +257,19 @@ fn chat(
     };
     match message {
         ChatMessage::Send(text) => {
-            conversation.send(chat, &settings.chat.command, text, replies());
+            conversation.send(chat, programs, text, replies());
             true
         }
         ChatMessage::Retry => {
-            conversation.retry(chat, &settings.chat.command, replies());
+            conversation.retry(chat, programs, replies());
             true
         }
         ChatMessage::Edit(index, text) => {
-            conversation.edit(chat, &settings.chat.command, index, text, replies());
+            conversation.edit(chat, programs, index, text, replies());
             true
         }
         ChatMessage::HandOff => {
-            conversation.hand_off(chat, &settings.chat.command, &settings.chat.terminal);
+            conversation.hand_off(chat, programs, &settings.chat.terminal);
             true
         }
         ChatMessage::Stop => {
@@ -239,15 +277,17 @@ fn chat(
             true
         }
         ChatMessage::New => {
-            conversation.clear(chat);
+            conversation.clear(chat, programs);
             true
         }
         ChatMessage::Model(model) => {
             chat.model = model.min(MODELS.len() - 1);
+            chat.effort = chat.effort.min(MODELS[chat.model].efforts - 1);
             true
         }
         ChatMessage::Effort(effort) => {
-            chat.effort = effort.min(EFFORTS.len() - 1);
+            let model = chat.model.min(MODELS.len() - 1);
+            chat.effort = effort.min(MODELS[model].efforts - 1);
             true
         }
         ChatMessage::Word(abouts) => {
@@ -256,11 +296,12 @@ fn chat(
                 return false;
             }
             let replies = sender.clone();
-            let program = settings.chat.command.clone();
+            let backend = model_backend(chat.model);
+            let program = programs.for_backend(backend).to_owned();
             let _ = thread::Builder::new()
                 .name("ai-wording".to_owned())
                 .spawn(move || {
-                    let worded = wording::word(&program, &conversation::folder(), &fresh);
+                    let worded = wording::word(backend, &program, &conversation::folder(), &fresh);
                     let _ = replies.send(Message::Chat(ChatMessage::Worded(fresh, worded)));
                 });
             false
@@ -279,15 +320,16 @@ fn chat(
     }
 }
 
-fn begin(state: &mut State, sources: &[Source], sender: &Sender<Message>) -> usize {
+fn begin(state: &mut State, settings: &Settings, sources: &[Source], sender: &Sender<Message>) -> usize {
     state.attempted_at = Some(time::now_ms());
     state.refreshing = !sources.is_empty();
     for &source in sources {
         let replies = sender.clone();
+        let program = settings.command(source).to_owned();
         if let Err(error) = thread::Builder::new()
             .name(format!("ai-{}", source.name()))
             .spawn(move || {
-                let result = sources::fetch(source, |identity, snapshot| {
+                let result = providers::fetch(source, &program, |identity, snapshot| {
                     let _ = replies.send(Message::Snapshot(identity, snapshot));
                 });
                 let _ = replies.send(Message::Read(source, result));
@@ -352,12 +394,14 @@ fn work(
         warn!("{error}");
         Vec::new()
     });
+    let initial_model = model_index(&settings.chat.model);
+    let initial_effort = effort_index(&settings.chat.effort).min(MODELS[initial_model].efforts - 1);
     let mut state = State {
         mascot: settings.mascot,
         windows: Arc::new(windows),
         chat: Arc::new(Chat {
-            model: model_index(&settings.chat.model),
-            effort: effort_index(&settings.chat.effort),
+            model: initial_model,
+            effort: initial_effort,
             ..Chat::default()
         }),
         ..State::default()
@@ -368,7 +412,7 @@ fn work(
     let mut posted = Posted::default();
     let mut conversation = Conversation::default();
     let mut chatted = Instant::now();
-    let mut in_flight = begin(&mut state, &settings.sources, sender);
+    let mut in_flight = begin(&mut state, settings, &settings.sources, sender);
     let mut next_poll = Instant::now() + interval;
     let mut queued = false;
     // Refresh asked for by hand, which asks the usage API whenever it allows.
@@ -383,6 +427,8 @@ fn work(
     // The latest passed reset the usage API was asked about, so each reset asks it only once.
     let mut claude_reset: Option<i64> = None;
     let mut backoff = BACKOFF_FIRST;
+    // How many islands have its panel open.
+    let mut watched = 0usize;
     if !feed.publish(state.clone()) {
         return Ended::Unwanted;
     }
@@ -402,8 +448,9 @@ fn work(
                 Instant::now()
                     + Duration::from_millis(u64::try_from(at - time::now_ms()).unwrap_or(0))
             });
-        let idle_chat =
-            (!state.chat.busy && !state.chat.lines.is_empty()).then_some(chatted + CHAT_IDLE);
+        // A reply waiting to be seen is kept however long that takes.
+        let idle_chat = (!state.chat.busy && !state.chat.lines.is_empty() && !state.away.waits())
+            .then_some(chatted + CHAT_IDLE);
         let timeout = due
             .into_iter()
             .chain(idle_chat)
@@ -420,8 +467,16 @@ fn work(
                 by_hand = true;
             }
             Ok(Message::Opened) => {
+                watched += 1;
                 if fetched.elapsed() >= interval {
                     queued = true;
+                }
+            }
+            Ok(Message::Closed) => watched = watched.saturating_sub(1),
+            Ok(Message::Seen) => {
+                if !state.chat.busy && state.away.waits() {
+                    state.away = Away::Seen;
+                    changed = true;
                 }
             }
             Ok(Message::Snapshot(identity, snapshot)) => {
@@ -603,7 +658,7 @@ fn work(
                 claude_heard = instant;
                 claude_reset = reset.or(claude_reset);
             }
-            in_flight = begin(&mut state, &asking, sender);
+            in_flight = begin(&mut state, settings, &asking, sender);
             next_poll = instant + interval;
             queued = false;
             by_hand = false;
@@ -620,8 +675,24 @@ fn work(
             Arc::make_mut(&mut state.sessions).retain(|session| at - session.active_at < STALE_MS);
             changed = true;
         }
-        if !state.chat.busy && !state.chat.lines.is_empty() && instant >= chatted + CHAT_IDLE {
-            conversation.clear(Arc::make_mut(&mut state.chat));
+        if !state.chat.busy
+            && !state.chat.lines.is_empty()
+            && !state.away.waits()
+            && instant >= chatted + CHAT_IDLE
+        {
+            let programs = Programs {
+                claude: &settings.claude,
+                agy: &settings.agy,
+            };
+            conversation.clear(Arc::make_mut(&mut state.chat), programs);
+            changed = true;
+        }
+        let away = state
+            .away
+            .next(state.chat.busy, state.chat.error.is_some(), watched > 0);
+        if away != state.away {
+            debug!(?away, "chat away changed");
+            state.away = away;
             changed = true;
         }
         posted.keep(&state);

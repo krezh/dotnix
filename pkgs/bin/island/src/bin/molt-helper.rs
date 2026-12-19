@@ -1,3 +1,5 @@
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
+
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use molt_core::protocol::{ActivationMode, HelperResponse, OwnedHelperRequest};
 mod cancellation;
 #[path = "molt_helper/cleanup.rs"]
 mod cleanup;
+#[path = "../signals.rs"]
+mod signals;
 
 const MAX_REQUEST_BYTES: usize = 4096;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
@@ -80,6 +84,8 @@ fn main() {
 }
 
 fn handle_request() -> Result<Option<String>, String> {
+    signals::restore_default(rustix::process::Signal::CHILD)
+        .map_err(|error| format!("failed to configure SIGCHLD: {error}"))?;
     let mut input = Vec::with_capacity(MAX_REQUEST_BYTES + 1);
     io::stdin()
         .lock()

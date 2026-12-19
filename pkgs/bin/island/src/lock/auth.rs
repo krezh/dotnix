@@ -14,9 +14,10 @@ use futures::{
 
 use super::{
     entry::{Asks, Entry},
+    keyboard::Keystroke,
     password::Password,
 };
-use crate::{key::Key, supervisor};
+use crate::supervisor;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -81,10 +82,7 @@ impl Checker {
     }
 
     /// Types `key` into `entry`; whether it was one that means anything.
-    pub fn key(&self, entry: &mut Entry, key: &Key, now: Instant) -> bool {
-        if key.name.is_empty() {
-            return false;
-        }
+    pub fn key(&self, entry: &mut Entry, key: &Keystroke, now: Instant) -> bool {
         let asks = entry.key(key, now);
         self.ask(entry, asks, now);
         true

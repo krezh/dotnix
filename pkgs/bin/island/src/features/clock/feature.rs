@@ -60,6 +60,7 @@ impl Surface for Clock {
         ("calendar-add", &["plus"]),
         ("calendar-join", &["video"]),
         ("calendar-copy", &["copy"]),
+        ("calendar-maps", &["map-pin"]),
         ("calendar-remind", &["bell-ring"]),
         ("calendar-offline", &["cloud-off"]),
         ("calendar-error", &["circle-alert"]),

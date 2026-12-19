@@ -2,8 +2,10 @@
 
 use std::{
     io::{self, Read},
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::unix::net::UnixStream,
 };
+
+use rustix::event::{PollFd, PollFlags};
 
 use crate::compositor::Backend;
 
@@ -18,8 +20,8 @@ impl Changes {
         Ok(Self(stream))
     }
 
-    pub fn fd(&self) -> std::os::fd::RawFd {
-        self.0.as_raw_fd()
+    pub fn fd(&self) -> PollFd<'_> {
+        PollFd::new(&self.0, PollFlags::IN)
     }
 
     /// Reads what has come; false once the compositor has hung up.

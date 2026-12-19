@@ -32,6 +32,7 @@ use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer};
 use crate::replay::hardware::HardwareFrame;
 
 struct CaptureState {
+    active_frame: Option<HyprlandToplevelExportFrameV1>,
     width: Option<u32>,
     height: Option<u32>,
     stride: Option<u32>,
@@ -46,6 +47,7 @@ struct CaptureState {
 impl CaptureState {
     fn new() -> Self {
         Self {
+            active_frame: None,
             width: None,
             height: None,
             stride: None,
@@ -58,7 +60,8 @@ impl CaptureState {
         }
     }
 
-    fn reset_frame(&mut self) {
+    fn reset_frame(&mut self, active_frame: Option<HyprlandToplevelExportFrameV1>) {
+        self.active_frame = active_frame;
         self.width = None;
         self.height = None;
         self.stride = None;
@@ -74,12 +77,19 @@ impl CaptureState {
 impl Dispatch<HyprlandToplevelExportFrameV1, ()> for CaptureState {
     fn event(
         state: &mut Self,
-        _proxy: &HyprlandToplevelExportFrameV1,
+        proxy: &HyprlandToplevelExportFrameV1,
         event: hyprland_toplevel_export_frame_v1::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if !state
+            .active_frame
+            .as_ref()
+            .is_some_and(|current| current == proxy)
+        {
+            return;
+        }
         match event {
             hyprland_toplevel_export_frame_v1::Event::Buffer {
                 format,
@@ -197,9 +207,9 @@ impl HyprlandToplevelCapture {
     }
 
     pub fn probe_hardware(&mut self, handle: u32) -> Result<(u32, u32, u32)> {
-        self.state.reset_frame();
         let qh = self.event_queue.handle();
         let frame = self.manager.capture_toplevel(0, handle, &qh, ());
+        self.state.reset_frame(Some(frame.clone()));
         let result = (|| {
             self.event_queue.roundtrip(&mut self.state)?;
             Ok((
@@ -210,7 +220,9 @@ impl HyprlandToplevelCapture {
                     .context("Hyprland did not offer DMA-BUF toplevel capture")?,
             ))
         })();
+        self.state.active_frame = None;
         frame.destroy();
+        let _ = self.event_queue.flush();
         result
     }
 
@@ -219,9 +231,9 @@ impl HyprlandToplevelCapture {
         handle: u32,
         hardware: &HardwareFrame,
     ) -> Result<(i64, bool)> {
-        self.state.reset_frame();
         let qh = self.event_queue.handle();
         let frame = self.manager.capture_toplevel(0, handle, &qh, ());
+        self.state.reset_frame(Some(frame.clone()));
         let result = (|| {
             self.event_queue.roundtrip(&mut self.state)?;
             let width = self.state.width.context("No toplevel width received")?;
@@ -236,6 +248,10 @@ impl HyprlandToplevelCapture {
                 .state
                 .dmabuf_format
                 .context("Hyprland did not offer DMA-BUF toplevel capture")?;
+            anyhow::ensure!(
+                hardware.matches_drm_fourcc(format),
+                "Toplevel format changed to {format:#x}"
+            );
             let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, format)?;
             let result = (|| {
                 frame.copy(&buffer, 1);
@@ -256,7 +272,9 @@ impl HyprlandToplevelCapture {
             params.destroy();
             result
         })();
+        self.state.active_frame = None;
         frame.destroy();
+        let _ = self.event_queue.flush();
         result
     }
 }

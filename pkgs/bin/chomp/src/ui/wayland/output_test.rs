@@ -1,6 +1,25 @@
 use crate::replay::{ReplayStatus, ServiceState};
 
 #[test]
+fn overlay_pool_fits_a_padded_slot_and_rejects_invalid_wayland_sizes() {
+    use super::rendering::frame_layout;
+    let (stride, bytes) = frame_layout(641, 481).unwrap();
+    assert_eq!(stride, 641 * 4);
+    assert_eq!(bytes, (stride as usize * 481).next_multiple_of(64));
+    for size in [
+        (0, 1),
+        (1, -1),
+        (-1, 1),
+        (1, 0),
+        (i32::MAX, 1),
+        (1, i32::MAX),
+        (1, i32::MAX / 4),
+    ] {
+        assert!(frame_layout(size.0, size.1).is_err());
+    }
+}
+
+#[test]
 fn replay_status_truthfully_reflects_save_readiness() {
     let mut status = ReplayStatus {
         state: ServiceState::Buffering,

@@ -3,10 +3,10 @@ use std::{cmp::Ordering, sync::Arc};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    conversation::Chat,
-    history::Window,
-    session::{Request, Session},
+    chat::{Away, conversation::Chat},
+    sessions::session::{Request, Session},
     settings::Mascot,
+    usage::history::Window,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
@@ -14,6 +14,7 @@ use super::{
 pub enum Source {
     Omp,
     Claude,
+    Agy,
 }
 
 impl Source {
@@ -21,6 +22,7 @@ impl Source {
         match self {
             Self::Omp => "omp",
             Self::Claude => "Claude Code",
+            Self::Agy => "agy",
         }
     }
 }
@@ -184,6 +186,8 @@ pub struct State {
     /// From the settings, for each island's own Jelly.
     pub(super) mascot: Mascot,
     pub(super) chat: Arc<Chat>,
+    /// The chat while nobody has it open.
+    pub(super) away: Away,
     pub(super) windows: Arc<Vec<Window>>,
     pub(super) redeem: Redeem,
 }
@@ -195,6 +199,7 @@ impl PartialEq for State {
             && self.attempted_at == other.attempted_at
             && self.hold == other.hold
             && self.mascot == other.mascot
+            && self.away == other.away
             && Arc::ptr_eq(&self.providers, &other.providers)
             && Arc::ptr_eq(&self.issues, &other.issues)
             && Arc::ptr_eq(&self.sessions, &other.sessions)

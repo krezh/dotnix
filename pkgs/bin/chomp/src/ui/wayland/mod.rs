@@ -15,7 +15,7 @@ use smithay_client_toolkit::{
     registry::RegistryState,
     seat::{SeatState, keyboard::Modifiers, pointer::ThemedPointer},
     shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell},
-    shm::{Shm, slot::SlotPool},
+    shm::Shm,
 };
 use wayland_client::{
     Connection, QueueHandle,
@@ -386,6 +386,11 @@ impl App {
     fn create_layer_surfaces(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
         for (output, info) in &self.outputs {
             if let Some((width, height)) = info.logical_size {
+                if width <= 0 || height <= 0 {
+                    continue;
+                }
+                let width_u32 = u32::try_from(width).context("Output width is negative")?;
+                let height_u32 = u32::try_from(height).context("Output height is negative")?;
                 let (x, y) = info.logical_position.unwrap_or((0, 0));
                 let surface = self.compositor_state.create_surface(qh);
 
@@ -400,15 +405,12 @@ impl App {
                 layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT);
                 layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
                 layer_surface.set_exclusive_zone(-1);
-                layer_surface.set_size(width as u32, height as u32);
+                layer_surface.set_size(width_u32, height_u32);
                 layer_surface.set_margin(0, 0, 0, 0);
 
                 surface.commit();
 
-                let pool_size = (width * height * 4 * 2) as usize;
-                let pool = SlotPool::new(pool_size, &self.shm_state).ok();
-
-                let renderer = Some(create_renderer(width, height, &self.settings)?);
+                let renderer = create_renderer(width, height, &self.settings)?;
 
                 log::info!(
                     "Output {:?}: {}x{} at ({}, {})",
@@ -424,12 +426,12 @@ impl App {
                     output: output.clone(),
                     layer_surface,
                     surface,
-                    width: width as u32,
-                    height: height as u32,
+                    width: width_u32,
+                    height: height_u32,
                     x,
                     y,
                     configured: false,
-                    pool,
+                    frames: rendering::OverlayFrames::default(),
                     renderer,
                     frozen_buffer: None,
                     frozen_dimmed: None,
@@ -468,7 +470,7 @@ impl App {
                     );
                     // Dim once here rather than per frame while dragging.
                     output_surface.frozen_dimmed =
-                        Some(crate::render::dim_argb(&captured_image.data, dim_opacity));
+                        Some(crate::render::dim_argb(&captured_image, dim_opacity));
                     output_surface.frozen_buffer = Some(captured_image);
                 }
                 Err(e) => {
@@ -489,8 +491,12 @@ impl App {
         self.pending_since = Some(std::time::Instant::now());
 
         for output_surface in &mut self.output_surfaces {
-            if let Err(e) = rendering::draw_transparent(output_surface, qh) {
-                log::warn!("Failed to hide overlay before capture: {}", e);
+            if let Err(error) = rendering::draw_output(output_surface, None, &self.shm_state, qh) {
+                self.pending_capture = None;
+                self.completion_error =
+                    Some(error.context("Failed to hide overlay before capture"));
+                self.exit = true;
+                return;
             }
         }
     }
@@ -751,15 +757,14 @@ impl App {
     /// Frame callbacks ensure rendering is synchronized with compositor refresh.
     fn redraw_all(&mut self, qh: &QueueHandle<Self>) {
         for i in 0..self.output_surfaces.len() {
-            if !self.output_surfaces[i].configured {
-                continue;
-            }
-
-            let _ = self.draw_index(i, qh);
+            self.draw_index(i, qh);
         }
     }
 
-    pub(super) fn draw_index(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {
+    pub(super) fn draw_index(&mut self, index: usize, qh: &QueueHandle<Self>) {
+        if self.exit || self.pending_capture.is_some() || !self.output_surfaces[index].configured {
+            return;
+        }
         let is_mode_select = self.phase == UiPhase::ModeSelect;
         let is_palette_output = is_mode_select && (Some(index) == self.active_palette_output);
         let is_hud_output = !is_mode_select && (Some(index) == self.region_hud_output_index());
@@ -798,7 +803,15 @@ impl App {
             selection_hud,
             intro_progress: self.intro_progress,
         };
-        rendering::draw_output(&mut self.output_surfaces[index], &state, qh)
+        if let Err(error) = rendering::draw_output(
+            &mut self.output_surfaces[index],
+            Some(&state),
+            &self.shm_state,
+            qh,
+        ) {
+            self.completion_error = Some(error);
+            self.exit = true;
+        }
     }
 
     // ------------------------------------------------------------------------

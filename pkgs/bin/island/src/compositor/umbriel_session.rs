@@ -35,6 +35,20 @@ fn asked<T>(what: &str, answer: io::Result<T>) -> Result<T, String> {
     answer.map_err(|error| format!("cannot ask umbriel {what}: {error}"))
 }
 
+fn checked_peer_pid(
+    length: libc::socklen_t,
+    expected: libc::socklen_t,
+    pid: libc::pid_t,
+) -> Result<i32, String> {
+    if length != expected {
+        return Err("umbriel's socket returned truncated credentials".to_owned());
+    }
+    if pid <= 1 {
+        return Err("umbriel's socket names no process".to_owned());
+    }
+    Ok(pid)
+}
+
 /// The process on the other end of umbriel's socket, as the kernel says.
 pub fn process() -> Result<i32, String> {
     let stream = asked("for its process", umbriel_ipc::connect())?;
@@ -43,8 +57,13 @@ pub fn process() -> Result<i32, String> {
         uid: 0,
         gid: 0,
     };
-    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    let expected = libc::socklen_t::try_from(size_of::<libc::ucred>())
+        .map_err(|_| "ucred size exceeds socklen_t".to_owned())?;
+    let mut length = expected;
+    // rustix's UCred requires a nonzero PID and hides the returned length.
+    // A peer outside our PID namespace can have PID 0.
     // SAFETY: `credentials` is a `ucred` and `length` its size, as SO_PEERCRED fills.
+    #[expect(unsafe_code)]
     let read = unsafe {
         libc::getsockopt(
             stream.as_raw_fd(),
@@ -60,10 +79,7 @@ pub fn process() -> Result<i32, String> {
             io::Error::last_os_error()
         ));
     }
-    if credentials.pid <= 1 {
-        return Err("umbriel's socket names no process".to_owned());
-    }
-    Ok(credentials.pid)
+    checked_peer_pid(length, expected, credentials.pid)
 }
 
 pub fn clients() -> Result<Vec<Client>, String> {

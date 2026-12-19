@@ -1,10 +1,13 @@
+#![forbid(unsafe_code)]
+
 use std::{
     fs::File,
     io::{self, Write},
-    os::fd::{AsFd, FromRawFd},
+    os::fd::AsFd,
     time::Instant,
 };
 
+use rustix::fs::{MemfdFlags, memfd_create};
 use wayland_client::{QueueHandle, protocol::wl_seat::WlSeat};
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
@@ -94,11 +97,7 @@ impl Keyboard {
         D: wayland_client::Dispatch<ZwpVirtualKeyboardV1, ()> + 'static,
     {
         let keyboard = manager.create_virtual_keyboard(seat, queue, ());
-        let fd = unsafe { libc::memfd_create(c"island-keymap".as_ptr(), libc::MFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let mut keymap = unsafe { File::from_raw_fd(fd) };
+        let mut keymap = File::from(memfd_create(c"island-keymap", MemfdFlags::CLOEXEC)?);
         keymap.write_all(KEYMAP.as_bytes())?;
         keymap.write_all(&[0])?;
         keyboard.keymap(XKB_V1, keymap.as_fd(), KEYMAP.len() as u32 + 1);

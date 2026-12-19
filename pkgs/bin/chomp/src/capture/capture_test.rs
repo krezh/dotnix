@@ -31,6 +31,30 @@ fn composes_a_selection_spanning_two_outputs() {
 }
 
 #[test]
+fn composes_mixed_channel_orders_with_opaque_x_and_preserved_alpha() {
+    let left = CapturedImage::new(
+        vec![0, 0, 0, 0, 201, 32, 7, 0],
+        2,
+        1,
+        8,
+        PixelFormat::Xbgr8888,
+    )
+    .unwrap();
+    let middle = CapturedImage::new(vec![199, 61, 9, 15], 1, 1, 4, PixelFormat::Xrgb8888).unwrap();
+    let right = CapturedImage::new(vec![41, 72, 12, 90], 1, 1, 4, PixelFormat::Abgr8888).unwrap();
+    let parts = [
+        (Rect::new(0, 0, 2, 1), &left),
+        (Rect::new(2, 0, 1, 1), &middle),
+        (Rect::new(3, 0, 1, 1), &right),
+    ];
+    let composed = compose_region(Rect::new(1, 0, 3, 1), &parts).unwrap();
+    assert_eq!(
+        composed.to_rgba(),
+        [201, 32, 7, 255, 9, 61, 199, 255, 41, 72, 12, 90]
+    );
+}
+
+#[test]
 fn trims_a_selection_hanging_off_the_desktop() {
     let output = capture(4, 4, 0x33);
     let parts = [(Rect::new(0, 0, 4, 4), &output)];

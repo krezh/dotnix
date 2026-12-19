@@ -21,6 +21,8 @@ fn event(when: When) -> Event {
         link: None,
         when,
         alarm: None,
+        tentative: false,
+        free: false,
     }
 }
 
@@ -36,6 +38,26 @@ fn hours_of_timed_and_whole_day_events() {
         hours(&event(When::Span(at(29, 23, 0), at(30, 1, 0)))),
         "Sun 23:00 – Mon 01:00"
     );
+}
+
+#[test]
+fn multi_day_progress_counts_each_day() {
+    let first = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+    let last = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+    let trip = event(When::Days(first, last));
+    assert_eq!(day_progress(&trip, first).as_deref(), Some("Day 1 of 4"));
+    assert_eq!(
+        day_progress(&trip, first + chrono::Duration::days(1)).as_deref(),
+        Some("Day 2 of 4")
+    );
+    assert_eq!(day_progress(&trip, last).as_deref(), Some("Day 4 of 4"));
+    assert_eq!(day_progress(&trip, last.succ_opt().unwrap()), None);
+
+    let single = event(When::Days(first, first));
+    assert_eq!(day_progress(&single, first), None);
+
+    let timed = event(When::Span(at(23, 22, 0), at(24, 2, 0)));
+    assert_eq!(day_progress(&timed, first), None);
 }
 
 #[test]

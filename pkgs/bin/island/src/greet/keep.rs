@@ -2,8 +2,9 @@
 //! as it runs as a user of its own that cannot look into anyone's home. Only where that folder has
 //! been made for this user, so a machine without the login screen is left alone.
 
+#![forbid(unsafe_code)]
+
 use std::{
-    ffi::CStr,
     fs, io,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
@@ -14,7 +15,7 @@ use std::{
 use notify::{RecursiveMode, Watcher};
 use tracing::{debug, warn};
 
-use crate::{lock::wallpaper, paths, supervisor};
+use crate::{lock::wallpaper, paths, supervisor, user};
 
 /// What the login screen keeps, each user's in a folder of their own, unless
 /// `ISLAND_GREET_STATE` says elsewhere, as for trying it out.
@@ -40,29 +41,12 @@ pub fn face(kept: &Path) -> PathBuf {
     kept.join("face")
 }
 
-/// Who runs this.
-fn user() -> Option<String> {
-    // Points into libc's own memory, copied before anything else asks.
-    unsafe {
-        let entry = libc::getpwuid(libc::getuid());
-        if entry.is_null() {
-            return None;
-        }
-        Some(
-            CStr::from_ptr((*entry).pw_name)
-                .to_string_lossy()
-                .into_owned(),
-        )
-    }
-}
-
 /// Starts keeping the copies up to date, where there is a folder for them.
 pub fn keep() {
-    let Some(kept) = user().map(|user| kept(&user)) else {
+    let Some(kept) = user::current().map(|user| kept(&user)) else {
         return;
     };
-    // Its own uid, which it always has.
-    let me = unsafe { libc::getuid() };
+    let me = rustix::process::getuid().as_raw();
     let ours = fs::metadata(&kept).is_ok_and(|meta| meta.is_dir() && meta.uid() == me);
     if !ours {
         return;

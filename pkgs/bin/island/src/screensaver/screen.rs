@@ -1,10 +1,15 @@
 //! One screen of it: its surface and what is drawn there.
 
+#![forbid(unsafe_code)]
+
 use std::time::Instant;
 
 use chrono::Local;
-use smithay_client_toolkit::shell::{WaylandSurface, wlr_layer::LayerSurface};
-use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
+use smithay_client_toolkit::shell::wlr_layer::LayerSurface;
+use wayland_client::{
+    Connection,
+    protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
     viewporter::client::wp_viewport::WpViewport,
@@ -12,16 +17,14 @@ use wayland_protocols::wp::{
 
 use super::{Face, Playing, SHADOW, Sea, Settings, pace::Pace, span::Placed};
 use crate::{
-    gpu::{Beat, Gpu, Painter, Presented, Turn, Waves},
+    gpu::{Beat, Gpu, Painter, Presented, Turn, Waves, Window},
     lock::{Clock, Pen, Spot, paint},
     theme::{CRUST, SUBTEXT1, TEXT},
 };
 
 pub struct Screen {
     pub output: WlOutput,
-    /// Dropped before the surface it draws on.
-    pub window: Option<wgpu::Surface<'static>>,
-    pub layer: LayerSurface,
+    window: Window,
     pub fractional: Option<(WpViewport, WpFractionalScaleV1)>,
     /// Its left and top among the others.
     pub position: (i32, i32),
@@ -41,8 +44,43 @@ pub struct Shared {
 }
 
 impl Screen {
+    pub fn new(
+        output: WlOutput,
+        layer: LayerSurface,
+        fractional: Option<(WpViewport, WpFractionalScaleV1)>,
+        position: (i32, i32),
+        scale: f32,
+        pace: Pace,
+    ) -> Self {
+        Self {
+            output,
+            window: Window::new(layer),
+            fractional,
+            position,
+            size: (0, 0),
+            scale,
+            turn: Turn::new(),
+            beat: Beat::default(),
+            pace,
+        }
+    }
+
+    pub fn layer(&self) -> &LayerSurface {
+        self.window.native()
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.window.drawing().is_some()
+    }
+
+    pub fn start_gpu(&mut self, conn: &Connection, size: [f32; 2]) -> Result<Gpu, String> {
+        let (gpu, _) = self.window.start_gpu(conn, size)?;
+        self.fit(&gpu);
+        Ok(gpu)
+    }
+
     pub fn surface(&self) -> &WlSurface {
-        self.layer.wl_surface()
+        self.window.surface()
     }
 
     pub fn placed(&self) -> Placed {
@@ -58,23 +96,20 @@ impl Screen {
         if self.size.0 == 0 || self.size.1 == 0 {
             return;
         }
-        if self.window.is_none() {
-            match gpu.surface(self.surface()) {
-                Ok(window) => self.window = Some(window),
-                Err(error) => tracing::error!("{error}"),
-            }
+        if let Err(error) = self.window.bind(gpu) {
+            tracing::error!("{error}");
         }
         if let Some((viewport, _)) = &self.fractional {
             viewport.set_destination(self.size.0 as i32, self.size.1 as i32);
         }
-        if let Some(window) = &self.window {
+        if let Some(window) = self.window.drawing() {
             let side = |side: u32| ((side as f32 * self.scale).round() as u32).max(1);
             gpu.configure(window, side(self.size.0), side(self.size.1));
         }
     }
 
     pub fn due(&self, now: Instant) -> bool {
-        self.window.is_some() && self.turn.ready() && self.pace.due() <= now
+        self.has_window() && self.turn.ready() && self.pace.due() <= now
     }
 
     /// `scene` is its part of the whole, in its pixels.
@@ -119,7 +154,7 @@ impl Screen {
                 shared.clock.draw_date(size, 1.0, at, date, &mut pen);
             }
         }
-        let Some(window) = &self.window else {
+        let Some(window) = self.window.drawing() else {
             return;
         };
         let ground = paint(CRUST, settings.opacity.clamp(0.0, 1.0) * come);
@@ -135,7 +170,7 @@ impl Screen {
             Presented::Shown => return,
             Presented::Skipped => {}
             Presented::Outdated => self.fit(gpu),
-            Presented::Lost => self.window = None,
+            Presented::Lost => self.window.clear_window(),
         }
         self.turn.missed(drawn_at);
     }

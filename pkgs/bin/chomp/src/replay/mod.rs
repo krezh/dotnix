@@ -1,7 +1,15 @@
+#[forbid(unsafe_code)]
 mod capture;
+mod dmabuf;
+mod fence;
+#[forbid(unsafe_code)]
 pub(crate) mod hardware;
+#[forbid(unsafe_code)]
 pub mod ipc;
+mod parameters;
+#[forbid(unsafe_code)]
 mod service;
+mod vaapi;
 
 pub use ipc::{ReplayStatus, ServiceState};
 

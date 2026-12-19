@@ -1,11 +1,15 @@
 //! What a full-screen view lies on: pictures of the whole screen giving way to each other, the
 //! windows going away over them, and one sheet of glass blurring both, which may flow behind it.
 
+#![forbid(unsafe_code)]
+
+use bytemuck::must_cast_slice;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 
 use super::{
     drift::{DRIFT, Drift},
-    renderer::{Gpu, bytes},
+    export::DeviceTexture,
+    renderer::Gpu,
     waves::{Waves, WavesLook},
 };
 use crate::share::Image;
@@ -386,6 +390,7 @@ pub struct Canvas {
 pub struct Backdrop {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    export_device_id: u64,
     paper: wgpu::RenderPipeline,
     windows: wgpu::RenderPipeline,
     shrink: wgpu::RenderPipeline,
@@ -514,6 +519,7 @@ impl Backdrop {
             waves: Waves::onto(gpu, SMALL),
             told: uniform(&device, NUMBERS),
             queue: gpu.queue.clone(),
+            export_device_id: gpu.export_device_id(),
             device,
             soft,
         }
@@ -569,8 +575,15 @@ impl Backdrop {
 
     /// An image shared with the compositor, if it is one island's own device made.
     pub fn shared(&self, image: &Image) -> Option<wgpu::TextureView> {
-        let texture = image.downcast_ref::<wgpu::Texture>()?;
-        Some(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+        let frame = image.downcast_ref::<DeviceTexture>()?;
+        if !frame.same_device(self.export_device_id) {
+            return None;
+        }
+        Some(
+            frame
+                .texture()
+                .create_view(&wgpu::TextureViewDescriptor::default()),
+        )
     }
 
     /// Room for a screen `size` pixels big that looked like `shot`.
@@ -618,7 +631,7 @@ impl Backdrop {
         let uniform = uniform.map(|values| {
             self.device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
-                contents: bytes(values),
+                contents: must_cast_slice(values),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         });
@@ -699,7 +712,7 @@ impl Backdrop {
                 .draw(encoder, &canvas.light, Some([0.0; 4]), &look);
         }
         self.queue
-            .write_buffer(&self.told, 0, bytes(&scene.uniform()));
+            .write_buffer(&self.told, 0, must_cast_slice(&scene.uniform()));
         let flows = scene.flow.is_some();
         canvas.glass.take_if(|(flowed, _)| *flowed != flows);
         let (_, group) = canvas.glass.get_or_insert_with(|| {

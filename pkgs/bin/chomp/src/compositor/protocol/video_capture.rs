@@ -13,10 +13,12 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
+use super::toplevel_frame::dmabuf_buffer;
 use crate::render::Rect;
 use crate::replay::hardware::HardwareFrame;
 
 struct CaptureState {
+    active_frame: Option<ZwlrScreencopyFrameV1>,
     width: Option<u32>,
     height: Option<u32>,
     format: Option<u32>,
@@ -28,8 +30,9 @@ struct CaptureState {
 }
 
 impl CaptureState {
-    fn new() -> Self {
+    fn new(active_frame: Option<ZwlrScreencopyFrameV1>) -> Self {
         Self {
+            active_frame,
             width: None,
             height: None,
             format: None,
@@ -45,12 +48,19 @@ impl CaptureState {
 impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureState {
     fn event(
         state: &mut Self,
-        _proxy: &ZwlrScreencopyFrameV1,
+        proxy: &ZwlrScreencopyFrameV1,
         event: zwlr_screencopy_frame_v1::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if !state
+            .active_frame
+            .as_ref()
+            .is_some_and(|current| current == proxy)
+        {
+            return;
+        }
         match event {
             zwlr_screencopy_frame_v1::Event::LinuxDmabuf {
                 format,
@@ -142,7 +152,7 @@ impl VideoCapture {
         let dmabuf = globals
             .bind(&qh, 3..=5, ())
             .context("zwp_linux_dmabuf_v1 is unavailable")?;
-        let mut state = CaptureState::new();
+        let mut state = CaptureState::new(None);
         event_queue.roundtrip(&mut state)?;
         event_queue.roundtrip(&mut state)?;
         Ok(Self {
@@ -159,14 +169,17 @@ impl VideoCapture {
         rect: Rect,
     ) -> Result<(u32, u32, u32)> {
         let (frame, state) = self.request_region(output, rect)?;
-        let result = Ok((
-            state.width.context("No capture width received")?,
-            state.height.context("No capture height received")?,
-            state
-                .format
-                .context("The compositor did not offer DMA-BUF screencopy")?,
-        ));
+        let result = (|| {
+            Ok((
+                state.width.context("No capture width received")?,
+                state.height.context("No capture height received")?,
+                state
+                    .format
+                    .context("The compositor did not offer DMA-BUF screencopy")?,
+            ))
+        })();
         frame.destroy();
+        let _ = self.event_queue.flush();
         result
     }
 
@@ -176,8 +189,6 @@ impl VideoCapture {
         rect: Rect,
         hardware: &HardwareFrame,
     ) -> Result<(i64, bool)> {
-        use std::os::fd::BorrowedFd;
-
         let (frame, mut state) = self.request_region(output, rect)?;
         let result = (|| {
             let width = state.width.context("No capture width received")?;
@@ -189,50 +200,31 @@ impl VideoCapture {
             let format = state
                 .format
                 .context("The compositor did not offer DMA-BUF screencopy")?;
-            let descriptor = hardware.descriptor();
             anyhow::ensure!(
-                descriptor.nb_layers == 1,
-                "Multi-layer DMA-BUF is unsupported"
+                hardware.matches_drm_fourcc(format),
+                "Capture format changed to {format:#x}"
             );
             let qh = self.event_queue.handle();
-            let params = self.dmabuf.create_params(&qh, ());
-            let layer = &descriptor.layers[0];
-            for plane_index in 0..layer.nb_planes {
-                let plane = &layer.planes[plane_index as usize];
-                let object = &descriptor.objects[plane.object_index as usize];
-                let fd = unsafe { BorrowedFd::borrow_raw(object.fd) };
-                params.add(
-                    fd,
-                    plane_index as u32,
-                    plane.offset as u32,
-                    plane.pitch as u32,
-                    (object.format_modifier >> 32) as u32,
-                    object.format_modifier as u32,
-                );
-            }
-            let buffer = params.create_immed(
-                width as i32,
-                height as i32,
-                format,
-                zwp_linux_buffer_params_v1::Flags::empty(),
-                &qh,
-                (),
-            );
-            frame.copy(&buffer);
-            while !state.ready && !state.failed {
-                self.event_queue.blocking_dispatch(&mut state)?;
-            }
+            let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, format)?;
+            let copy_result = (|| {
+                frame.copy(&buffer);
+                while !state.ready && !state.failed {
+                    self.event_queue.blocking_dispatch(&mut state)?;
+                }
+                anyhow::ensure!(!state.failed, "The compositor rejected DMA-BUF screencopy");
+                Ok((
+                    state
+                        .timestamp_micros
+                        .context("The compositor omitted the capture timestamp")?,
+                    state.y_inverted,
+                ))
+            })();
             buffer.destroy();
             params.destroy();
-            anyhow::ensure!(!state.failed, "The compositor rejected DMA-BUF screencopy");
-            Ok((
-                state
-                    .timestamp_micros
-                    .context("The compositor omitted the capture timestamp")?,
-                state.y_inverted,
-            ))
+            copy_result
         })();
         frame.destroy();
+        let _ = self.event_queue.flush();
         result
     }
 
@@ -252,11 +244,19 @@ impl VideoCapture {
             &qh,
             (),
         );
-        let mut state = CaptureState::new();
-        while !state.offered && !state.failed {
-            self.event_queue.blocking_dispatch(&mut state)?;
+        let mut state = CaptureState::new(Some(frame.clone()));
+        let wait_result = (|| {
+            while !state.offered && !state.failed {
+                self.event_queue.blocking_dispatch(&mut state)?;
+            }
+            anyhow::ensure!(!state.failed, "The compositor rejected the capture request");
+            Ok(())
+        })();
+        if let Err(error) = wait_result {
+            frame.destroy();
+            let _ = self.event_queue.flush();
+            return Err(error);
         }
-        anyhow::ensure!(!state.failed, "The compositor rejected the capture request");
         Ok((frame, state))
     }
 }

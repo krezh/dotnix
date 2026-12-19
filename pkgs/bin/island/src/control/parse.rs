@@ -37,6 +37,8 @@ pub enum Control {
     Open(String, Option<String>),
     Toggle(String, Option<String>),
     Close,
+    /// Whether the droplets kept over a fullscreen window take the pointer.
+    Reach(Switch),
     Log(String),
     Feature(&'static str, Vec<String>),
     /// What island is doing, for `island ctl` on its own.
@@ -99,6 +101,7 @@ pub fn parse(args: &[String]) -> Result<Control, Mistake> {
         (None, "open") => Control::Open(rest[0].to_owned(), owned(1)),
         (None, "toggle") => Control::Toggle(rest[0].to_owned(), owned(1)),
         (None, "close") => Control::Close,
+        (None, "reach") => Control::Reach(switch(rest).unwrap_or(Switch::Toggle)),
         (None, _) => Control::Log(rest[0].to_owned()),
     })
 }

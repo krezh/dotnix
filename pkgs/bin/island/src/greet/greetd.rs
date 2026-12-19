@@ -1,6 +1,8 @@
 //! Logs in through greetd: asks it to log the user in, answers what it asks with the password, and
 //! once that is right has it start the session picked, which it does once the greeter has gone.
 
+#![forbid(unsafe_code)]
+
 use std::{
     io::{self, Read, Write},
     ops::Deref,
@@ -14,9 +16,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
+use zeroize::Zeroize;
 
 use super::sessions::{self, Session};
-use crate::lock::{Authenticator, Password, Verdict, wipe};
+use crate::lock::{Authenticator, Password, Verdict};
 
 /// Where greetd says its socket is, to the greeter it starts.
 pub const SOCK: &str = "GREETD_SOCK";
@@ -82,7 +85,7 @@ impl Deref for Frame {
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        wipe(&mut self.0);
+        self.0.as_mut_slice().zeroize();
     }
 }
 

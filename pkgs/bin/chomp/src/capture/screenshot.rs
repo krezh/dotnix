@@ -85,13 +85,13 @@ fn capture_image(
         .context("Failed to create image from buffer")
 }
 
-/// Saves a `CapturedImage` (ARGB8888) directly to a PNG file.
+/// Saves a captured image directly to a PNG file.
 pub fn save_captured_image(img: CapturedImage, output_path: &Path) -> Result<()> {
     atomic_write(output_path, &captured_image_to_png(&img)?)
         .with_context(|| format!("Failed to save screenshot to {}", output_path.display()))
 }
 
-/// Encodes a `CapturedImage` (ARGB8888) as PNG bytes (for annotate path).
+/// Encodes a captured image as PNG bytes for annotation.
 pub fn captured_image_to_png(img: &CapturedImage) -> Result<Vec<u8>> {
     let rgba_image = RgbaImage::from_raw(img.width, img.height, img.to_rgba())
         .context("Failed to construct RGBA image from captured buffer")?;

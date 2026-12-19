@@ -81,9 +81,12 @@
         "media"
         "molt"
         "ai"
+        "ai-chat"
         "headset"
         "zowie"
         "caffeine"
+        "disk"
+        "power"
         "session"
         "clipboard"
         "visualizer"
@@ -102,6 +105,7 @@
       aiSources = [
         "omp"
         "claude"
+        "agy"
       ];
       whichKeyEntry = lib.types.submodule {
         options = {
@@ -191,6 +195,7 @@
             group
             rim
             ;
+          over_fullscreen = cfg.bar.overFullscreen;
         };
         appearance = {
           inherit (cfg.appearance)
@@ -206,6 +211,10 @@
           battery = {
             inherit (cfg.features.battery) notify low critical;
           };
+          disk = {
+            inherit (cfg.features.disk) paths;
+            low_gib = cfg.features.disk.lowGib;
+          };
           notifications = {
             privacy = {
               inherit (cfg.features.notifications.privacy) private;
@@ -214,13 +223,22 @@
             };
             history_days = cfg.features.notifications.historyDays;
           };
+          idle = {
+            inherit (cfg.features.idle)
+              enable
+              screensaver
+              lock
+              suspend
+              grace
+              ;
+            screens_off = cfg.features.idle.screensOff;
+          };
           visualizer = {
             inherit (cfg.features.visualizer) glow;
           };
           ai = {
             inherit (cfg.features.ai) sources mascot;
             refresh_minutes = cfg.features.ai.refreshMinutes;
-            disabled_limits = cfg.features.ai.disabledLimits;
             widget = {
               inherit (cfg.features.ai.widget) display;
               show_badge = cfg.features.ai.widget.showBadge;
@@ -235,8 +253,26 @@
               answer_seconds = cfg.features.ai.sessions.answerSeconds;
             };
             chat = {
-              inherit (cfg.features.ai.chat) command model;
+              inherit (cfg.features.ai.chat) model;
               word_suggestions = cfg.features.ai.chat.wordSuggestions;
+            };
+            claude = {
+              inherit (cfg.features.ai.claude) command;
+              disabled_limits = cfg.features.ai.claude.disabledLimits;
+              permissions = {
+                inherit (cfg.features.ai.claude.permissions) tools allow deny;
+              };
+            };
+            agy = {
+              inherit (cfg.features.ai.agy) command;
+              disabled_limits = cfg.features.ai.agy.disabledLimits;
+              permissions = {
+                inherit (cfg.features.ai.agy.permissions) mode allow ask deny;
+              };
+            };
+            omp = {
+              inherit (cfg.features.ai.omp) command;
+              disabled_limits = cfg.features.ai.omp.disabledLimits;
             };
           };
           session = {
@@ -371,6 +407,15 @@
             type = lib.types.listOf widget;
             default = [ ];
             description = "Widgets that share one surface wherever they sit side by side, and open the dashboard.";
+          };
+          overFullscreen = lib.mkOption {
+            type = lib.types.listOf widget;
+            default = [ ];
+            example = [
+              "disk"
+              "molt"
+            ];
+            description = "Widgets whose droplets stay visible over a fullscreen window, which otherwise hides the island. Each must also be in `widgets`.";
           };
           rim = lib.mkOption {
             type = lib.types.enum [ "workspaces" ];
@@ -588,6 +633,52 @@
             };
           };
 
+          disk = {
+            paths = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              description = "Mount points watched for free space; empty watches every mounted disk except /boot.";
+            };
+            lowGib = lib.mkOption {
+              type = lib.types.numbers.nonnegative;
+              default = 10;
+              description = "Below this much free space, in GiB, the disk droplet shows.";
+            };
+          };
+
+          idle = {
+            enable = lib.mkOption {
+              type = lib.types.bool;
+              default = true;
+              description = "Whether island minds the session going idle, in place of hypridle, and answers apps asking the screen to stay awake.";
+            };
+            screensaver = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 600;
+              description = "Seconds without a key or movement before the screensaver plays; 0 leaves it out.";
+            };
+            lock = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 900;
+              description = "Seconds without a key or movement before the screen locks; 0 leaves it out.";
+            };
+            screensOff = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 1200;
+              description = "Seconds without a key or movement before the screens turn off; 0 leaves it out.";
+            };
+            suspend = lib.mkOption {
+              type = lib.types.ints.unsigned;
+              default = 1800;
+              description = "Seconds without a key or movement before the machine suspends; 0 leaves it out.";
+            };
+            grace = lib.mkOption {
+              type = lib.types.numbers.nonnegative;
+              default = 3;
+              description = "Seconds after the idle lock in which any key or movement unlocks again.";
+            };
+          };
+
           visualizer.glow = lib.mkOption {
             type = lib.types.numbers.between 0 1;
             default = 0.5;
@@ -671,7 +762,8 @@
                 reset credits are hidden, along with harnesses that have no visible accounts;
                 accounts that do not expose usage are omitted, not treated as refresh errors.
                 Actual refresh and credential failures remain available as diagnostics.
-                omp runs `omp usage --json` from PATH; claude reads Claude Code's existing
+                omp runs `omp usage --json` from PATH; agy runs `agy usage --json` from PATH;
+                claude reads Claude Code's existing
                 OAuth login without renewing or modifying it. Successful Claude reports are
                 saved per account and organization in Island's encrypted database, without
                 credentials. A matching local identity restores the last report on startup;
@@ -682,31 +774,6 @@
                 Expired-login warnings are logged once until the failure changes or clears.
                 Credential renewal is picked up on the next poll or `island ctl ai refresh`.
                 Empty disables collection.
-              '';
-            };
-            disabledLimits = lib.mkOption {
-              type = lib.types.submodule {
-                options = lib.genAttrs aiSources (
-                  source:
-                  lib.mkOption {
-                    type = lib.types.attrsOf (lib.types.listOf lib.types.str);
-                    default = { };
-                    description = "Quota IDs disabled for ${source}, keyed by provider ID.";
-                  }
-                );
-              };
-              default = { };
-              example = {
-                omp.google-antigravity = [ "3p-weekly:weekly" ];
-              };
-              description = ''
-                Quotas excluded from the overview, widget, tooltip and notifications.
-                Rules apply to every account of the selected provider within that harness.
-                Shared quota pools use their scope.sharedGroup ID; other quotas use their
-                limit ID from `omp usage --json`. Claude Code uses provider ID `anthropic`
-                and OAuth window IDs such as `five_hour` and `seven_day`.
-                The example disables Antigravity's shared Claude/GPT pool, leaving Gemini
-                and standalone Claude quotas enabled.
               '';
             };
             refreshMinutes = lib.mkOption {
@@ -764,21 +831,17 @@
               description = "Seconds a request waits for an answer in island before it goes back to the terminal. Keep it below the hook's own timeout.";
             };
             chat = {
-              command = lib.mkOption {
-                type = lib.types.str;
-                default =
-                  if config.programs.claude-code.enable then
-                    lib.getExe config.programs.claude-code.package
-                  else
-                    "claude";
-                defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
-                description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
-              };
               model = lib.mkOption {
                 type = lib.types.enum [
                   "haiku"
                   "sonnet"
                   "opus"
+                  "hydrogen"
+                  "helium"
+                  "carbon"
+                  "neon"
+                  "agy-sonnet"
+                  "agy-opus"
                 ];
                 default = "haiku";
                 description = "Model a new chat starts with.";
@@ -793,21 +856,136 @@
                 '';
               };
             };
-            claudeCode.enable = lib.mkOption {
-              type = lib.types.bool;
-              default = cfg.features.ai.sessions.enable && config.programs.claude-code.enable;
-              defaultText = lib.literalExpression "features.ai.sessions.enable && programs.claude-code.enable";
-              description = ''
-                Wire programs.claude-code to island: install island's plugin, whose hooks hand it
-                every session event, pass the status line through island for its usage, and turn
-                off Claude Code's own notifications, which island's alerts replace.
-              '';
+            claude = {
+              command = lib.mkOption {
+                type = lib.types.str;
+                default =
+                  if config.programs.claude-code.enable then
+                    lib.getExe config.programs.claude-code.package
+                  else
+                    "claude";
+                defaultText = lib.literalExpression ''lib.getExe config.programs.claude-code.package, or "claude" without programs.claude-code'';
+                description = "Claude Code command the chat runs, by name on the PATH or as a full path.";
+              };
+              disabledLimits = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [ "five_hour" ];
+                description = "Claude Code OAuth window IDs (such as `five_hour` and `seven_day`) excluded from the overview, widget, tooltip and notifications.";
+              };
+              permissions = {
+                tools = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [
+                    "WebSearch"
+                    "WebFetch"
+                  ];
+                  description = "Built-in tools available to Claude Code chat via --tools. An empty list passes --tools \"\" to disable all built-in tools; \"default\" enables Claude Code's default set.";
+                };
+                allow = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [
+                    "WebSearch"
+                    "WebFetch"
+                  ];
+                  description = "Rules passed to Claude Code's --allowedTools (for example \"Read\" or \"Bash(git *)\").";
+                };
+                deny = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "Rules passed to Claude Code's --disallowedTools (for example \"Write\" or \"Bash(rm *)\").";
+                };
+              };
+              hooks.enable = lib.mkOption {
+                type = lib.types.bool;
+                default = cfg.features.ai.sessions.enable && config.programs.claude-code.enable;
+                defaultText = lib.literalExpression "features.ai.sessions.enable && programs.claude-code.enable";
+                description = ''
+                  Wire programs.claude-code to island: install island's plugin, whose hooks hand it
+                  every session event, pass the status line through island for its usage, and turn
+                  off Claude Code's own notifications, which island's alerts replace.
+                '';
+              };
+              statusLine = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                example = lib.literalExpression "lib.getExe pkgs.claude-usage-bar";
+                description = "Status line command that still draws Claude Code's status line once island has read it; null leaves it empty.";
+              };
             };
-            claudeCode.statusLine = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              example = lib.literalExpression "lib.getExe pkgs.claude-usage-bar";
-              description = "Status line command that still draws Claude Code's status line once island has read it; null leaves it empty.";
+            agy = {
+              command = lib.mkOption {
+                type = lib.types.str;
+                default =
+                  if config.programs.antigravity-cli.enable or false then
+                    lib.getExe config.programs.antigravity-cli.package
+                  else
+                    "agy";
+                defaultText = lib.literalExpression ''lib.getExe config.programs.antigravity-cli.package, or "agy" without programs.antigravity-cli'';
+                description = "Antigravity CLI command used for usage and chat, by name on the PATH or as a full path.";
+              };
+              disabledLimits = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [
+                  "3p-weekly"
+                  "3p-5h"
+                ];
+                description = "Antigravity bucket IDs from `agy usage --json` excluded from the overview, widget, tooltip and notifications.";
+              };
+              permissions = {
+                mode = lib.mkOption {
+                  type = lib.types.enum [
+                    "request-review"
+                    "proceed-in-sandbox"
+                    "always-proceed"
+                    "strict"
+                  ];
+                  default = "request-review";
+                  description = "Tool permission preset passed as toolPermission in agy --settings.";
+                };
+                allow = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ "read_url(*)" ];
+                  description = "Rules passed as permissions.allow in agy --settings.";
+                };
+                ask = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [ ];
+                  description = "Rules passed as permissions.ask in agy --settings.";
+                };
+                deny = lib.mkOption {
+                  type = lib.types.listOf lib.types.str;
+                  default = [
+                    "command(*)"
+                    "write_file(*)"
+                    "read_file(*)"
+                    "mcp(*)"
+                    "execute_url(*)"
+                    "download_url(*)"
+                  ];
+                  description = "Rules passed as permissions.deny in agy --settings.";
+                };
+              };
+            };
+            omp = {
+              command = lib.mkOption {
+                type = lib.types.str;
+                default = "omp";
+                description = "omp command used for usage collection, by name on the PATH or as a full path.";
+              };
+              disabledLimits = lib.mkOption {
+                type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+                default = { };
+                example = {
+                  google-antigravity = [ "3p-weekly:weekly" ];
+                };
+                description = ''
+                  Quota IDs excluded from the overview, widget, tooltip and notifications, keyed by
+                  provider ID. Shared quota pools use their scope.sharedGroup ID; other quotas use
+                  their limit ID from `omp usage --json`.
+                '';
+              };
             };
           };
 
@@ -1009,7 +1187,7 @@
             message = "homeModules.island.features.battery.critical must be below low.";
           }
         ];
-        programs.claude-code = lib.mkIf cfg.features.ai.claudeCode.enable {
+        programs.claude-code = lib.mkIf cfg.features.ai.claude.hooks.enable {
           plugins.island = "${cfg.package}/share/island/claude-code";
           settings = {
             statusLine = {
@@ -1020,9 +1198,9 @@
                   "ai-hook"
                   "StatusLine"
                 ]
-                ++ lib.optionals (cfg.features.ai.claudeCode.statusLine != null) [
+                ++ lib.optionals (cfg.features.ai.claude.statusLine != null) [
                   "--"
-                  cfg.features.ai.claudeCode.statusLine
+                  cfg.features.ai.claude.statusLine
                 ]
               );
             };

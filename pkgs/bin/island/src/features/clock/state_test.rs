@@ -20,6 +20,8 @@ fn event(title: &str, when: When) -> Event {
         link: None,
         when,
         alarm: None,
+        tentative: false,
+        free: false,
     }
 }
 

@@ -1,9 +1,16 @@
 //! One screen under the lock: its surface, the picture behind the glass and when it draws next.
 
+#![forbid(unsafe_code)]
+
 use std::time::{Duration, Instant};
 
-use smithay_client_toolkit::session_lock::SessionLockSurface;
-use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
+use smithay_client_toolkit::{
+    session_lock::SessionLockSurface, shell::wlr_layer::LayerSurface,
+};
+use wayland_client::{
+    Connection,
+    protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
     viewporter::client::wp_viewport::WpViewport,
@@ -15,7 +22,9 @@ use super::{
     saver::Saver,
     view::{Shared, View},
 };
-use crate::gpu::{Backdrop, Beat, Canvas, Gpu, Painter, Presented, Scene, Sprite, Turn, Waves};
+use crate::gpu::{
+    Backdrop, Beat, Canvas, Gpu, LockNative, Painter, Presented, Scene, Sprite, Turn, Waves, Window,
+};
 
 /// Longer gaps between frames move things no further than this.
 const MAX_STEP: Duration = Duration::from_millis(34);
@@ -27,18 +36,57 @@ const SAVER_CLEARS: Duration = Duration::from_millis(260);
 /// What draws a surface at a scale that is not whole.
 pub type Scaled = Option<(WpViewport, WpFractionalScaleV1)>;
 
+struct Targets<L, O> {
+    lock: L,
+    overlay: Option<O>,
+    over: bool,
+}
+
+impl<L, O> Targets<L, O> {
+    fn new(lock: L) -> Self {
+        Self {
+            lock,
+            overlay: None,
+            over: false,
+        }
+    }
+
+    fn set_overlay(&mut self, overlay: O) {
+        if !self.over && self.overlay.is_none() {
+            self.overlay = Some(overlay);
+        }
+    }
+
+    fn close_overlay(&mut self, matches: impl FnOnce(&O) -> bool) {
+        if !self.over && self.overlay.as_ref().is_some_and(matches) {
+            self.overlay = None;
+        }
+    }
+
+    fn hand_over(&mut self) -> bool {
+        if self.overlay.is_none() {
+            return false;
+        }
+        self.over = true;
+        true
+    }
+}
+
+impl Targets<Window<LockNative>, Overlay> {
+    fn window(&self) -> Option<&wgpu::Surface<'static>> {
+        if self.over {
+            self.overlay.as_ref().and_then(Overlay::window)
+        } else {
+            self.lock.drawing()
+        }
+    }
+}
+
 pub struct Screen {
     pub output: WlOutput,
     pub name: String,
-    pub surface: WlSurface,
-    /// Kept for as long as the surface is the lock's.
-    pub lock: Option<SessionLockSurface>,
-    pub fractional: Scaled,
-    pub window: Option<wgpu::Surface<'static>>,
-    /// Where the glass goes back once the screen is unlocked; after that, what the lock drew on.
-    pub overlay: Option<Overlay>,
-    /// It draws over the session, unlocked, rather than in its place.
-    pub over: bool,
+    targets: Targets<Window<LockNative>, Overlay>,
+    scaled: Scaled,
     /// Logical pixels; none before the compositor says.
     pub size: (u32, u32),
     pub scale: f32,
@@ -67,6 +115,7 @@ impl Screen {
     pub fn new(
         (output, name): (WlOutput, String),
         surface: WlSurface,
+        scaled: Scaled,
         scale: f32,
         papers: Papers,
         view: View,
@@ -74,12 +123,8 @@ impl Screen {
         Self {
             output,
             name,
-            surface,
-            lock: None,
-            fractional: None,
-            window: None,
-            overlay: None,
-            over: false,
+            targets: Targets::new(Window::lock(surface)),
+            scaled,
             size: (0, 0),
             scale,
             canvas: None,
@@ -99,6 +144,80 @@ impl Screen {
         }
     }
 
+    pub fn surface(&self) -> &WlSurface {
+        if self.targets.over
+            && let Some(overlay) = &self.targets.overlay
+        {
+            overlay.surface()
+        } else {
+            self.targets.lock.surface()
+        }
+    }
+
+    fn window(&self) -> Option<&wgpu::Surface<'static>> {
+        self.targets.window()
+    }
+
+    fn scaled(&self) -> &Scaled {
+        if self.targets.over
+            && let Some(overlay) = &self.targets.overlay
+        {
+            overlay.scaled()
+        } else {
+            &self.scaled
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.targets.over
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.window().is_some()
+    }
+
+    pub fn has_fractional(&self) -> bool {
+        self.scaled().is_some()
+    }
+
+    pub fn has_overlay(&self) -> bool {
+        self.targets.overlay.is_some()
+    }
+
+    pub fn set_overlay(&mut self, overlay: Overlay) {
+        self.targets.set_overlay(overlay);
+    }
+
+    pub fn close_overlay(&mut self, layer: &LayerSurface) {
+        self.targets.close_overlay(|overlay| overlay.is_layer(layer));
+    }
+
+    pub fn fit_overlay(&mut self, gpu: &Gpu, layer: &LayerSurface, size: (u32, u32)) {
+        if self.targets.over {
+            return;
+        }
+        let pixels = self.buffer_size();
+        if let Some(overlay) = self
+            .targets
+            .overlay
+            .as_mut()
+            .filter(|overlay| overlay.is_layer(layer))
+        {
+            overlay.fit(gpu, size, pixels);
+        }
+    }
+
+    pub fn cover(&mut self, make: impl FnOnce(WlSurface, &WlOutput) -> SessionLockSurface) {
+        let output = &self.output;
+        self.targets
+            .lock
+            .attach_role(|surface| make(surface, output));
+    }
+
+    pub fn start_gpu(&mut self, conn: &Connection, size: [f32; 2]) -> Result<Gpu, String> {
+        self.targets.lock.start_gpu(conn, size).map(|(gpu, _)| gpu)
+    }
+
     pub fn buffer_size(&self) -> (u32, u32) {
         let side = |side: u32| ((side as f32 * self.scale).round() as u32).max(1);
         (side(self.size.0), side(self.size.1))
@@ -110,16 +229,17 @@ impl Screen {
             return;
         }
         let (width, height) = self.buffer_size();
-        if self.window.is_none() {
-            match gpu.surface(&self.surface) {
-                Ok(window) => self.window = Some(window),
-                Err(error) => tracing::error!("{error}"),
+        if self.targets.over {
+            if let Some(overlay) = &mut self.targets.overlay {
+                overlay.ensure_window(gpu);
             }
+        } else if let Err(error) = self.targets.lock.bind(gpu) {
+            tracing::error!("{error}");
         }
-        if let Some(window) = &self.window {
+        if let Some(window) = self.window() {
             gpu.configure(window, width, height);
         }
-        if let Some((viewport, _)) = &self.fractional {
+        if let Some((viewport, _)) = self.scaled() {
             viewport.set_destination(self.size.0 as i32, self.size.1 as i32);
         }
         self.canvas = Some(backdrop.canvas([width, height], self.shot.clone()));
@@ -130,31 +250,23 @@ impl Screen {
     /// Whether [`Self::hand_over`] can go ahead.
     pub fn hands_over(&self) -> bool {
         let covers = |overlay: &Overlay| overlay.covers(self.size);
-        self.window.is_some() && self.overlay.as_ref().is_some_and(covers)
+        self.window().is_some() && self.targets.overlay.as_ref().is_some_and(covers)
     }
 
     /// Makes room on the overlay for what the lock shows.
     pub fn make_ready(&self, gpu: &Gpu) {
         let (width, height) = self.buffer_size();
-        if let Some(window) = self
-            .overlay
-            .as_ref()
-            .and_then(|overlay| overlay.window.as_ref())
-        {
-            gpu.configure(window, width, height);
+        if let Some(overlay) = &self.targets.overlay {
+            overlay.configure(gpu, width, height);
         }
     }
 
     /// Draws on the overlay from now on.
     pub fn hand_over(&mut self) {
-        let Some(overlay) = &mut self.overlay else {
+        if !self.targets.hand_over() {
             return;
-        };
-        self.surface = overlay.surface().clone();
-        std::mem::swap(&mut self.window, &mut overlay.window);
-        std::mem::swap(&mut self.fractional, &mut overlay.scaled);
+        }
         self.turn = Turn::new();
-        self.over = true;
         self.dirty = true;
     }
 
@@ -199,7 +311,7 @@ impl Screen {
     }
 
     pub fn ready(&self) -> bool {
-        self.window.is_some() && self.canvas.is_some() && self.turn.ready()
+        self.window().is_some() && self.canvas.is_some() && self.turn.ready()
     }
 
     pub fn frame(
@@ -250,14 +362,14 @@ impl Screen {
                 .flowing()
                 .map(|flow| flow.in_glass(self.scale, self.view.flows(), now)),
             before,
-            alone: self.over,
+            alone: self.targets.over,
             scale: self.scale,
         };
         let look = self
             .saver
             .as_ref()
             .map(|saver| saver.look(self.scale, self.view.melted(), now));
-        let (Some(window), Some(canvas)) = (&self.window, &mut self.canvas) else {
+        let (Some(window), Some(canvas)) = (self.targets.window(), &mut self.canvas) else {
             return;
         };
         let size = [self.size.0 as f32, self.size.1 as f32];
@@ -283,9 +395,21 @@ impl Screen {
                 let (width, height) = self.buffer_size();
                 gpu.configure(window, width, height);
             }
-            Presented::Lost => self.window = None,
+            Presented::Lost => {
+                if self.targets.over {
+                    if let Some(overlay) = &mut self.targets.overlay {
+                        overlay.clear_window();
+                    }
+                } else {
+                    self.targets.lock.clear_window();
+                }
+            }
         }
         self.dirty = true;
         self.turn.missed(drawn_at);
     }
 }
+
+#[cfg(test)]
+#[path = "screen_test.rs"]
+mod tests;

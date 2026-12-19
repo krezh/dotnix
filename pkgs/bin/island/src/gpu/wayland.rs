@@ -1,8 +1,10 @@
 //! What every loop drawing on Wayland surfaces shares: hearing scales and frames shown, naming
 //! keys, and sleeping until there is something to do.
 
+#![forbid(unsafe_code)]
+
 use std::{
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, OwnedFd},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, Wake},
@@ -10,6 +12,7 @@ use std::{
 };
 
 use futures::Stream;
+use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd};
 use smithay_client_toolkit::{
     output::OutputInfo,
     seat::keyboard::{KeyEvent, Keysym, Modifiers, RepeatInfo},
@@ -44,7 +47,9 @@ pub struct Woken(OwnedFd);
 
 impl Woken {
     pub fn new() -> Result<Self, String> {
-        event_fd().map(Self)
+        eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)
+            .map(Self)
+            .map_err(|_| "cannot make an eventfd".to_owned())
     }
 
     /// What [`wait`] sleeps on.
@@ -61,7 +66,7 @@ impl Wake for Woken {
     fn wake_by_ref(self: &Arc<Self>) {
         let one = 1_u64.to_ne_bytes();
         // Full only if it is already waking the loop.
-        unsafe { libc::write(self.0.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        let _ = rustix::io::retry_on_intr(|| rustix::io::write(&self.0, &one));
     }
 }
 
@@ -148,9 +153,8 @@ delegate_noop!(Scales: WpViewport);
 delegate_noop!(Scales: WpCursorShapeManagerV1);
 delegate_noop!(Scales: WpCursorShapeDeviceV1);
 
-/// A key as features name it.
-pub fn key_of(event: &KeyEvent, modifiers: &Modifiers) -> Key {
-    let named = match event.keysym {
+pub fn named_key(keysym: Keysym) -> Option<&'static str> {
+    match keysym {
         Keysym::Escape => Some("escape"),
         Keysym::Return | Keysym::KP_Enter => Some("enter"),
         Keysym::BackSpace => Some("backspace"),
@@ -166,7 +170,12 @@ pub fn key_of(event: &KeyEvent, modifiers: &Modifiers) -> Key {
         Keysym::Page_Up => Some("pageup"),
         Keysym::Page_Down => Some("pagedown"),
         _ => None,
-    };
+    }
+}
+
+/// A key as features name it.
+pub fn key_of(event: &KeyEvent, modifiers: &Modifiers) -> Key {
+    let named = named_key(event.keysym);
     let typed = event
         .utf8
         .clone()
@@ -210,31 +219,16 @@ pub fn refresh_rate(info: &OutputInfo) -> Option<i32> {
         .map(|mode| mode.refresh_rate)
 }
 
-fn event_fd() -> Result<OwnedFd, String> {
-    // A new descriptor, which `OwnedFd` then owns.
-    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-    if fd < 0 {
-        return Err("cannot make an eventfd".to_owned());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
-}
-
 fn drained(fd: &OwnedFd) {
     let mut count = [0_u8; 8];
     // Nothing to read is the same as having read it.
-    unsafe { libc::read(fd.as_raw_fd(), count.as_mut_ptr().cast(), count.len()) };
+    let _ = rustix::io::retry_on_intr(|| rustix::io::read(fd, &mut count));
 }
 
 /// Sleeps until `wake` is woken or `until` comes.
 pub fn doze(wake: &OwnedFd, until: Instant) {
-    let left = until.saturating_duration_since(Instant::now());
-    let mut end = libc::pollfd {
-        fd: wake.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // One descriptor, which lives past the call.
-    unsafe { libc::poll(&raw mut end, 1, left.as_millis() as i32 + 1) };
+    let mut fds = [PollFd::new(wake, PollFlags::IN)];
+    let _ = crate::time::poll_until(&mut fds, until);
     drained(wake);
 }
 
@@ -248,22 +242,42 @@ pub fn drain<T>(
     }
 }
 
+fn flush(conn: &Connection) -> Result<bool, String> {
+    match conn.flush() {
+        Ok(()) => Ok(false),
+        Err(wayland_client::backend::WaylandError::Io(error))
+            if error.kind() == std::io::ErrorKind::WouldBlock =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(format!("the Wayland connection failed: {error}")),
+    }
+}
+
 /// Sleeps until there is something to do. Dispatching one queue moves what has been read for the
 /// others into them, where the socket no longer shows it, so both are emptied first: a read made
 /// by the graphics driver would otherwise leave an event waiting through the sleep.
 pub fn wait<App>(
+    queues: (&mut EventQueue<App>, &mut App),
+    scales: (&mut EventQueue<Scales>, &mut Scales),
+    conn: &Connection,
+    wake: &OwnedFd,
+    until: Option<Instant>,
+) -> Result<(), String> {
+    wait_with(queues, scales, conn, wake, until, |_| Ok(()), || Ok(()))
+}
+
+pub fn wait_with<App>(
     (queue, app): (&mut EventQueue<App>, &mut App),
     (scale_queue, scales): (&mut EventQueue<Scales>, &mut Scales),
     conn: &Connection,
     wake: &OwnedFd,
     until: Option<Instant>,
+    before_poll: impl FnOnce(bool) -> Result<(), String>,
+    after_poll: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     let lost = |error: &dyn std::fmt::Display| format!("the Wayland connection failed: {error}");
-    if let Err(wayland_client::backend::WaylandError::Io(error)) = conn.flush()
-        && error.kind() != std::io::ErrorKind::WouldBlock
-    {
-        return Err(lost(&error));
-    }
+    let want_write = flush(conn)?;
     let caught = scale_queue
         .dispatch_pending(scales)
         .map_err(|error| lost(&error))?
@@ -274,8 +288,23 @@ pub fn wait<App>(
     let Some(read) = queue.prepare_read() else {
         return Ok(());
     };
-    if crate::wake::wait(read, wake.as_raw_fd(), until).map_err(|error| lost(&error))? {
+    let woken = crate::wake::wait_with(
+        read,
+        wake.as_fd(),
+        until,
+        want_write,
+        || before_poll(!want_write),
+        after_poll,
+    )?;
+    if want_write {
+        let _ = flush(conn)?;
+    }
+    if woken {
         drained(wake);
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "wayland_test.rs"]
+mod tests;

@@ -7,7 +7,7 @@ use std::{
     io::Read,
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -16,12 +16,12 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use tracing::{info, warn};
 
-use crate::{keyring, paths, sync::lock, time};
+use crate::{keyring, lock::SecretBytes, paths, sync::lock, time};
 
 const BUSY: Duration = Duration::from_secs(5);
 const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
-static KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static KEY: Mutex<Option<Arc<SecretBytes>>> = Mutex::new(None);
 static REFUSED: AtomicBool = AtomicBool::new(false);
 static OPENING: Mutex<()> = Mutex::new(());
 
@@ -46,9 +46,10 @@ impl Owner {
         let state = paths::state().ok_or("no home directory")?;
         fs::create_dir_all(&state)
             .map_err(|error| format!("cannot create {}: {error}", state.display()))?;
+        let key = key()?;
         open_at(
             &state.join("island.db"),
-            &key()?,
+            key.as_bytes(),
             self.name,
             self.migrations,
         )
@@ -102,16 +103,17 @@ pub fn ask_again() {
 /// Asks the keyring to unlock once. Once its prompt is dismissed or left unanswered, the owners'
 /// retries only look whether it has been unlocked since, such as at the next login, so the prompt
 /// does not come back again and again.
-fn key() -> Result<Vec<u8>, String> {
+fn key() -> Result<Arc<SecretBytes>, String> {
     let mut cached = lock(&KEY);
     if let Some(key) = cached.as_ref() {
-        return Ok(key.clone());
+        return Ok(Arc::clone(key));
     }
     let ask = !REFUSED.load(Ordering::Relaxed);
     match keyring::database_key(ask) {
         Ok(key) => {
             REFUSED.store(false, Ordering::Relaxed);
-            *cached = Some(key.clone());
+            let key = Arc::new(key);
+            *cached = Some(Arc::clone(&key));
             Ok(key)
         }
         Err(keyring::Failure::Refused(error)) => {
@@ -125,11 +127,54 @@ fn key() -> Result<Vec<u8>, String> {
     }
 }
 
-fn unlock(path: &Path, key: &[u8]) -> rusqlite::Result<Connection> {
+#[derive(Debug)]
+enum UnlockError {
+    Sqlite(rusqlite::Error),
+    Secret(String),
+}
+
+impl From<rusqlite::Error> for UnlockError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+fn pragma_key_sql(key: &[u8]) -> Result<SecretBytes, String> {
+    const PREFIX: &[u8] = b"PRAGMA key = \"x'";
+    const SUFFIX: &[u8] = b"'\";";
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+
+    let hex_len = key
+        .len()
+        .checked_mul(2)
+        .ok_or_else(|| "database key length overflow".to_owned())?;
+    let total = PREFIX
+        .len()
+        .checked_add(hex_len)
+        .and_then(|len| len.checked_add(SUFFIX.len()))
+        .ok_or_else(|| "database key pragma overflow".to_owned())?;
+    let mut buffer = SecretBytes::new(total)?;
+    let out = buffer.as_mut_bytes();
+    out[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut pos = PREFIX.len();
+    for &byte in key {
+        out[pos] = HEX[(byte >> 4) as usize];
+        out[pos + 1] = HEX[(byte & 0x0f) as usize];
+        pos += 2;
+    }
+    out[pos..pos + SUFFIX.len()].copy_from_slice(SUFFIX);
+    Ok(buffer)
+}
+
+fn unlock(path: &Path, key: &[u8]) -> Result<Connection, UnlockError> {
     let db = Connection::open(path)?;
     db.busy_timeout(BUSY)?;
-    let hex: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-    db.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    let pragma = pragma_key_sql(key).map_err(UnlockError::Secret)?;
+    let sql = std::str::from_utf8(pragma.as_bytes())
+        .map_err(|error| UnlockError::Secret(error.to_string()))?;
+    let executed = db.execute_batch(sql);
+    drop(pragma);
+    executed?;
     db.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
         row.get::<_, i64>(0)
     })?;
@@ -173,11 +218,17 @@ fn open_at(
     let _opening = lock(&OPENING);
     let mut db = match unlock(path, key) {
         Ok(db) => db,
-        Err(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase => {
+        Err(UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+            if error.code == ErrorCode::NotADatabase =>
+        {
             set_aside(path)?;
-            unlock(path, key).map_err(fail)?
+            unlock(path, key).map_err(|error| match error {
+                UnlockError::Sqlite(error) => fail(error),
+                UnlockError::Secret(error) => error,
+            })?
         }
-        Err(error) => return Err(fail(error)),
+        Err(UnlockError::Sqlite(error)) => return Err(fail(error)),
+        Err(UnlockError::Secret(error)) => return Err(error),
     };
     db.pragma_update(None, "temp_store", "MEMORY")
         .map_err(fail)?;

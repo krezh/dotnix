@@ -1,18 +1,14 @@
 //! Raw image buffer handling and pixel format conversion
 
 use anyhow::{Context, Result};
-use nix::sys::mman;
-use std::ffi::c_void;
-use std::num::NonZeroUsize;
-use std::os::fd::OwnedFd;
-use std::ptr::NonNull;
+use memmap2::Mmap;
 use wayland_client::protocol::wl_output;
 
 use crate::render::Rect;
 
 pub enum Pixels {
     Owned(Vec<u8>),
-    Mapped(MappedPixels),
+    Mapped(Mmap),
 }
 
 impl std::ops::Deref for Pixels {
@@ -32,54 +28,9 @@ impl From<Vec<u8>> for Pixels {
     }
 }
 
-impl From<MappedPixels> for Pixels {
-    fn from(mapping: MappedPixels) -> Self {
+impl From<Mmap> for Pixels {
+    fn from(mapping: Mmap) -> Self {
         Self::Mapped(mapping)
-    }
-}
-
-pub struct MappedPixels {
-    ptr: NonNull<c_void>,
-    len: usize,
-}
-
-// SAFETY: the mapping is private, read-only, and has no aliased mutable access.
-unsafe impl Send for MappedPixels {}
-
-impl MappedPixels {
-    pub fn map(fd: &OwnedFd, len: usize) -> Result<Self> {
-        let size = NonZeroUsize::new(len).context("Cannot map an empty capture")?;
-        // SAFETY: `fd` is a sealed memfd of at least `len` bytes.
-        let ptr = unsafe {
-            mman::mmap(
-                None,
-                size,
-                mman::ProtFlags::PROT_READ,
-                mman::MapFlags::MAP_PRIVATE,
-                fd,
-                0,
-            )
-            .context("Failed to map the captured buffer")?
-        };
-        Ok(Self { ptr, len })
-    }
-}
-
-impl std::ops::Deref for MappedPixels {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        // SAFETY: the mapping covers `len` bytes and lives as long as `self`.
-        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr().cast::<u8>(), self.len) }
-    }
-}
-
-impl Drop for MappedPixels {
-    fn drop(&mut self) {
-        // SAFETY: these are the pointer and length returned by `mmap`.
-        if let Err(error) = unsafe { mman::munmap(self.ptr, self.len) } {
-            log::warn!("Failed to unmap a captured buffer: {}", error);
-        }
     }
 }
 
@@ -87,6 +38,20 @@ impl Drop for MappedPixels {
 pub enum PixelFormat {
     Argb8888,
     Xrgb8888,
+    Abgr8888,
+    Xbgr8888,
+}
+
+impl PixelFormat {
+    // Wayland names the high byte first. Cairo ARGB32 uses BGRA bytes on little endian.
+    pub(crate) fn bgra(self, [first, green, third, alpha]: [u8; 4]) -> [u8; 4] {
+        match self {
+            Self::Argb8888 => [first, green, third, alpha],
+            Self::Xrgb8888 => [first, green, third, 255],
+            Self::Abgr8888 => [third, green, first, alpha],
+            Self::Xbgr8888 => [third, green, first, 255],
+        }
+    }
 }
 
 pub struct CapturedImage {
@@ -115,9 +80,16 @@ impl CapturedImage {
     ) -> Result<Self> {
         let data = data.into();
         anyhow::ensure!(width > 0 && height > 0, "Captured image is empty");
-        anyhow::ensure!(stride >= width * 4, "Captured image stride is too short");
+        let min_stride = width
+            .checked_mul(4)
+            .context("Captured image width overflow")?;
+        anyhow::ensure!(stride >= min_stride, "Captured image stride is too short");
+        let required_bytes = usize::try_from(stride)
+            .ok()
+            .and_then(|s| usize::try_from(height).ok().and_then(|h| s.checked_mul(h)))
+            .context("Captured image size overflow")?;
         anyhow::ensure!(
-            data.len() >= stride as usize * height as usize,
+            data.len() >= required_bytes,
             "Captured image buffer is shorter than its dimensions"
         );
         Ok(Self {
@@ -146,8 +118,14 @@ impl CapturedImage {
         } else {
             (self.width, self.height)
         };
-        let stride = width * 4;
-        let mut data = vec![0; stride as usize * height as usize];
+        let stride = width
+            .checked_mul(4)
+            .context("Normalized image stride overflow")?;
+        let byte_len = usize::try_from(stride)
+            .ok()
+            .and_then(|s| usize::try_from(height).ok().and_then(|h| s.checked_mul(h)))
+            .context("Normalized image size overflow")?;
+        let mut data = vec![0; byte_len];
 
         for y in 0..height {
             for x in 0..width {
@@ -178,13 +156,8 @@ impl CapturedImage {
                 .iter()
                 .zip(destination.as_chunks_mut::<4>().0)
             {
-                destination[0] = source[2];
-                destination[1] = source[1];
-                destination[2] = source[0];
-                destination[3] = match self.format {
-                    PixelFormat::Argb8888 => source[3],
-                    PixelFormat::Xrgb8888 => 255,
-                };
+                let [b, g, r, a] = self.format.bgra(*source);
+                *destination = [r, g, b, a];
             }
         }
         rgba
@@ -213,12 +186,11 @@ impl CapturedImage {
                 let source = source_y * self.stride as usize + source_x * 4;
                 if let (Some(destination), Some(source)) = (
                     dst.get_mut(destination..destination + 4),
-                    self.data.get(source..source + 4),
+                    self.data
+                        .get(source..)
+                        .and_then(|bytes| bytes.first_chunk()),
                 ) {
-                    destination.copy_from_slice(source);
-                    if self.format == PixelFormat::Xrgb8888 {
-                        destination[3] = 255;
-                    }
+                    destination.copy_from_slice(&self.format.bgra(*source));
                 }
             }
         }

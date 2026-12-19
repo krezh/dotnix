@@ -162,11 +162,22 @@ impl View {
         });
     }
 
-    /// Opens the event, or closes it when it is the one open.
-    pub fn toggle(&mut self, key: &str) {
+    /// Opens the event, or closes it when it is the one open. Keeps `details` ready for
+    /// `measure()` right away, since `local_changed()` does not run `sync()`.
+    pub fn toggle(&mut self, key: &str, description: Option<String>, buttons: bool) {
         let before = self.opened.take();
         let next = (before.as_deref() != Some(key)).then(|| key.to_owned());
         self.motion.open(before, next.as_deref());
+        let mut details = Vec::new();
+        if let Some(closing) = self.motion.closing.as_ref().map(|(key, _)| key.as_str())
+            && let Some(entry) = self.details.iter().find(|(entry, _, _)| entry == closing)
+        {
+            details.push(entry.clone());
+        }
+        if let Some(opened) = &next {
+            details.push((opened.clone(), description, buttons));
+        }
+        self.details = details;
         self.opened = next;
     }
 
@@ -284,6 +295,7 @@ impl features::Local for View {
         self.opened = None;
         self.open = None;
         self.field = Field::None;
+        self.details.clear();
         let page = match self.page {
             Page::Events => 0.0,
             Page::Calendars => 1.0,

@@ -1,4 +1,53 @@
 use super::*;
+use crate::replay::hardware::tests::{assert_decodable_mp4, encoded_samples};
+
+#[test]
+fn replay_snapshot_survives_encoder_and_ring_replacement() {
+    let (encoder, packets) = encoded_samples(&[7000]);
+    let parameters = ReplayParameters::from_encoder(encoder.as_ref(), encoder.time_base()).unwrap();
+    let mut ring = PacketRing::new(Duration::from_secs(30));
+    for packet in packets {
+        ring.push(packet, 7_000_000);
+    }
+    let snapshot = ring.snapshot(None).unwrap();
+    let saved_parameters = parameters.snapshot().unwrap();
+    ring.clear();
+    ring.push(packet(10, true), 8_000_000);
+    drop(parameters);
+    drop(encoder);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replay.mp4");
+    mux_replay(&path, &snapshot, saved_parameters).unwrap();
+    assert_decodable_mp4(&path, &[0], 40);
+}
+
+#[test]
+fn overlapping_saves_share_payloads_without_rebasing_or_consuming_ring_packets() {
+    let (encoder, mut packets) = encoded_samples(&[7000, 7060, 7090]);
+    let mut last = packets.pop().unwrap();
+    last.set_duration(75);
+    let parameters = ReplayParameters::from_encoder(encoder.as_ref(), encoder.time_base()).unwrap();
+    let mut ring = PacketRing::new(Duration::from_secs(30));
+    let payload = packets[0].data().unwrap().as_ptr();
+    for packet in packets {
+        let timestamp = packet.pts().unwrap() * 1000;
+        ring.push(packet, timestamp);
+    }
+    let early = ring.snapshot(None).unwrap();
+    ring.push(last, 7_090_000);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replay.mp4");
+    mux_replay(&path, &early, parameters.snapshot().unwrap()).unwrap();
+    assert_decodable_mp4(&path, &[0, 60], 100);
+
+    let later = ring.snapshot(Some(Duration::from_millis(10))).unwrap();
+    let first = later.packets().next().unwrap();
+    assert_eq!(first.data().unwrap().as_ptr(), payload);
+    assert_eq!(first.pts(), Some(7000));
+    assert_eq!(later.duration, Duration::from_millis(90));
+    mux_replay(&path, &later, parameters).unwrap();
+    assert_decodable_mp4(&path, &[0, 60, 90], 165);
+}
 
 #[test]
 fn derives_bitrate_from_capture_size() {
@@ -36,8 +85,9 @@ fn duration_eviction_preserves_a_decodable_keyframe() {
     ring.push(packet(10, true), 2_000_000);
     ring.push(packet(10, false), 4_000_000);
 
-    assert_eq!(ring.packets.front().unwrap().timestamp_micros, 2_000_000);
-    assert!(ring.packets.front().unwrap().packet.is_key());
+    let snapshot = ring.snapshot(None).unwrap();
+    assert_eq!(snapshot.packets().count(), 2);
+    assert!(snapshot.packets().next().unwrap().is_key());
     assert_eq!(ring.buffered_duration(), Duration::from_secs(2));
 }
 
@@ -46,12 +96,15 @@ fn byte_eviction_advances_to_the_next_keyframe() {
     let mut ring = PacketRing::new(Duration::from_secs(30));
     ring.set_max_bytes(25);
     ring.push(packet(10, true), 0);
+    let early = ring.snapshot(None).unwrap();
     ring.push(packet(10, false), 1_000_000);
     ring.push(packet(10, true), 2_000_000);
 
-    assert_eq!(ring.packets.len(), 1);
+    let latest = ring.snapshot(None).unwrap();
+    assert_eq!(latest.packets().count(), 1);
     assert_eq!(ring.bytes, 10);
-    assert!(ring.packets.front().unwrap().packet.is_key());
+    assert!(latest.packets().next().unwrap().is_key());
+    assert_eq!(early.packets().next().unwrap().size(), 10);
 }
 
 #[test]
@@ -62,16 +115,17 @@ fn oversized_gop_discards_interframes_until_the_next_keyframe() {
     ring.push(packet(10, false), 1_000_000);
     ring.push(packet(10, false), 2_000_000);
 
-    assert!(ring.packets.is_empty());
+    assert!(ring.snapshot(None).is_none());
     assert_eq!(ring.bytes, 0);
 
     ring.push(packet(10, true), 3_000_000);
-    assert_eq!(ring.packets.len(), 1);
-    assert!(ring.packets.front().unwrap().packet.is_key());
+    let snapshot = ring.snapshot(None).unwrap();
+    assert_eq!(snapshot.packets().count(), 1);
+    assert!(snapshot.packets().next().unwrap().is_key());
 }
 
 #[test]
-fn packets_for_duration_slices_from_nearest_keyframe() {
+fn snapshot_slices_from_nearest_keyframe() {
     let mut ring = PacketRing::new(Duration::from_secs(30));
     // Keyframe at 0s, P-frames at 1s, 2s
     ring.push(packet(10, true), 0);
@@ -81,21 +135,18 @@ fn packets_for_duration_slices_from_nearest_keyframe() {
     ring.push(packet(10, true), 3_000_000);
     ring.push(packet(10, false), 4_000_000);
 
-    // Request last 2 seconds (from 4s cutoff is 2s, nearest keyframe at or before 2s is at 0s)
-    let (packets, duration) = ring.packets_for_duration(Some(Duration::from_secs(2)));
-    assert_eq!(packets.len(), 5);
-    assert_eq!(duration, Duration::from_secs(4));
+    let longer = ring.snapshot(Some(Duration::from_secs(2))).unwrap();
+    assert_eq!(longer.packets().count(), 5);
+    assert_eq!(longer.duration, Duration::from_secs(4));
 
-    // Request last 1 second (from 4s cutoff is 3s, keyframe is at 3s)
-    let (packets, duration) = ring.packets_for_duration(Some(Duration::from_secs(1)));
-    assert_eq!(packets.len(), 2);
-    assert!(packets[0].is_key());
-    assert_eq!(duration, Duration::from_secs(1));
+    let shorter = ring.snapshot(Some(Duration::from_secs(1))).unwrap();
+    assert_eq!(shorter.packets().count(), 2);
+    assert!(shorter.packets().next().unwrap().is_key());
+    assert_eq!(shorter.duration, Duration::from_secs(1));
 
-    // Request None returns all packets
-    let (packets, duration) = ring.packets_for_duration(None);
-    assert_eq!(packets.len(), 5);
-    assert_eq!(duration, Duration::from_secs(4));
+    let full = ring.snapshot(None).unwrap();
+    assert_eq!(full.packets().count(), 5);
+    assert_eq!(full.duration, Duration::from_secs(4));
 }
 
 #[test]
@@ -106,15 +157,13 @@ fn set_duration_evicts_older_packets() {
     ring.push(packet(10, true), 20_000_000);
     ring.push(packet(10, false), 25_000_000);
 
-    assert_eq!(ring.packets.len(), 4);
     assert_eq!(ring.buffered_duration(), Duration::from_secs(25));
 
-    // Lower duration to 10s: cutoff from 25s is 15s. Retain keyframe at or before 15s is at 0s.
-    // But if we lower duration to 5s: cutoff from 25s is 20s. Keyframe at 20s is retained!
     ring.set_duration(Duration::from_secs(5));
-    assert_eq!(ring.packets.len(), 2);
-    assert_eq!(ring.packets.front().unwrap().timestamp_micros, 20_000_000);
-    assert!(ring.packets.front().unwrap().packet.is_key());
+    let snapshot = ring.snapshot(None).unwrap();
+    assert_eq!(snapshot.packets().count(), 2);
+    assert_eq!(snapshot.duration, Duration::from_secs(5));
+    assert!(snapshot.packets().next().unwrap().is_key());
 }
 
 fn tagged_window(address: &str, title: &str, focus_history_id: i64) -> TaggedWindow {

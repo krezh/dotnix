@@ -1,6 +1,8 @@
 //! Molt without its window: what it reads and runs, and what each screen knows and shows, for any
 //! front end to draw.
 
+#![forbid(unsafe_code)]
+
 pub mod activation;
 pub mod build;
 pub mod cache;

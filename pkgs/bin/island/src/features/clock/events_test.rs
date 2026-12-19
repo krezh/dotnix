@@ -180,4 +180,46 @@ fn takes_tags_out_of_descriptions() {
         plain("Agenda:<br>1. <b>Plan</b><br/>2. Review &amp; ship"),
         "Agenda:\n1. Plan\n2. Review & ship"
     );
+    assert_eq!(
+        plain("Team&#8217;s sync &mdash; 10&#x2013;11 &amp;#8217; &apos;ok&apos; &unknown;"),
+        "Team’s sync &mdash; 10–11 &#8217; 'ok' &unknown;"
+    );
+    assert_eq!(plain("Broken &#99999999; and &#x; and &tail"), "Broken &#99999999; and &#x; and &tail");
+}
+
+#[test]
+fn reads_conference_links_and_tentative_free_flags() {
+    let feed = "BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:rfc-conf
+SUMMARY:Design sync
+DTSTART:20261201T100000Z
+DTEND:20261201T110000Z
+CONFERENCE;VALUE=URI;FEATURE=VIDEO:https://meet.example.com/design
+STATUS:TENTATIVE
+TRANSP:TRANSPARENT
+END:VEVENT
+BEGIN:VEVENT
+UID:teams
+SUMMARY:Teams call
+DTSTART:20261202T100000Z
+DTEND:20261202T110000Z
+CONFERENCE;VALUE=URI:tel:+123456789
+X-MICROSOFT-SKYPETEAMSMEETINGURL:https://teams.microsoft.com/l/meetup-join/abc
+END:VEVENT
+END:VCALENDAR";
+    let now = Utc.with_ymd_and_hms(2026, 11, 30, 13, 35, 0).unwrap();
+    let all = occurrences(feed, window(), now).unwrap();
+    let conf = all.iter().find(|each| each.uid == "rfc-conf").unwrap();
+    assert_eq!(conf.link.as_deref(), Some("https://meet.example.com/design"));
+    assert!(conf.tentative);
+    assert!(conf.free);
+
+    let teams = all.iter().find(|each| each.uid == "teams").unwrap();
+    assert_eq!(
+        teams.link.as_deref(),
+        Some("https://teams.microsoft.com/l/meetup-join/abc")
+    );
+    assert!(!teams.tentative);
+    assert!(!teams.free);
 }

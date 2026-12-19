@@ -184,6 +184,11 @@ pub struct BarWidget {
     pub holds_press: bool,
     /// Shown in a droplet of its own split off the bar, rather than in the bar.
     pub droplet: bool,
+    /// What its droplet shows while it rests over a fullscreen window; empty, its leading mark.
+    pub rest: Vec<Part>,
+    /// What it says, so its droplet resting there opens again when it changes; by default, its
+    /// words, marks and colors.
+    pub says: Option<u64>,
     /// Names its picture, so the island carries it across when the same key shows somewhere
     /// else, such as in a menu's row of icons.
     pub mark: Option<String>,
@@ -212,6 +217,8 @@ impl BarWidget {
             on_scroll: None,
             holds_press: false,
             droplet: false,
+            rest: Vec::new(),
+            says: None,
             mark: None,
             icons: None,
             drip: None,
@@ -325,6 +332,21 @@ impl BarWidget {
 
     pub fn droplet(mut self) -> Self {
         self.droplet = true;
+        self
+    }
+
+    /// What its droplet shows in place of its parts while it rests over a fullscreen window.
+    pub fn rests_as(mut self, part: Part) -> Self {
+        self.rest.push(part);
+        self
+    }
+
+    /// Its droplet resting over a fullscreen window opens again only when `news` changes, not
+    /// whenever its words or marks do, as for progress that moves all the time.
+    pub fn says(mut self, news: impl std::hash::Hash) -> Self {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        news.hash(&mut hasher);
+        self.says = Some(std::hash::Hasher::finish(&hasher));
         self
     }
 }

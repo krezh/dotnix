@@ -73,6 +73,7 @@
         "Mod+Shift+S" = run "${chomp} --replay save";
         "Alt+Print" = run "${chomp} --mode image-window";
         "Mod+K" = run "${shell} toggle keybinds";
+        "Mod+I" = run "${shell} reach toggle";
 
         "Alt+Tab" = run "${shell} open switcher next";
         "Alt+Shift+Tab" = run "${shell} open switcher prev";

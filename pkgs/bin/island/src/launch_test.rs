@@ -1,4 +1,29 @@
-use super::{parse_exec, web_link};
+#![forbid(unsafe_code)]
+
+use std::{path::Path, process::Stdio};
+
+use rustix::process::{Pid, getsid};
+
+use super::{Launch, detached_command, parse_exec, web_link};
+
+#[test]
+fn direct_launch_starts_a_session_not_just_a_process_group() {
+    let launch = Launch {
+        id: "session-test".into(),
+        name: "session-test".into(),
+        argv: vec!["cat".into()],
+        directory: Some("/".into()),
+    };
+    // Keep the child alive until wait closes its input.
+    let mut child = detached_command(&launch, Path::new("cat"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = Pid::from_child(&child);
+    let session = getsid(Some(pid));
+    assert!(child.wait().unwrap().success());
+    assert_eq!(session, Ok(pid));
+}
 
 #[test]
 fn opens_only_web_links() {

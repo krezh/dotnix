@@ -1,10 +1,14 @@
 //! Waves of colored light drifting across a scene that may span several screens, each of which
 //! draws its own part.
 
+#![forbid(unsafe_code)]
+
+use bytemuck::must_cast_slice;
+
 use super::{
     backdrop::{SCENE, bind, fill, pipeline, uniform},
     drift::Drift,
-    renderer::{Gpu, bytes},
+    renderer::Gpu,
 };
 use crate::{
     math::color,
@@ -265,7 +269,7 @@ impl Waves {
         look: &WavesLook,
     ) {
         self.queue
-            .write_buffer(&self.uniform, 0, bytes(&look.uniform()));
+            .write_buffer(&self.uniform, 0, must_cast_slice(&look.uniform()));
         let load = ground.map_or(wgpu::LoadOp::Load, |ground| {
             let [r, g, b, a] = ground.map(f64::from);
             wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a })
@@ -312,9 +316,10 @@ impl Clearing {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
         let told = uniform(device, NUMBERS);
-        gpu.queue.write_buffer(&told, 0, bytes(&look.uniform()));
+        gpu.queue
+            .write_buffer(&told, 0, must_cast_slice(&look.uniform()));
         let boxes = uniform(device, 8);
-        gpu.queue.write_buffer(&boxes, 0, bytes(&written));
+        gpu.queue.write_buffer(&boxes, 0, must_cast_slice(&written));
         let resources = [
             told.as_entire_binding(),
             wgpu::BindingResource::TextureView(picture),

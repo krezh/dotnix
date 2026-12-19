@@ -2,8 +2,10 @@
 //! graphics card where it can: reading it into memory holds up every screen until all the card is
 //! doing is done, which shows as a stutter.
 
+#![forbid(unsafe_code)]
+
 use std::{
-    os::fd::AsRawFd,
+    os::fd::AsFd,
     time::{Duration, Instant},
 };
 
@@ -24,7 +26,7 @@ use wayland_protocols::ext::{
         ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
     },
     image_copy_capture::v1::client::{
-        ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
+        ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
         ext_image_copy_capture_manager_v1::{ExtImageCopyCaptureManagerV1, Options},
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
@@ -35,9 +37,12 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 };
 
 use crate::{
-    dmabuf::{self, Formats, SharedBuffer},
-    share::{self, Image, Shared},
-    shm::Buffer,
+    share::{
+        self, Image,
+        dmabuf::{self, Formats, Offer},
+        frame::{Captured, Pending, Target, Update},
+        shm::Buffer,
+    },
     wake,
 };
 
@@ -59,14 +64,6 @@ pub enum Pixels {
     Mapped(Buffer),
 }
 
-/// What a screen is copied into.
-enum Target {
-    /// Until the compositor says whether it takes it.
-    Offered(Shared),
-    Shared(SharedBuffer),
-    Mapped(Buffer),
-}
-
 #[derive(Default)]
 struct Taking {
     size: Option<(u32, u32)>,
@@ -75,22 +72,30 @@ struct Taking {
     ready: bool,
     /// It could not be copied on the graphics card, so it goes through memory.
     unshared: bool,
+    offer: Option<Offer>,
     target: Option<Target>,
-    frame: Option<ExtImageCopyCaptureFrameV1>,
+    frame: Option<Pending>,
+    captured: Option<Captured>,
     at: Option<Duration>,
-    taken: bool,
     over: bool,
+}
+
+fn discard_stale<T>(
+    pending: &mut Option<T>,
+    size: (u32, u32),
+    size_of: impl FnOnce(&T) -> (u32, u32),
+) {
+    pending.take_if(|target| size_of(target) != size);
 }
 
 impl Taking {
     /// The copy did not work out: tried again through memory, if that was not it already.
-    fn failed(&mut self) {
-        if let Some(frame) = self.frame.take() {
-            frame.destroy();
-        }
-        match self.target.take() {
-            Some(Target::Offered(_) | Target::Shared(_)) => self.unshared = true,
-            _ => self.over = true,
+    fn failed(&mut self, shared: bool) {
+        self.at = None;
+        if shared {
+            self.unshared = true;
+        } else {
+            self.over = true;
         }
     }
 
@@ -107,21 +112,11 @@ impl Taking {
             return;
         };
         if let Some(dmabuf) = dmabuf.filter(|_| !self.unshared) {
-            let made = dmabuf::usable(&self.shared_formats).find_map(|(fourcc, modifiers)| {
-                Some((fourcc, share::make(size, fourcc, modifiers)?))
+            self.offer = dmabuf::usable(&self.shared_formats).find_map(|(fourcc, modifiers)| {
+                let shared = share::make(size, fourcc, modifiers)?;
+                Offer::new(dmabuf, handle, index, shared, fourcc)
             });
-            if let Some((fourcc, shared)) = made {
-                let params = dmabuf.create_params(handle, index);
-                dmabuf::add(&params, &shared);
-                // Asked rather than told, as a refusal would otherwise end the connection the
-                // lock is on.
-                params.create(
-                    size.0 as i32,
-                    size.1 as i32,
-                    fourcc,
-                    zwp_linux_buffer_params_v1::Flags::empty(),
-                );
-                self.target = Some(Target::Offered(shared));
+            if self.offer.is_some() {
                 return;
             }
             self.unshared = true;
@@ -137,14 +132,18 @@ impl Taking {
     }
 
     fn shot(self) -> Option<Shot> {
-        let size = self.size?;
-        let pixels = match self.target.filter(|_| self.taken)? {
-            Target::Shared(buffer) => {
-                share::wait_written(&buffer.shared.fd);
-                Pixels::Shared(buffer.shared.image.clone())
+        let (size, pixels) = match self.captured? {
+            Captured::Shared(written) => {
+                let size = written.size();
+                match written.import_once() {
+                    Ok(image) => (size, Pixels::Shared(image)),
+                    Err(error) => {
+                        warn!("cannot use captured screen on the graphics card: {error}");
+                        return None;
+                    }
+                }
             }
-            Target::Mapped(buffer) => Pixels::Mapped(buffer),
-            Target::Offered(_) => return None,
+            Captured::Mapped(buffer) => (buffer.size(), Pixels::Mapped(buffer)),
         };
         Some(Shot {
             size,
@@ -175,25 +174,15 @@ impl Dispatch<ZwpLinuxBufferParamsV1, usize> for Shots {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use zwp_linux_buffer_params_v1::Event;
         let taking = &mut shots.taking[*index];
-        match event {
-            Event::Created { buffer } => match taking.target.take() {
-                Some(Target::Offered(shared)) => {
-                    taking.target = Some(Target::Shared(SharedBuffer { shared, buffer }));
-                }
-                other => {
-                    buffer.destroy();
-                    taking.target = other;
-                }
-            },
-            Event::Failed => {
+        match Offer::event(&mut taking.offer, params, event, taking.size) {
+            Some(Ok(buffer)) => taking.target = Some(Target::Shared(buffer)),
+            Some(Err(())) => {
                 debug!("the compositor takes no image on the graphics card");
-                taking.failed();
+                taking.failed(true);
             }
-            _ => {}
+            None => {}
         }
-        params.destroy();
     }
 
     event_created_child!(Shots, ZwpLinuxBufferParamsV1, [
@@ -213,7 +202,12 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, usize> for Shots {
         use ext_image_copy_capture_session_v1::Event;
         let taking = &mut shots.taking[*index];
         match event {
-            Event::BufferSize { width, height } => taking.size = Some((width, height)),
+            Event::BufferSize { width, height } => {
+                let next = (width, height);
+                taking.size = Some(next);
+                discard_stale(&mut taking.offer, next, Offer::size);
+                discard_stale(&mut taking.target, next, Target::size);
+            }
             Event::ShmFormat {
                 format: WEnum::Value(format),
             } => taking.formats.push(format),
@@ -231,31 +225,21 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, usize> for Shots {
 impl Dispatch<ExtImageCopyCaptureFrameV1, usize> for Shots {
     fn event(
         shots: &mut Self,
-        _: &ExtImageCopyCaptureFrameV1,
+        proxy: &ExtImageCopyCaptureFrameV1,
         event: <ExtImageCopyCaptureFrameV1 as Proxy>::Event,
         index: &usize,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use ext_image_copy_capture_frame_v1::Event;
         let taking = &mut shots.taking[*index];
-        match event {
-            Event::PresentationTime {
-                tv_sec_hi,
-                tv_sec_lo,
-                tv_nsec,
-            } => {
-                let seconds = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
-                taking.at = Some(Duration::new(seconds, tv_nsec));
-            }
-            Event::Ready => {
-                taking.taken = true;
+        let shared = taking.frame.as_ref().is_some_and(Pending::shared);
+        match Pending::event(&mut taking.frame, proxy, event) {
+            Some(Update::Presented(at)) => taking.at = Some(at),
+            Some(Update::Ready(captured)) => {
+                taking.captured = Some(captured);
                 taking.over = true;
             }
-            Event::Failed { reason } => {
-                debug!(?reason, "a screen could not be captured");
-                taking.failed();
-            }
+            Some(Update::Failed) => taking.failed(shared),
             _ => {}
         }
     }
@@ -305,23 +289,19 @@ fn attempt(
             .map_err(|error| error.to_string())?;
         for (index, (_, session)) in sessions.iter().enumerate() {
             let taking = &mut shots.taking[index];
-            if !taking.ready || taking.frame.is_some() || taking.over {
+            if !taking.ready || taking.frame.is_some() || taking.offer.is_some() || taking.over {
                 continue;
             }
             if taking.target.is_none() {
                 taking.aim(&shm, dmabuf.as_ref(), index, &handle);
             }
-            let buffer = match &taking.target {
-                Some(Target::Shared(shared)) => &shared.buffer,
-                Some(Target::Mapped(mapped)) => &mapped.buffer,
-                Some(Target::Offered(_)) | None => continue,
-            };
-            let (width, height) = taking.size.unwrap_or_default();
-            let frame = session.create_frame(&handle, index);
-            frame.attach_buffer(buffer);
-            frame.damage_buffer(0, 0, width as i32, height as i32);
-            frame.capture();
-            taking.frame = Some(frame);
+            if let Some(target) = taking.target.take() {
+                let shared = matches!(target, Target::Shared(_));
+                taking.frame = Pending::start(target, session, &handle, index);
+                if taking.frame.is_none() {
+                    taking.failed(shared);
+                }
+            }
         }
         conn.flush().map_err(|error| error.to_string())?;
         if shots.taking.iter().all(|taking| taking.over) {
@@ -330,12 +310,10 @@ fn attempt(
         let Some(read) = queue.prepare_read() else {
             continue;
         };
-        wake::wait(read, woken.as_raw_fd(), Some(until))?;
+        wake::wait(read, woken.as_fd(), Some(until))?;
     }
     for taking in &mut shots.taking {
-        if let Some(frame) = taking.frame.take() {
-            frame.destroy();
-        }
+        taking.frame = None;
     }
     for (source, session) in sessions {
         session.destroy();
@@ -343,3 +321,7 @@ fn attempt(
     }
     Ok(shots.taking.into_iter().map(Taking::shot).collect())
 }
+
+#[cfg(test)]
+#[path = "shot_test.rs"]
+mod tests;

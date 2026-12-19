@@ -1,6 +1,11 @@
 //! `island screensaver`: plays until something is touched or the session is locked.
 
-use std::{sync::mpsc, time::Duration};
+use std::{
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
 
 use futures::channel::mpsc::unbounded;
 use tracing::{error, info, warn};
@@ -33,6 +38,16 @@ pub fn run(args: Vec<String>) -> i32 {
             1
         }
     }
+}
+
+/// Plays the screensaver from another process of island's, as being idle does.
+pub fn start() -> std::io::Result<Child> {
+    Command::new("/proc/self/exe")
+        .arg0("island")
+        .arg("screensaver")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
 }
 
 fn play() -> Result<(), String> {

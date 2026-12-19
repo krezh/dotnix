@@ -1,4 +1,30 @@
+#![forbid(unsafe_code)]
+
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use rustix::{
+    event::{PollFd, poll},
+    io::{self, Errno},
+    time::{ClockId, DynamicClockId, Timespec, clock_gettime_dynamic},
+};
+
+/// Round up to a whole millisecond without overflowing a signed poll timeout.
+pub fn poll_timeout(left: Duration) -> Timespec {
+    let millis = left.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128);
+    Timespec::try_from(Duration::from_millis(millis as u64)).unwrap()
+}
+
+/// Poll once even at the deadline, so a zero timeout still checks readiness.
+pub fn poll_until(fds: &mut [PollFd<'_>], deadline: Instant) -> io::Result<usize> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match poll(fds, Some(&poll_timeout(left))) {
+            Err(Errno::INTR) => continue,
+            Ok(0) if Instant::now() < deadline => continue,
+            result => return result,
+        }
+    }
+}
 
 /// The inverse of `seconds()`; anything before the epoch is the epoch.
 pub fn at(seconds: i64) -> SystemTime {
@@ -17,20 +43,13 @@ pub fn millis(time: SystemTime) -> i64 {
     })
 }
 
-/// What `clock` tells, as `clock_gettime` names it.
+/// A named Linux clock. A compositor's descriptor-backed clock ID is not ours to borrow.
 pub fn read_clock(clock: libc::clockid_t) -> Option<Duration> {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
+    let id = match clock {
+        libc::CLOCK_TAI => DynamicClockId::Tai,
+        _ => DynamicClockId::Known(ClockId::try_from(clock).ok()?),
     };
-    // `now` lives past the call, and the clock is only read.
-    if unsafe { libc::clock_gettime(clock, &raw mut now) } != 0 {
-        return None;
-    }
-    Some(Duration::new(
-        u64::try_from(now.tv_sec).ok()?,
-        u32::try_from(now.tv_nsec).ok()?,
-    ))
+    clock_gettime_dynamic(id).ok()?.try_into().ok()
 }
 
 /// `at`, gone by or yet to come, since the machine started: the same in every process.

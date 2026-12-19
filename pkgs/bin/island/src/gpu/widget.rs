@@ -114,6 +114,8 @@ pub struct Drawn {
     pub drip: Option<(f32, Drip)>,
     /// Its icons and texts, for the lock screen to take them along.
     pub pieces: Vec<Piece>,
+    /// Where the first flowing part ends (sprite count, right edge) when there are several.
+    pub lead: Option<(usize, f32)>,
     drawings: usize,
 }
 
@@ -306,11 +308,16 @@ impl Layout<'_> {
                     false,
                 ));
         }
+        let mut flowing = 0usize;
+        let mut first_lead = None;
         for part in &widget.parts {
             if Self::flows(part) {
                 let part_width = self.width_of(part, style);
                 let from = drawn.sprites.len();
                 self.part(part, at, style, drawn);
+                if flowing == 0 {
+                    first_lead = Some((drawn.sprites.len(), at + part_width));
+                }
                 if let (Some(key), Part::Picture(picture, side)) = (&widget.mark, part) {
                     drawn.marks.push(Mark {
                         key: key.clone(),
@@ -322,9 +329,13 @@ impl Layout<'_> {
                     });
                 }
                 at += part_width + gap;
+                flowing += 1;
             } else {
                 self.overlay(part, x, width, drawn);
             }
+        }
+        if flowing > 1 && drawn.lead.is_none() && x == 0.0 {
+            drawn.lead = first_lead;
         }
         for sprite in &mut drawn.sprites[first..] {
             if let Some(opacity) = widget.opacity {

@@ -20,6 +20,7 @@ pub fn status(workspaces: Option<&Snapshot>, features: &Features) -> Report {
         title: Some(format!("island {}{on}", env!("CARGO_PKG_VERSION"))),
         changed: false,
         rows: features.status(),
+        lines: Vec::new(),
     }
 }
 

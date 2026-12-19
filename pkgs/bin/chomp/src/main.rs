@@ -10,16 +10,28 @@
 //! - Configurable appearance
 //! - Multi-monitor support
 
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
+
+#[forbid(unsafe_code)]
 mod capture;
+#[forbid(unsafe_code)]
 mod cli;
+#[forbid(unsafe_code)]
 mod compositor;
+#[forbid(unsafe_code)]
 mod config;
+#[forbid(unsafe_code)]
 mod ocr;
+#[forbid(unsafe_code)]
 mod render;
 mod replay;
+#[forbid(unsafe_code)]
 mod system;
+#[forbid(unsafe_code)]
 mod theme;
+#[forbid(unsafe_code)]
 mod ui;
+#[forbid(unsafe_code)]
 mod upload;
 
 use anyhow::{Context, Result};

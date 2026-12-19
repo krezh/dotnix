@@ -47,6 +47,9 @@ fn value(row: &Row, bars: bool) -> Line {
 
 /// `bars` draws levels as bars, for a terminal; without, they are plain numbers.
 pub fn lines(report: &Report, bars: bool) -> Vec<Line> {
+    if !report.lines.is_empty() {
+        return report.lines.clone();
+    }
     let mut lines = Vec::new();
     if let Some(title) = &report.title {
         let (name, rest) = title.split_once(' ').unwrap_or((title, ""));

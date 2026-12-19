@@ -1,5 +1,7 @@
 //! One island drawn with wgpu: a [`Stage`], its layer surface, and its bar.
 
+#![forbid(unsafe_code)]
+
 use std::{
     any::Any,
     cell::Cell,
@@ -20,7 +22,7 @@ use smithay_client_toolkit::{
 };
 use tracing::debug;
 use uuid::Uuid;
-use wayland_client::{Proxy, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::{
     ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
     wp::idle_inhibit::zv1::client::{
@@ -41,6 +43,7 @@ use super::{
     carry::{Carry, Home, Mark},
     chrome::{self, Action, Chrome},
     damage::Damage,
+    fold,
     glass::Glass,
     laps::Laps,
     menu::{self, Menu},
@@ -50,7 +53,7 @@ use super::{
     panel::{self, BODY, Built, DROP, Easing, MorphText, Shown},
     records,
     renderer::{
-        Chain, Gpu, MERGED_FILL, MERGED_OUTLINE, MERGED_RIM, NO_CHAIN, Presented, Sprite, View,
+        Chain, Gpu, MERGED_FILL, MERGED_OUTLINE, MERGED_RIM, NO_CHAIN, Presented, Sprite, View, Window,
         chain_of, inside,
     },
     rim,
@@ -63,6 +66,7 @@ use crate::{
     bar::{self, DROPDOWN_CHECK, DROPDOWN_CHEVRON, TabStrip, WIDGET_H},
     bar_widget::{Pointer, Press},
     components::measure::Measure,
+    control::Switch,
     components::{
         aura::{Aura, Part as AuraPart},
         badge::{PULSE, pulsed},
@@ -122,6 +126,9 @@ const GAP: Duration = Duration::from_millis(12);
 const SHADOW_BELOW: f32 = 55.0;
 /// How faded a hiding island is before the compositor stops blurring behind it.
 const BLUR_GONE: f32 = 0.35;
+/// The longest the droplets over a fullscreen window take the pointer for one ask, in case the
+/// key that asked is let go unseen.
+const REACH_MOST: Duration = Duration::from_secs(10);
 /// How long after starting, and between panels, the island waits idle before laying out a panel
 /// never yet opened.
 const WARM_AFTER: Duration = Duration::from_secs(3);
@@ -294,11 +301,9 @@ struct Placed {
 }
 
 pub struct Island {
-    /// Goes before the layer it draws on.
-    pub surface: Option<wgpu::Surface<'static>>,
+    window: Window,
     damage: Damage,
     pub stage: Stage,
-    pub layer: LayerSurface,
     pub output: wayland_client::protocol::wl_output::WlOutput,
     /// The last frame's sprites, kept so each frame reuses the allocation.
     frame: Vec<Sprite>,
@@ -410,6 +415,9 @@ pub struct Island {
     panel_at: (f32, f32),
     /// Held while a panel is open, so what it shows keeps being read.
     panel_watch: Option<Box<dyn Any>>,
+    /// Until when the droplets kept over a fullscreen window take the pointer, as while a key is
+    /// held.
+    reach_until: Option<Instant>,
     /// Lay the open panel out again this often, for what moves without new state.
     refresh: Option<Duration>,
     refreshed: Instant,
@@ -461,10 +469,9 @@ impl Island {
     ) -> Self {
         Self {
             stage,
-            layer,
+            window: Window::new(layer),
             output,
             frame: Vec::with_capacity(2048),
-            surface: None,
             damage: Damage::default(),
             blur: None,
             scale,
@@ -531,6 +538,7 @@ impl Island {
             chrome: Vec::new(),
             panel_at: (0.0, 0.0),
             panel_watch: None,
+            reach_until: None,
             refresh: None,
             refreshed: Instant::now(),
             held: None,
@@ -566,6 +574,34 @@ impl Island {
             });
     }
 
+    pub fn layer(&self) -> &LayerSurface {
+        self.window.native()
+    }
+
+    pub fn has_surface(&self) -> bool {
+        self.window.drawing().is_some()
+    }
+
+    pub fn clear_surface(&mut self) {
+        self.window.clear_window();
+    }
+
+    pub fn bind_surface(&mut self, gpu: &Gpu) -> Result<(), String> {
+        let (width, height) = self.buffer_size();
+        let surface = self.window.bind(gpu)?;
+        gpu.configure(surface, width, height);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub fn start_gpu(&mut self, conn: &Connection, size: [f32; 2]) -> Result<Gpu, String> {
+        let (width, height) = self.buffer_size();
+        let (gpu, surface) = self.window.start_gpu(conn, size)?;
+        gpu.configure(surface, width, height);
+        self.dirty = true;
+        Ok(gpu)
+    }
+
     /// `pace` as a whole number of the monitor's frames, so frames drawn at it keep the same place
     /// between the monitor's refreshes instead of drifting across them.
     fn on_beat(&self, pace: Duration) -> Duration {
@@ -595,7 +631,7 @@ impl Island {
             return;
         }
         self.scale = scale;
-        if let (Some(surface), Some(gpu)) = (&self.surface, gpu) {
+        if let (Some(surface), Some(gpu)) = (self.window.drawing(), gpu) {
             let (w, h) = self.buffer_size();
             gpu.configure(surface, w, h);
         }
@@ -621,7 +657,7 @@ impl Island {
         if let Some((viewport, _)) = &self.fractional {
             viewport.set_destination(width as i32, height as i32);
         }
-        if let (Some(surface), Some(gpu)) = (&self.surface, gpu) {
+        if let (Some(surface), Some(gpu)) = (self.window.drawing(), gpu) {
             let (w, h) = self.buffer_size();
             gpu.configure(surface, w, h);
         }
@@ -679,15 +715,16 @@ impl Island {
     }
 
     pub fn feature_live(&mut self, name: &'static str) {
-        if self.stage.fullscreen {
-            return;
-        }
-        tracing::trace!(target: "island::frames", feature = name, "feature live");
         let live = self
             .stage
             .features
             .get(name)
             .map_or(&[][..], |feature| feature.live_widgets());
+        if self.stage.fullscreen && !live.iter().any(|widget| self.stage.perched.contains(widget))
+        {
+            return;
+        }
+        tracing::trace!(target: "island::frames", feature = name, "feature live");
         let mut seen = self.stage.mode == Mode::Collapsed
             || self.stage.morph.layers[COLLAPSED_LAYER].value() > 0.001;
         for widget in live {
@@ -747,8 +784,17 @@ impl Island {
             self.close_menu();
             if !was_fullscreen && self.stage.mode == Mode::Collapsed {
                 self.stage.folding = false;
+                if self.stage.morph.w.value() >= 1.0 || !self.bubble.is_empty() {
+                    self.stage.clearing = true;
+                    self.stage.perched.clear();
+                    self.stage.perches.clear();
+                }
                 self.stage.morph.layers[COLLAPSED_LAYER].retarget(0.0, CONTENT_OUT);
             }
+        } else {
+            self.stage.clearing = false;
+            self.stage.perched.clear();
+            self.stage.perches.clear();
         }
         self.stage.sync_locals(monitor.as_ref());
         self.stage.sync_held();
@@ -789,8 +835,56 @@ impl Island {
         let grouped = self.stage.layout.group.contains(&kind);
         let half = bar::half(spacing);
         let mut w = WidgetCx::new(half, grouped, glyphs, local);
-        let widget = feature.widget(name, &*state, &mut w);
-        let droplet = widget.as_ref().is_some_and(|widget| widget.droplet);
+        let mut widget = feature.widget(name, &*state, &mut w);
+        let asks = widget.as_ref().is_some_and(|widget| widget.droplet);
+        // Over a fullscreen window the island stands as the droplets kept there, so they are drawn
+        // as the bar's own widgets.
+        let perched = asks
+            && self.stage.fullscreen
+            && !self.stage.clearing
+            && self.stage.layout.over_fullscreen.contains(&kind);
+        let moved = if perched {
+            self.stage.perched.insert(name)
+        } else {
+            self.stage.perches.forget(name);
+            self.stage.perched.remove(name)
+        };
+        // The first of them in the layout stands as the island; the rest split off it as droplets
+        // of their own, so a change in which they are can change each one's part.
+        let lead = self
+            .stage
+            .layout
+            .widgets()
+            .find(|Widget(widget)| self.stage.perched.contains(widget));
+        let droplet = asks && lead != Some(kind);
+        if moved {
+            let others: Vec<Widget> = self
+                .stage
+                .layout
+                .widgets()
+                .filter(|other| *other != kind && self.stage.perched.contains(other.0))
+                .collect();
+            for other in others {
+                self.cache.remove(&other);
+            }
+        }
+        // There, it shows whole only for a while after it comes or changes, resting as its glyph.
+        let mut opens = None;
+        let mut closing_text = false;
+        if perched && let Some(shown) = widget.as_mut() {
+            let (open, next) = self.stage.perches.look(name, fold::said(shown), now);
+            opens = next;
+            if !open {
+                if shown.rest.is_empty() && self.stage.perches.reveal(name) > 0.005 {
+                    closing_text = true;
+                } else {
+                    fold::to_glyph(shown);
+                }
+            }
+        }
+        if moved {
+            tracing::debug!(target: "island::frames", widget = name, perched, "perched changed");
+        }
         let nothing = HashMap::new();
         let mut layout = Layout {
             painter,
@@ -803,12 +897,24 @@ impl Island {
             before: self.widget_texts.get(&kind).unwrap_or(&nothing),
             owner: format!("{}-{}", kind.0, self.output.id().protocol_id()),
         };
+        let hover_inset = layout.hover_inset;
         let mut drawn = widget
             .map(|widget| layout.draw(&widget))
             .unwrap_or_default();
+        if closing_text && let Some((_, lead_right)) = drawn.lead {
+            let folded = lead_right + half;
+            drawn.width = folded;
+            if let Some((_, rect)) = &mut drawn.busy {
+                rect[2] = (folded - 2.0 * hover_inset).max(0.0);
+            }
+        }
         self.widget_texts
             .insert(kind, std::mem::take(&mut drawn.texts));
         let redraw_at = w.next_redraw().map(|after| now + after);
+        let redraw_at = match (redraw_at, opens) {
+            (Some(at), Some(opens)) => Some(at.min(opens)),
+            (at, opens) => at.or(opens),
+        };
         let tick = now + self.on_beat(TICK);
         let moving = drawn.moving;
         let redraw_at = if moving {
@@ -841,7 +947,7 @@ impl Island {
             );
             self.stage.droplets.remove(name)
         };
-        if changed {
+        if changed || moved {
             self.stage.sync_held();
         }
     }
@@ -864,7 +970,8 @@ impl Island {
         let spacing = self.stage.layout.spacing;
         self.stage.layout.widgets.iter().filter_map(move |kind| {
             let Widget(name) = *kind;
-            if self.stage.droplets.contains(name) {
+            let kept = !self.stage.fullscreen || self.stage.perched.contains(name);
+            if self.stage.droplets.contains(name) || !kept {
                 return None;
             }
             let rest = self
@@ -950,6 +1057,7 @@ impl Island {
                 .slide(from.layer(), to.layer(), to_tab > from_tab);
         }
         if mode != Mode::Collapsed {
+            self.stage.clearing = false;
             self.menu = None;
             self.awaited = None;
             self.awaited_icon = None;
@@ -1722,6 +1830,7 @@ impl Island {
             .chain(pace)
             .chain(refresh)
             .chain(self.leave_at)
+            .chain(self.reach_until)
             .chain(self.menu_leave_at)
             .chain(self.redraw_at)
             .chain(self.turn.again())
@@ -1746,6 +1855,10 @@ impl Island {
         }
         if self.menu_leave_at.is_some_and(|at| at <= now) {
             self.close_menu();
+        }
+        if self.reach_until.is_some_and(|at| at <= now) {
+            self.reach_until = None;
+            self.dirty = true;
         }
         if self.redraw_at.is_some_and(|at| at <= now) {
             self.redraw_at = None;
@@ -2161,7 +2274,7 @@ impl Island {
         }
 
         self.place_menu(painter);
-        let body = self.body;
+        let mut body = self.body;
         let strength = self.look.shadow;
         let merge = self.merge(radius);
         self.merge = merge;
@@ -2169,9 +2282,21 @@ impl Island {
         let room = (-reach, viewport + reach);
         let open = self.stage.mode != Mode::Collapsed;
         let shaped = self.bar_shaped();
-        let chain = self
+        let mut chain = self
             .bubble
             .chain(body, self.look.bubble, room, (open, shaped), scale);
+        if self.stage.perching() && !chain.is_empty() {
+            let left = chain.iter().fold(body[0], |left, split| left.min(split.x));
+            let right = chain.iter().fold(body[0] + body[2], |right, split| {
+                right.max(split.x + split.width)
+            });
+            let dx = ((viewport - (left + right)) / 2.0 * scale).round() / scale;
+            if dx != 0.0 {
+                body[0] += dx;
+                self.bubble.shift_view(dx, &mut chain);
+            }
+        }
+        self.body = body;
         self.chain = chain_of(&chain);
         self.splits.clone_from(&chain);
         let drip = self.drip.take();
@@ -2232,7 +2357,9 @@ impl Island {
 
         self.content = sprites.len();
         self.row.clear();
-        if self.look.glow > 0.0 && fade > 0.001 && self.aura.is_lit() && !self.stage.hidden() {
+        // Over a fullscreen window only what is kept there shows: no glow and no rims.
+        let whole = !self.stage.hidden() && !self.stage.perching();
+        if self.look.glow > 0.0 && fade > 0.001 && self.aura.is_lit() && whole {
             let reach = merge.as_ref().map_or(body[3], |merge| {
                 (merge.hang[1] + merge.hang[3] - body[1]).max(body[3])
             });
@@ -2261,7 +2388,7 @@ impl Island {
                 });
             }
         }
-        if fade > 0.001 && !self.stage.hidden() {
+        if fade > 0.001 && whole {
             let menu = merge.as_ref().map_or(1.0, |merge| {
                 (1.0 - merge.hang[3] / RIM_MENU_FADE).clamp(0.0, 1.0)
             });
@@ -2294,7 +2421,11 @@ impl Island {
             let shown: Vec<_> = self.shown(false).collect();
             let edge = bar::edge(&self.stage.layout);
             let content = self.bar_width(false);
-            let origin = ((viewport - content) / 2.0 * scale).round() / scale;
+            let origin = if self.stage.perching() {
+                ((body[0] + ((body[2] - content) / 2.0).max(0.0)) * scale).round() / scale
+            } else {
+                ((viewport - content) / 2.0 * scale).round() / scale
+            };
             let start = origin + edge;
             let row = top + ((h - COLLAPSED_H) / 2.0).max(0.0) + (COLLAPSED_H - WIDGET_H) / 2.0;
             let collapsed = self.stage.mode == Mode::Collapsed;
@@ -2307,10 +2438,14 @@ impl Island {
                 let Some(cached) = self.cache.get(kind) else {
                     continue;
                 };
-                let fold = [at, row, at + width, row + WIDGET_H];
+                let fold = if self.stage.perching() {
+                    clip
+                } else {
+                    [at, row, at + width, row + WIDGET_H]
+                };
                 self.row.push((*kind, [at, row, *width, WIDGET_H]));
                 let opacity = fade
-                    * if *rest <= 0.0 {
+                    * if *rest <= 0.0 && !self.stage.perching() {
                         smoothstep(*presence)
                     } else {
                         1.0
@@ -2349,6 +2484,15 @@ impl Island {
                         opacity: drip.opacity * opacity,
                     });
                 }
+                let rev = self.stage.perches.reveal(kind.0);
+                let c1 = (self.stage.perching() && rev < 0.999)
+                    .then(|| cached.drawn.lead)
+                    .flatten();
+                let slide = -(1.0 - rev) * fold::C1_SLIDE;
+                let text_fade = crate::math::smooth(0.0, fold::C1_FADE_END, rev);
+                let text_clip = c1.map(|(_, lead_right)| {
+                    [(at + lead_right).max(clip[0]), clip[1], clip[2], clip[3]]
+                });
                 sprites.extend(
                     cached
                         .drawn
@@ -2360,18 +2504,23 @@ impl Island {
                                 .iter()
                                 .any(|(from, to)| (*from..*to).contains(index))
                         })
-                        .map(|(_, sprite)| {
-                            sprite
+                        .map(|(index, sprite)| match (c1, text_clip) {
+                            (Some((lead_end, _)), Some(text_clip)) if index >= lead_end => sprite
+                                .moved(at + slide, row)
+                                .within(text_clip)
+                                .faded(opacity * text_fade),
+                            _ => sprite
                                 .moved(at, row)
                                 .within(fold)
                                 .within(clip)
-                                .faded(opacity)
+                                .faded(opacity),
                         }),
                 );
                 let turning = sprites.len();
                 for morph in &cached.drawn.morphs {
                     panel::morph_sprites(morph, &mut sprites);
                 }
+                let morph_end = sprites.len();
                 if let Some((busy, rect)) = cached.drawn.busy {
                     let shone = self
                         .bar_beams
@@ -2389,12 +2538,31 @@ impl Island {
                         );
                     }
                 }
-                for sprite in &mut sprites[turning..] {
-                    *sprite = sprite
-                        .moved(at, row)
-                        .within(fold)
-                        .within(clip)
-                        .faded(opacity);
+                match (c1, text_clip) {
+                    (Some(_), Some(text_clip)) => {
+                        for sprite in &mut sprites[turning..morph_end] {
+                            *sprite = sprite
+                                .moved(at + slide, row)
+                                .within(text_clip)
+                                .faded(opacity * text_fade);
+                        }
+                        for sprite in &mut sprites[morph_end..] {
+                            *sprite = sprite
+                                .moved(at, row)
+                                .within(fold)
+                                .within(clip)
+                                .faded(opacity);
+                        }
+                    }
+                    _ => {
+                        for sprite in &mut sprites[turning..] {
+                            *sprite = sprite
+                                .moved(at, row)
+                                .within(fold)
+                                .within(clip)
+                                .faded(opacity);
+                        }
+                    }
                 }
                 at += width;
             }
@@ -2419,7 +2587,19 @@ impl Island {
         self.menu_sprites(painter, gpu, &mut sprites);
         self.carry
             .sprites(&marks, painter, gpu, scale, &mut sprites);
-        self.bubble.sprites(&self.carried, scale, &mut sprites);
+        let perching = self.stage.perching();
+        self.bubble.sprites(
+            &self.carried,
+            scale,
+            |name| {
+                if perching {
+                    self.stage.perches.reveal(name)
+                } else {
+                    1.0
+                }
+            },
+            &mut sprites,
+        );
         self.retip();
         self.tip_sprites(painter, gpu, &mut sprites);
         sprites
@@ -2549,13 +2729,24 @@ impl Island {
             Mode::Open(Panel::Feature(name)) => Some(name),
             _ => None,
         };
+        // Over a fullscreen window only those kept there stand.
+        let fullscreen = self.stage.fullscreen;
         let carried: Vec<(Widget, f32)> = self
             .stage
             .layout
             .widgets()
+            .filter(|Widget(name)| !fullscreen || self.stage.perched.contains(name))
             .filter_map(|kind| {
                 let (drawn, live) = self.carried.get(&kind)?;
-                live.then(|| (kind, (drawn.width + 2.0 * edge).ceil()))
+                live.then(|| {
+                    let width = (drawn.width + 2.0 * edge).ceil();
+                    let width = if fullscreen {
+                        width.max(COLLAPSED_H)
+                    } else {
+                        width
+                    };
+                    (kind, width)
+                })
             })
             .collect();
         let inside: Vec<Widget> = carried
@@ -2570,8 +2761,8 @@ impl Island {
                 })
             })
             .collect();
-        let taken = self.stage.fullscreen || self.stage.stance().centered();
-        let shown = (self.bar_shaped(), taken);
+        let taken = self.stage.hidden() || self.stage.stance().centered();
+        let shown = (self.bar_shaped() || self.perch_shaped(), taken);
         self.bubble
             .aim(&carried, &inside, shown, self.stage.morph.sized);
     }
@@ -2585,9 +2776,18 @@ impl Island {
             && (morph.w.value() - morph.w.target()).abs() < 3.0
     }
 
+    /// Over a fullscreen window as the first droplet kept there, grown to its shape, so the rest
+    /// may split off it.
+    fn perch_shaped(&self) -> bool {
+        let morph = &self.stage.morph;
+        self.stage.perching()
+            && (morph.h.value() - COLLAPSED_H).abs() < 1.5
+            && (morph.w.value() - morph.w.target()).abs() < 3.0
+    }
+
     /// Something needs drawing, and the compositor is ready for it.
     pub fn wants_frame(&self) -> bool {
-        self.dirty && self.configured && self.turn.ready() && self.surface.is_some()
+        self.dirty && self.configured && self.turn.ready() && self.has_surface()
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
@@ -2618,6 +2818,9 @@ impl Island {
             .map_or(Duration::ZERO, |gap| gap.min(MAX_STEP))
             .as_secs_f32();
         self.stage.advance(dt, now);
+        for folded in self.stage.perches.advance(dt, now) {
+            self.cache.remove(&Widget(folded));
+        }
         self.stand.advance(dt, now);
         if self.look.glow > 0.0 {
             let levels = self
@@ -2680,6 +2883,18 @@ impl Island {
         }
         self.carry.advance(dt, now);
         self.bubble.advance(dt, now);
+        if self.stage.clearing
+            && self.stage.morph.w.value() < 1.0
+            && self.stage.morph.h.value() < 1.0
+            && self.stage.morph.layers[COLLAPSED_LAYER].value() <= 0.005
+            && self.bubble.is_empty()
+        {
+            self.stage.clearing = false;
+            self.stage.morph.w.reset(0.0);
+            self.stage.morph.h.reset(0.0);
+            self.cache.clear();
+            self.dirty = true;
+        }
         laps.lap("step");
         self.measure_locals(painter);
         self.forget_unsettled();
@@ -2701,6 +2916,7 @@ impl Island {
         self.sync_droplets();
         self.retarget();
         if self.stage.mode == Mode::Collapsed
+            && !self.stage.hidden()
             && !self.stage.fullscreen
             && !self.stage.held.is_settled()
         {
@@ -2723,7 +2939,7 @@ impl Island {
         let moved = self.sync_layer();
         laps.lap("regions");
         if !self.show(&sprites, gpu, now) && moved {
-            self.layer.commit();
+            self.layer().commit();
         }
         laps.lap("present");
         if let Some(total) = laps.over(SLOW_FRAME) {
@@ -2823,6 +3039,7 @@ impl Island {
             self.beaming.then_some(self.frame_time),
             (self.aura.is_lit()
                 && !self.stage.hidden()
+                && !self.stage.perching()
                 && self.stage.morph.layers[COLLAPSED_LAYER].value() > 0.001)
                 .then_some(TICK),
         ]
@@ -2841,7 +3058,7 @@ impl Island {
     /// Puts `sprites` on the surface, or sets up trying again; whether it went out.
     #[tracing::instrument(level = "trace", skip_all)]
     fn show(&mut self, sprites: &[Sprite], gpu: &Gpu, now: Instant) -> bool {
-        let Some(surface) = &self.surface else {
+        let Some(surface) = self.window.drawing() else {
             return false;
         };
         let view = View {
@@ -2853,7 +3070,7 @@ impl Island {
                 tracing::trace!(
                     target: "island::frames",
                     display = ?self.stage.display,
-                    surface = self.layer.wl_surface().id().protocol_id(),
+                    surface = self.window.surface().id().protocol_id(),
                     "shown"
                 );
                 return true;
@@ -2863,7 +3080,7 @@ impl Island {
                 let (w, h) = self.buffer_size();
                 gpu.configure(surface, w, h);
             }
-            Presented::Lost => self.surface = None,
+            Presented::Lost => self.window.clear_window(),
         }
         self.turn.missed(now);
         false
@@ -2878,7 +3095,7 @@ impl Island {
             return false;
         }
         self.sunk = sunk;
-        self.layer
+        self.layer()
             .set_layer(if sunk { Layer::Top } else { Layer::Overlay });
         tracing::debug!(target: "island::frames", sunk, "layer changed");
         true
@@ -2930,9 +3147,7 @@ impl Island {
         for [x, y, w, h] in &holes {
             region.add(*x, *y, *w, *h);
         }
-        self.layer
-            .wl_surface()
-            .set_input_region(Some(region.wl_region()));
+        self.window.surface().set_input_region(Some(region.wl_region()));
         tracing::trace!(
             target: "island::frames",
             rows = rows.len(),
@@ -3198,6 +3413,20 @@ impl Island {
             .grab(self.menu.as_ref().is_some_and(Menu::is_open))
     }
 
+    /// Lets the droplets kept over a fullscreen window take the pointer, or lets it through them
+    /// again; whether they take it now.
+    pub fn reach(&mut self, switch: Switch) -> bool {
+        let now = Instant::now();
+        let reaching = switch.apply(self.reaching(now));
+        self.reach_until = reaching.then(|| now + REACH_MOST);
+        self.dirty = true;
+        reaching
+    }
+
+    fn reaching(&self, now: Instant) -> bool {
+        self.reach_until.is_some_and(|until| until > now)
+    }
+
     /// Where the pointer reaches it, for covers to leave open.
     pub fn holes(&self) -> Vec<[i32; 4]> {
         let body = self.body.map(|value| value.round() as i32);
@@ -3207,13 +3436,16 @@ impl Island {
                 [left + x, top + y, *w, *h].map(|value| value.round() as i32)
             })
         });
+        let perching = self.stage.perching() && !self.reaching(Instant::now());
         let bubble = self
             .bubble
             .rects()
             .into_iter()
+            .filter(|_| !perching)
             .map(|rect| rect.map(|value| value.round() as i32));
+        // Over a fullscreen window the pointer passes through what is kept there to the window.
         std::iter::once(body)
-            .filter(|_| !self.stage.hidden())
+            .filter(|_| !self.stage.hidden() && !perching)
             .chain(
                 self.menu
                     .as_ref()
@@ -3238,7 +3470,7 @@ impl Island {
             Some(inhibitor) => inhibitor.destroy(),
             None => {
                 self.inhibitor =
-                    Some(manager.create_inhibitor(self.layer.wl_surface(), handle, ()));
+                    Some(manager.create_inhibitor(self.window.surface(), handle, ()));
             }
         }
     }

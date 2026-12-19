@@ -49,7 +49,7 @@ use super::{
     span::span,
 };
 use crate::{
-    gpu::{Beat, EffectState, Gpu, Painter, Scales, Turn, Waves, Woken, drain, refresh_rate, wait},
+    gpu::{EffectState, Gpu, Painter, Scales, Waves, Woken, drain, refresh_rate, wait},
     lock::Clock,
 };
 
@@ -124,20 +124,15 @@ impl App {
         }
         layer.commit();
         let rate = info.as_ref().and_then(refresh_rate).unwrap_or(0);
-        self.screens.push(Screen {
-            position: info
-                .and_then(|info| info.logical_position)
-                .unwrap_or_default(),
+        self.screens.push(Screen::new(
             output,
-            window: None,
             layer,
             fractional,
-            size: (0, 0),
-            scale: scale as f32,
-            turn: Turn::new(),
-            beat: Beat::default(),
-            pace: Pace::new(interval(self.shared.settings.fps, rate), Instant::now()),
-        });
+            info.and_then(|info| info.logical_position)
+                .unwrap_or_default(),
+            scale as f32,
+            Pace::new(interval(self.shared.settings.fps, rate), Instant::now()),
+        ));
     }
 
     /// Opens the graphics device, on the first screen that has a size.
@@ -145,9 +140,7 @@ impl App {
         let Some(screen) = self.screens.iter_mut().find(|screen| screen.size.0 > 0) else {
             return Ok(());
         };
-        let (gpu, surface) = Gpu::new(&self.conn, screen.surface(), [1600.0, 900.0])?;
-        screen.window = Some(surface);
-        screen.fit(&gpu);
+        let gpu = screen.start_gpu(&self.conn, [1600.0, 900.0])?;
         let waves = Waves::new(&gpu);
         self.gpu = Some((gpu, waves));
         Ok(())
@@ -188,9 +181,12 @@ impl App {
         let screens = self.screens.iter();
         screens
             .flat_map(|screen| {
-                let due = screen.turn.ready().then(|| match &screen.window {
-                    Some(_) => screen.pace.due(),
-                    None => Instant::now() + RETRY,
+                let due = screen.turn.ready().then(|| {
+                    if screen.has_window() {
+                        screen.pace.due()
+                    } else {
+                        Instant::now() + RETRY
+                    }
                 });
                 [screen.turn.again(), due]
             })
@@ -298,7 +294,7 @@ impl OutputHandler for App {
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        self.screens.retain(|screen| screen.layer != *layer);
+        self.screens.retain(|screen| screen.layer() != layer);
     }
 
     fn configure(
@@ -309,7 +305,7 @@ impl LayerShellHandler for App {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if let Some(screen) = self.screens.iter_mut().find(|one| one.layer == *layer) {
+        if let Some(screen) = self.screens.iter_mut().find(|one| one.layer() == layer) {
             screen.size = configure.new_size;
             if let Some((gpu, _)) = &self.gpu {
                 screen.fit(gpu);
@@ -583,7 +579,7 @@ pub fn run(
             }
             for screen in &mut app.screens {
                 screen.turn.elapse(now);
-                if screen.window.is_none() {
+                if !screen.has_window() {
                     screen.fit(gpu);
                 }
             }

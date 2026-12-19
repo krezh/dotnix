@@ -1132,6 +1132,7 @@ name = "island"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "bytemuck",
  "chrono",
  "chrono-tz",
  "cosmic-text",
@@ -1141,6 +1142,7 @@ dependencies = [
  "image",
  "libc",
  "libpulse-binding",
+ "memmap2",
  "molt-core",
  "naga",
  "notify",
@@ -1148,6 +1150,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "smithay-client-toolkit",
@@ -1168,6 +1171,7 @@ dependencies = [
  "wayland-sys",
  "wgpu",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -3069,6 +3073,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs",
+ "raw-window-handle",
  "rustix",
  "scoped-tls",
  "smallvec",

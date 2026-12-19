@@ -114,36 +114,24 @@ fn mode_palette_intro_scales_from_its_center() {
     let style = crate::config::ModeSelectConfig::default()
         .resolve(crate::theme::ThemeName::Catppuccin.palette());
     let keybinds = crate::config::KeybindsConfig::default();
-    let mut entering = vec![0; 1000 * 700 * 4];
-    let mut settled = vec![0; 1000 * 700 * 4];
+    let mut entering = ImageSurface::create(Format::ARgb32, 1000, 700).unwrap();
+    let mut settled = ImageSurface::create(Format::ARgb32, 1000, 700).unwrap();
 
-    renderer
-        .render_mode_select(
-            &mut entering,
-            &keybinds,
-            &style,
-            false,
-            true,
-            None,
-            false,
-            None,
-            0.0,
-        )
-        .unwrap();
-    renderer
-        .render_mode_select(
-            &mut settled,
-            &keybinds,
-            &style,
-            false,
-            true,
-            None,
-            false,
-            None,
-            1.0,
-        )
-        .unwrap();
+    let palette = |intro_progress| Overlay::Palette {
+        keybinds: &keybinds,
+        style: &style,
+        is_recording: false,
+        supports_window_capture: true,
+        replay_status: None,
+        replay_configured: false,
+        hovered_action: None,
+        intro_progress,
+    };
+    renderer.render(&mut entering, palette(0.0)).unwrap();
+    renderer.render(&mut settled, palette(1.0)).unwrap();
 
+    let entering = entering.data().unwrap();
+    let settled = settled.data().unwrap();
     let entering_max_alpha = entering.chunks_exact(4).map(|pixel| pixel[3]).max();
     let settled_max_alpha = settled.chunks_exact(4).map(|pixel| pixel[3]).max();
     assert_eq!(entering_max_alpha, settled_max_alpha);
@@ -261,7 +249,7 @@ fn mode_palette_renders_with_active_replay_app() {
     let style = crate::config::ModeSelectConfig::default()
         .resolve(crate::theme::ThemeName::Catppuccin.palette());
     let keybinds = crate::config::KeybindsConfig::default();
-    let mut buffer = vec![0; 1000 * 700 * 4];
+    let mut buffer = ImageSurface::create(Format::ARgb32, 1000, 700).unwrap();
 
     let status = ReplayStatus {
         state: ServiceState::Buffering,
@@ -272,17 +260,113 @@ fn mode_palette_renders_with_active_replay_app() {
         ..Default::default()
     };
 
-    let result = renderer.render_mode_select(
+    let result = renderer.render(
         &mut buffer,
-        &keybinds,
-        &style,
-        false,
-        true,
-        Some(&status),
-        true,
-        None,
-        1.0,
+        Overlay::Palette {
+            keybinds: &keybinds,
+            style: &style,
+            is_recording: false,
+            supports_window_capture: true,
+            replay_status: Some(&status),
+            replay_configured: true,
+            hovered_action: None,
+            intro_progress: 1.0,
+        },
     );
     assert!(result.is_ok());
-    assert!(buffer.iter().any(|&byte| byte != 0));
+    assert!(buffer.data().unwrap().iter().any(|&byte| byte != 0));
+}
+
+#[test]
+fn reused_surface_restores_the_selection_and_preserves_row_padding() {
+    let renderer = Renderer::new(32, 24, RenderConfig::default());
+    let stride = 32 * 4 + 16;
+    let mut surface = ImageSurface::create_for_data(
+        vec![0x5a; stride * 24],
+        Format::ARgb32,
+        32,
+        24,
+        stride as i32,
+    )
+    .unwrap();
+    let mut pixels = vec![0x5a; 131 * 24];
+    for row in pixels.chunks_exact_mut(131) {
+        for pixel in row[..128].as_chunks_mut::<4>().0 {
+            *pixel = [255, 0, 0, 0];
+        }
+    }
+    let image = CapturedImage::new(
+        pixels,
+        32,
+        24,
+        131,
+        crate::capture::buffer::PixelFormat::Xbgr8888,
+    )
+    .unwrap();
+    let dimmed = crate::render::dim_argb(&image, 0.5);
+    let selection = Selection::from_rect(Rect::new(-4, 4, 20, 16));
+    let hud = SelectionHud {
+        purpose: SelectionPurpose::Screenshot,
+        to_clipboard: false,
+        visible: false,
+    };
+    let frozen = FrozenFrame {
+        image: &image,
+        dimmed: Some(&dimmed),
+    };
+    let inside = 12 * stride + 4 * 4;
+    let outside = 12 * stride + 26 * 4;
+    for frame in [
+        Some(frozen),
+        Some(FrozenFrame {
+            dimmed: None,
+            ..frozen
+        }),
+        None,
+    ] {
+        renderer
+            .render(
+                &mut surface,
+                Overlay::Selection {
+                    selection: &selection,
+                    frozen: frame,
+                    hud,
+                },
+            )
+            .unwrap();
+        let slot = surface.data().unwrap();
+        if let Some(frame) = frame {
+            assert_eq!(&slot[inside..inside + 4], &[0, 0, 255, 255]);
+            let channel = if frame.dimmed.is_some() { 128 } else { 127 };
+            assert_eq!(&slot[outside..outside + 4], &[0, 0, channel, 255]);
+        } else {
+            assert_eq!(&slot[inside..inside + 4], &[0; 4]);
+            assert_eq!(&slot[outside..outside + 4], &[0, 0, 0, 128]);
+        }
+        for row in slot.chunks_exact(stride) {
+            assert_eq!(&row[32 * 4..], &[0x5a; 16]);
+        }
+    }
+}
+
+#[test]
+fn renderer_rejects_stale_size_and_incompatible_pixel_format() {
+    let mut surface = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
+    let mut renderer = Renderer::new(1920, 1080, RenderConfig::default());
+    let hud = SelectionHud {
+        purpose: SelectionPurpose::Screenshot,
+        to_clipboard: false,
+        visible: false,
+    };
+    let selection = Selection::new();
+    let overlay = || Overlay::Selection {
+        selection: &selection,
+        frozen: None,
+        hud,
+    };
+    assert!(renderer.render(&mut surface, overlay()).is_err());
+    renderer.resize(64, 64);
+    let mut alpha = ImageSurface::create(Format::A8, 64, 64).unwrap();
+    assert!(renderer.render(&mut alpha, overlay()).is_err());
+    renderer.render(&mut surface, overlay()).unwrap();
 }

@@ -13,8 +13,10 @@ smithay-client-toolkit = { version = "0.21", default-features = false, features 
 ] }
 cairo-rs = { version = "0.22", features = ["png"] }
 image = "0.25"
-nix = { version = "0.32", features = ["fs", "mman", "signal", "process", "socket"] }
+memmap2 = "0.9.12"
+nix = { version = "0.32", features = ["fs", "poll", "signal", "socket", "time", "user"] }
 anyhow = "1.0"
+arrayvec = "0.7.9"
 clap = { version = "4.5", features = ["derive"] }
 clap_complete = "4.5"
 calloop = "0.14"

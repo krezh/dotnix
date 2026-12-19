@@ -10,10 +10,9 @@ use std::{
 };
 
 use super::{
-    jelly,
-    mascot::{Body, Mood, Pose},
+    mascot::{Body, Mood, Pose, jelly},
     runtime::Held,
-    session::{Activity, Request},
+    sessions::session::{Activity, Request},
     settings::Mascot,
     state::{Provider, Source, State},
 };

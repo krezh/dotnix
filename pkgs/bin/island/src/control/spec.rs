@@ -125,6 +125,16 @@ pub const CORE: &[Command] = &[
         examples: &[],
     },
     Command {
+        name: "reach",
+        about: "Let the droplets kept over a fullscreen window take the pointer, as while a key is held",
+        group: Group::Panels,
+        takes: Takes::Forms {
+            forms: SWITCH,
+            bare: None,
+        },
+        examples: &["island ctl reach on", "island ctl reach off"],
+    },
+    Command {
         name: "log",
         about: "Change what is logged until island restarts",
         group: Group::System,

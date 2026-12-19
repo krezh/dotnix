@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use super::pixel::blit;
 use super::selection::{Rect, Selection};
 use super::{ModePaletteLayout, PaletteAction, ReplayPaletteState};
+use crate::capture::CapturedImage;
 use crate::config::FontWeight;
 
 /// The frozen screen a selection is drawn on.
@@ -14,9 +15,8 @@ use crate::config::FontWeight;
 /// rectangles instead of blending the whole screen each frame.
 #[derive(Clone, Copy)]
 pub struct FrozenFrame<'a> {
-    pub pixels: &'a [u8],
-    pub dimmed: Option<&'a [u8]>,
-    pub stride: i32,
+    pub image: &'a CapturedImage,
+    pub dimmed: Option<&'a CapturedImage>,
 }
 /// Operation represented by the region-selection overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +32,24 @@ pub struct SelectionHud {
     pub purpose: SelectionPurpose,
     pub to_clipboard: bool,
     pub visible: bool,
+}
+
+pub enum Overlay<'a> {
+    Palette {
+        keybinds: &'a crate::config::KeybindsConfig,
+        style: &'a crate::config::ModeSelectConfig,
+        is_recording: bool,
+        supports_window_capture: bool,
+        replay_status: Option<&'a crate::replay::ReplayStatus>,
+        replay_configured: bool,
+        hovered_action: Option<PaletteAction>,
+        intro_progress: f64,
+    },
+    Selection {
+        selection: &'a Selection,
+        frozen: Option<FrozenFrame<'a>>,
+        hud: SelectionHud,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -198,10 +216,70 @@ impl Renderer {
         }
     }
 
-    /// Renders the bounded mode palette with a centered pop-in entrance.
-    pub fn render_mode_select(
+    pub fn resize(&mut self, width: i32, height: i32) {
+        if self.width != width || self.height != height {
+            self.width = width;
+            self.height = height;
+            self.cached_text.borrow_mut().take();
+        }
+    }
+
+    pub fn render(&self, surface: &mut ImageSurface, overlay: Overlay<'_>) -> Result<()> {
+        anyhow::ensure!(
+            surface.format() == Format::ARgb32
+                && surface.width() == self.width
+                && surface.height() == self.height,
+            "Expected a {}x{} ARGB32 overlay surface",
+            self.width,
+            self.height
+        );
+        if let Overlay::Selection {
+            selection,
+            frozen: Some(frame),
+            ..
+        } = &overlay
+        {
+            let stride = surface.stride() as usize;
+            let mut pixels = surface.data().context("Failed to access overlay pixels")?;
+            self.blit_frozen(&mut pixels, stride, *frame, selection.get_selection());
+        }
+
+        let ctx = CairoContext::new(&*surface).context("Failed to create Cairo context")?;
+        match overlay {
+            Overlay::Palette {
+                keybinds,
+                style,
+                is_recording,
+                supports_window_capture,
+                replay_status,
+                replay_configured,
+                hovered_action,
+                intro_progress,
+            } => self.draw_mode_select(
+                &ctx,
+                keybinds,
+                style,
+                is_recording,
+                supports_window_capture,
+                replay_status,
+                replay_configured,
+                hovered_action,
+                intro_progress,
+            )?,
+            Overlay::Selection {
+                selection,
+                frozen,
+                hud,
+            } => {
+                self.draw_selection(&ctx, selection, frozen, hud)?;
+            }
+        }
+        ctx.status().context("Failed to render overlay")
+    }
+
+    fn draw_mode_select(
         &self,
-        buffer: &mut [u8],
+        ctx: &CairoContext,
         keybinds: &crate::config::KeybindsConfig,
         style: &crate::config::ModeSelectConfig,
         is_recording: bool,
@@ -211,18 +289,6 @@ impl Renderer {
         hovered_action: Option<PaletteAction>,
         intro_progress: f64,
     ) -> Result<()> {
-        let stride = self.width * 4;
-        let surface = unsafe {
-            ImageSurface::create_for_data_unsafe(
-                buffer.as_mut_ptr(),
-                Format::ARgb32,
-                self.width,
-                self.height,
-                stride,
-            )?
-        };
-        let ctx = CairoContext::new(&surface).context("Failed to create Cairo context")?;
-
         ctx.set_operator(cairo::Operator::Source);
         ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0);
         ctx.paint()?;
@@ -257,7 +323,7 @@ impl Renderer {
         ctx.translate(center_x, center_y);
         ctx.scale(scale, scale);
         ctx.translate(-center_x, -center_y);
-        self.draw_rounded_rectangle(&ctx, bounds.x, bounds.y, bounds.width, bounds.height, 14.0)?;
+        self.draw_rounded_rectangle(ctx, bounds.x, bounds.y, bounds.width, bounds.height, 14.0)?;
         ctx.set_source_rgba(
             background.r,
             background.g,
@@ -313,7 +379,7 @@ impl Renderer {
                 );
             }
             let max_heading_width = (bounds.width - 32.0).max(1.0);
-            let display_text = truncate_to_width(&ctx, &replay_text, max_heading_width)?;
+            let display_text = truncate_to_width(ctx, &replay_text, max_heading_width)?;
             ctx.move_to(bounds.x + 16.0, layout.replay_heading_y + 13.0);
             ctx.show_text(&display_text)?;
         }
@@ -343,7 +409,7 @@ impl Renderer {
                 (false, false) => 0.78,
             };
             self.draw_rounded_rectangle(
-                &ctx,
+                ctx,
                 item.rect.x,
                 item.rect.y,
                 item.rect.width,
@@ -450,7 +516,7 @@ impl Renderer {
             let keycap_y = item.rect.y + (item.rect.height - keycap_h) / 2.0;
 
             if shifted {
-                self.draw_rounded_rectangle(&ctx, cur_x, keycap_y, shift_w, keycap_h, 4.0)?;
+                self.draw_rounded_rectangle(ctx, cur_x, keycap_y, shift_w, keycap_h, 4.0)?;
                 ctx.set_source_rgba(
                     background.r,
                     background.g,
@@ -493,7 +559,7 @@ impl Renderer {
                 cur_x += shift_w + keycaps_gap;
             }
 
-            self.draw_rounded_rectangle(&ctx, cur_x, keycap_y, key_w, keycap_h, 4.0)?;
+            self.draw_rounded_rectangle(ctx, cur_x, keycap_y, key_w, keycap_h, 4.0)?;
             ctx.set_source_rgba(
                 background.r,
                 background.g,
@@ -559,11 +625,6 @@ impl Renderer {
             }
         }
         ctx.restore()?;
-        ctx.target().flush();
-        drop(ctx);
-        surface.flush();
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-
         Ok(())
     }
 
@@ -593,72 +654,38 @@ impl Renderer {
         Ok(())
     }
 
-    /// Renders the selection overlay directly to the provided buffer with zero-copy optimization.
-    pub fn render_to_buffer(
+    fn blit_frozen(
         &self,
-        selection: &Selection,
         buffer: &mut [u8],
+        stride: usize,
+        frame: FrozenFrame<'_>,
+        rect: Option<Rect>,
+    ) {
+        blit(
+            buffer,
+            stride,
+            frame.dimmed.unwrap_or(frame.image),
+            Rect::new(0, 0, self.width, self.height),
+        );
+        // Restore only the selected rectangle from the undimmed original.
+        if frame.dimmed.is_some() {
+            if let Some(rect) = rect.and_then(|r| self.clamp_to_surface(r)) {
+                blit(buffer, stride, frame.image, rect);
+            }
+        }
+    }
+
+    fn draw_selection(
+        &self,
+        ctx: &CairoContext,
+        selection: &Selection,
         frozen: Option<FrozenFrame<'_>>,
         hud: SelectionHud,
     ) -> Result<()> {
-        let stride = self.width * 4;
-
-        // Check if we have a selection to avoid dimming that area
-        let selection_rect = selection.get_rect().filter(|r| r.width > 0 && r.height > 0);
-
-        // Step 1: Complete frozen buffer copy ENTIRELY before creating Cairo surface.
-        //
-        // A pre-dimmed copy of the frozen screen turns the dim into two rectangle
-        // copies — the dimmed screen, then the selected region restored from the
-        // undimmed original — instead of a full-screen alpha blend on every frame.
-        let (has_frozen, dim_is_baked) = match frozen {
-            Some(frame) => {
-                blit(
-                    buffer,
-                    stride as usize,
-                    frame.dimmed.unwrap_or(frame.pixels),
-                    frame.stride as usize,
-                    Rect::new(0, 0, self.width, self.height),
-                );
-
-                if frame.dimmed.is_some() {
-                    if let Some(rect) = selection_rect.and_then(|r| self.clamp_to_surface(r)) {
-                        blit(
-                            buffer,
-                            stride as usize,
-                            frame.pixels,
-                            frame.stride as usize,
-                            rect,
-                        );
-                    }
-                }
-
-                (true, frame.dimmed.is_some())
-            }
-            None => (false, false),
-        };
-
-        // Step 2: Ensure ALL memcpy operations are complete with compiler barrier
-        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-
-        // Step 3: Now create Cairo surface - buffer is guaranteed complete
-        // SAFETY: The buffer's lifetime is tied to the surface's usage within this function.
-        // Buffer is fully populated at this point.
-        let surface = unsafe {
-            ImageSurface::create_for_data_unsafe(
-                buffer.as_mut_ptr(),
-                Format::ARgb32,
-                self.width,
-                self.height,
-                stride,
-            )?
-        };
-
-        let ctx = CairoContext::new(&surface).context("Failed to create Cairo context")?;
-
-        if has_frozen && dim_is_baked {
+        let selection_rect = selection.get_selection();
+        if frozen.is_some_and(|frame| frame.dimmed.is_some()) {
             // The dim is already in the pixels; only the border and label remain.
-        } else if has_frozen {
+        } else if frozen.is_some() {
             if let Some(rect) = selection_rect {
                 ctx.save()?;
 
@@ -681,7 +708,7 @@ impl Renderer {
                     self.height
                 );
             } else {
-                self.with_operator(&ctx, cairo::Operator::Over, |ctx| {
+                self.with_operator(ctx, cairo::Operator::Over, |ctx| {
                     ctx.set_source_rgba(0.0, 0.0, 0.0, self.config.dim_opacity);
                     ctx.paint()?;
                     Ok(())
@@ -689,13 +716,13 @@ impl Renderer {
             }
         } else {
             if let Some(rect) = selection_rect {
-                self.with_operator(&ctx, cairo::Operator::Source, |ctx| {
+                self.with_operator(ctx, cairo::Operator::Source, |ctx| {
                     ctx.set_source_rgba(0.0, 0.0, 0.0, self.config.dim_opacity);
                     ctx.paint()?;
                     Ok(())
                 })?;
 
-                self.with_operator(&ctx, cairo::Operator::Clear, |ctx| {
+                self.with_operator(ctx, cairo::Operator::Clear, |ctx| {
                     self.clear_area(ctx, rect)
                 })?;
 
@@ -706,7 +733,7 @@ impl Renderer {
                     self.height
                 );
             } else {
-                self.with_operator(&ctx, cairo::Operator::Source, |ctx| {
+                self.with_operator(ctx, cairo::Operator::Source, |ctx| {
                     ctx.set_source_rgba(0.0, 0.0, 0.0, self.config.dim_opacity);
                     ctx.paint()?;
                     Ok(())
@@ -715,20 +742,11 @@ impl Renderer {
         }
 
         if let Some(rect) = selection.get_rect() {
-            self.draw_selection_border(&ctx, rect)?;
+            self.draw_selection_border(ctx, rect)?;
         }
         if hud.visible {
-            self.draw_selection_hud(&ctx, hud)?;
+            self.draw_selection_hud(ctx, hud)?;
         }
-
-        // Ensure all drawing operations are complete and flushed to the buffer
-        // This is critical to prevent tearing
-        ctx.target().flush();
-        drop(ctx);
-        surface.flush();
-
-        // Force synchronization point - ensure all operations completed
-        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 
         Ok(())
     }

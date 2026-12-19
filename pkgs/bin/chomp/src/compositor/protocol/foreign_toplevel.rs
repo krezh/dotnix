@@ -5,6 +5,8 @@
 //! the compositor's own IPC reports for it.
 
 use anyhow::{Context, Result};
+use nix::sys::time::TimeValLike;
+use nix::time::{ClockId, clock_gettime};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop, event_created_child,
     globals::GlobalListContents,
@@ -27,7 +29,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
 
-use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer, dmabuf_modifier};
+use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer};
 use crate::replay::hardware::HardwareFrame;
 
 /// Formats the encoder can take, best first.
@@ -62,6 +64,7 @@ impl Constraints {
 
 #[derive(Default)]
 struct FrameState {
+    active: Option<ExtImageCopyCaptureFrameV1>,
     ready: bool,
     failed: Option<WEnum<FailureReason>>,
     y_inverted: bool,
@@ -164,12 +167,20 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, ()> for CaptureState {
 impl Dispatch<ExtImageCopyCaptureFrameV1, ()> for CaptureState {
     fn event(
         state: &mut Self,
-        _proxy: &ExtImageCopyCaptureFrameV1,
+        proxy: &ExtImageCopyCaptureFrameV1,
         event: ext_image_copy_capture_frame_v1::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
+        if !state
+            .frame
+            .active
+            .as_ref()
+            .is_some_and(|current| current == proxy)
+        {
+            return;
+        }
         match event {
             ext_image_copy_capture_frame_v1::Event::Transform { transform } => {
                 state.frame.y_inverted =
@@ -315,23 +326,31 @@ impl ForeignToplevelCapture {
             size.1
         );
         let (format, modifiers) = constraints
-            .format()
-            .context("The compositor offered no DMA-BUF format the encoder takes")?
-            .clone();
-        let modifier = dmabuf_modifier(hardware);
-        anyhow::ensure!(
-            modifiers.contains(&modifier),
-            "The compositor does not take DMA-BUF modifier {modifier:#x}"
-        );
+            .formats
+            .iter()
+            .find(|(format, _)| hardware.matches_drm_fourcc(*format))
+            .context("The compositor no longer offers the encoder's DMA-BUF format")?;
+        for (_, plane) in hardware.dmabuf().planes() {
+            anyhow::ensure!(
+                modifiers.contains(&plane.modifier),
+                "The compositor does not take DMA-BUF modifier {:#x}",
+                plane.modifier
+            );
+        }
 
+        let (width, height) = size;
+        let damage_width = i32::try_from(width).context("Toplevel width exceeds i32")?;
+        let damage_height = i32::try_from(height).context("Toplevel height exceeds i32")?;
         let session = &self.session.as_ref().context("No capture session")?.session;
         let qh = self.event_queue.handle();
-        let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, format)?;
+        let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, *format)?;
         let frame = session.create_frame(&qh, ());
-        self.state.frame = FrameState::default();
-        let (width, height) = size;
+        self.state.frame = FrameState {
+            active: Some(frame.clone()),
+            ..FrameState::default()
+        };
         frame.attach_buffer(&buffer);
-        frame.damage_buffer(0, 0, width as i32, height as i32);
+        frame.damage_buffer(0, 0, damage_width, damage_height);
         frame.capture();
         let result = (|| {
             dispatch_until(
@@ -361,9 +380,11 @@ impl ForeignToplevelCapture {
             };
             Ok((timestamp, self.state.frame.y_inverted))
         })();
+        self.state.frame.active = None;
         frame.destroy();
         buffer.destroy();
         params.destroy();
+        let _ = self.event_queue.flush();
         if result.is_err() {
             self.close();
         }
@@ -419,13 +440,9 @@ impl Drop for ForeignToplevelCapture {
 }
 
 fn monotonic_micros() -> Result<i64> {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-    anyhow::ensure!(status == 0, "Failed to read the monotonic clock");
-    Ok(now.tv_sec * 1_000_000 + now.tv_nsec / 1_000)
+    let now =
+        clock_gettime(ClockId::CLOCK_MONOTONIC).context("Failed to read the monotonic clock")?;
+    Ok(now.num_microseconds())
 }
 
 #[cfg(test)]

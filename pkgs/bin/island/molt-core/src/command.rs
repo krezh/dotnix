@@ -7,11 +7,25 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::{
+    io::Errno,
+    process::{
+        Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, getpgid, kill_process_group,
+        test_kill_process_group, waitid,
+    },
+};
+
 pub const CANCELLED: &str = "operation cancelled";
 
 const TERMINATION_GRACE: Duration = Duration::from_millis(500);
-const SIGTERM: i32 = 15;
-const SIGKILL: i32 = 9;
+const REAP_GRACE: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KillOutcome {
+    Signaled,
+    Lost,
+    Failed,
+}
 
 #[derive(Clone, Copy)]
 pub struct OutputLimits {
@@ -30,10 +44,6 @@ struct RunOptions<'a> {
     timeout: Duration,
     limits: OutputLimits,
     input: Option<&'a [u8]>,
-}
-
-unsafe extern "C" {
-    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 pub fn run(
@@ -123,49 +133,55 @@ fn run_inner(
     if let Some(input) = input {
         let mut stdin = child.stdin.take().ok_or("failed to open command stdin")?;
         if let Err(error) = stdin.write_all(input) {
-            terminate_and_discard(&mut child, stdout_reader, stderr_reader);
+            terminate_and_discard(child, stdout_reader, stderr_reader);
             return Err(format!("failed to write {name} stdin: {error}"));
         }
     }
 
     let started = Instant::now();
-    let mut status = None;
+    let mut leader_exited = false;
     // Short commands finish within milliseconds; start polling fast and back off to 50 ms.
     let mut poll = Duration::from_millis(1);
-    let status = loop {
+    loop {
         while let Ok(line) = line_receiver.try_recv() {
             stderr_line(&line);
         }
         if cancellation.load(Ordering::Relaxed) {
-            terminate_and_discard(&mut child, stdout_reader, stderr_reader);
+            terminate_and_discard(child, stdout_reader, stderr_reader);
             return Err(CANCELLED.to_owned());
         }
         if started.elapsed() >= timeout {
-            terminate_and_discard(&mut child, stdout_reader, stderr_reader);
+            terminate_and_discard(child, stdout_reader, stderr_reader);
             return Err(format!(
                 "{name} timed out after {} seconds",
                 timeout.as_secs()
             ));
         }
-        if status.is_none() {
-            match child.try_wait() {
-                Ok(Some(exit_status)) => status = Some(exit_status),
-                Ok(None) => {}
+        if !leader_exited {
+            match observe_leader(&child) {
+                Ok(LeaderState::Exited) => leader_exited = true,
+                Ok(LeaderState::Running) => {}
+                Ok(LeaderState::Lost) => {
+                    discard_readers(stdout_reader, stderr_reader);
+                    return Err(format!(
+                        "failed while waiting for {name}: child process was reaped externally"
+                    ));
+                }
                 Err(error) => {
-                    terminate_and_discard(&mut child, stdout_reader, stderr_reader);
+                    terminate_and_discard(child, stdout_reader, stderr_reader);
                     return Err(format!("failed while waiting for {name}: {error}"));
                 }
             }
         }
-        if let Some(exit_status) = status
-            && stdout_reader.is_finished()
-            && stderr_reader.is_finished()
-        {
-            break exit_status;
+        if leader_exited && stdout_reader.is_finished() && stderr_reader.is_finished() {
+            break;
         }
         thread::sleep(poll);
         poll = (poll * 2).min(Duration::from_millis(50));
-    };
+    }
+    let status = child
+        .wait()
+        .map_err(|error| format!("failed while waiting for {name}: {error}"))?;
 
     let stdout = stdout_reader
         .join()
@@ -298,37 +314,179 @@ fn push_tail(tail: &mut VecDeque<u8>, bytes: &[u8], limit: usize) {
     tail.extend(bytes.iter().copied());
 }
 
-fn terminate(child: &mut Child) {
-    let Ok(process_group) = i32::try_from(child.id()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return;
-    };
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaderState {
+    Running,
+    Exited,
+    Lost,
+}
 
-    signal_group(process_group, SIGTERM);
+fn child_pid(child: &Child) -> Option<Pid> {
+    i32::try_from(child.id()).ok().and_then(Pid::from_raw)
+}
+
+fn classify_waitid(result: Result<Option<WaitIdStatus>, Errno>) -> Result<LeaderState, Errno> {
+    match result {
+        Ok(Some(_)) => Ok(LeaderState::Exited),
+        Ok(None) => Ok(LeaderState::Running),
+        Err(Errno::CHILD) => Ok(LeaderState::Lost),
+        Err(error) => Err(error),
+    }
+}
+
+fn observe_leader(child: &Child) -> Result<LeaderState, Errno> {
+    let Some(pid) = child_pid(child) else {
+        return Ok(LeaderState::Lost);
+    };
+    loop {
+        match waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        ) {
+            Err(Errno::INTR) => continue,
+            other => return classify_waitid(other),
+        }
+    }
+}
+
+fn leader_is_owned(state: Result<LeaderState, Errno>) -> bool {
+    matches!(state, Ok(LeaderState::Running | LeaderState::Exited))
+}
+
+fn group_is_gone(process_group: Pid) -> bool {
+    matches!(test_kill_process_group(process_group), Err(Errno::SRCH))
+}
+
+fn other_group_member_present(leader: Pid) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return true;
+        };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+            .and_then(Pid::from_raw)
+        else {
+            continue;
+        };
+        if pid == leader {
+            continue;
+        }
+        match getpgid(Some(pid)) {
+            Ok(pgid) if pgid == leader => return true,
+            Ok(_) | Err(Errno::SRCH) => continue,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn only_zombie_leader_remains(child: &Child, process_group: Pid) -> bool {
+    observe_leader(child) == Ok(LeaderState::Exited)
+        && !other_group_member_present(process_group)
+        && observe_leader(child) == Ok(LeaderState::Exited)
+}
+
+fn signal_for_termination(child: &mut Child) -> KillOutcome {
+    let Some(process_group) = child_pid(child) else {
+        return match child.kill() {
+            Ok(()) => KillOutcome::Signaled,
+            Err(_) => KillOutcome::Failed,
+        };
+    };
+    if !leader_is_owned(observe_leader(child)) {
+        return KillOutcome::Lost;
+    }
+
+    match kill_process_group(process_group, Signal::TERM) {
+        Ok(()) => {}
+        Err(Errno::SRCH) => {
+            if !leader_is_owned(observe_leader(child)) {
+                return KillOutcome::Lost;
+            }
+            return match child.kill() {
+                Ok(()) => KillOutcome::Signaled,
+                Err(_) => KillOutcome::Failed,
+            };
+        }
+        Err(_) => return KillOutcome::Failed,
+    }
     let deadline = Instant::now() + TERMINATION_GRACE;
+    let mut delay = Duration::from_millis(5);
     while Instant::now() < deadline {
-        let _ = child.try_wait();
-        if !signal_group(process_group, 0) {
+        if group_is_gone(process_group) {
+            return KillOutcome::Signaled;
+        }
+        if only_zombie_leader_remains(child, process_group) {
             break;
         }
-        thread::sleep(Duration::from_millis(20));
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(20));
     }
-    signal_group(process_group, SIGKILL);
-    let _ = child.wait();
+    if !leader_is_owned(observe_leader(child)) {
+        return KillOutcome::Lost;
+    }
+    match kill_process_group(process_group, Signal::KILL) {
+        Ok(()) => KillOutcome::Signaled,
+        Err(Errno::SRCH) => KillOutcome::Lost,
+        Err(_) => KillOutcome::Failed,
+    }
 }
 
-fn signal_group(process_group: i32, signal: i32) -> bool {
-    // Negative PIDs address the process group created by `process_group(0)`.
-    unsafe { kill(-process_group, signal) == 0 }
+fn reap_after_abort(mut child: Child, outcome: KillOutcome) {
+    match outcome {
+        KillOutcome::Signaled => {
+            let deadline = Instant::now() + REAP_GRACE;
+            let mut delay = Duration::from_millis(1);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => return,
+                    Ok(None) => {}
+                }
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                if remaining.is_zero() {
+                    break;
+                }
+                thread::sleep(delay.min(remaining));
+                delay = (delay * 2).min(Duration::from_millis(20));
+            }
+            let _ = thread::Builder::new()
+                .name("molt-reap".to_owned())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+        }
+        KillOutcome::Lost | KillOutcome::Failed => {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = thread::Builder::new()
+                    .name("molt-reap".to_owned())
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+            }
+        }
+    }
 }
 
-fn terminate_and_discard(
-    child: &mut Child,
+fn terminate(mut child: Child) {
+    let outcome = signal_for_termination(&mut child);
+    reap_after_abort(child, outcome);
+}
+
+fn discard_readers(
     stdout: thread::JoinHandle<std::io::Result<BoundedOutput>>,
     stderr: thread::JoinHandle<std::io::Result<Vec<u8>>>,
 ) {
-    terminate(child);
     let deadline = Instant::now() + Duration::from_millis(100);
     while (!stdout.is_finished() || !stderr.is_finished()) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
@@ -341,114 +499,15 @@ fn terminate_and_discard(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn captures_output_and_stderr_lines() {
-        let cancellation = AtomicBool::new(false);
-        let mut lines = Vec::new();
-        let output = run(
-            Command::new("sh").args(["-c", "printf output; printf 'one\\ntwo\\n' >&2"]),
-            "fixture",
-            &cancellation,
-            Duration::from_secs(2),
-            OutputLimits {
-                stdout: 1024,
-                stderr: 1024,
-            },
-            |line| lines.push(line.to_owned()),
-            |stderr| String::from_utf8_lossy(stderr).trim().to_owned(),
-        )
-        .unwrap();
-        assert_eq!(output.stdout, b"output");
-        assert_eq!(lines, ["one", "two"]);
-    }
-
-    #[test]
-    fn cancellation_terminates_descendants() {
-        let cancellation = AtomicBool::new(true);
-        let started = Instant::now();
-        let error = run(
-            Command::new("sh").args(["-c", "sleep 30 & wait"]),
-            "fixture",
-            &cancellation,
-            Duration::from_secs(2),
-            OutputLimits {
-                stdout: 1024,
-                stderr: 1024,
-            },
-            |_| {},
-            |_| String::new(),
-        )
-        .unwrap_err();
-        assert_eq!(error, CANCELLED);
-        assert!(started.elapsed() < Duration::from_secs(2));
-    }
-
-    #[test]
-    fn bounds_stdout_and_keeps_the_stderr_tail() {
-        let cancellation = AtomicBool::new(false);
-        let error = run(
-            Command::new("sh").args(["-c", "printf 12345; printf 'discard-this-tail' >&2; exit 1"]),
-            "fixture",
-            &cancellation,
-            Duration::from_secs(2),
-            OutputLimits {
-                stdout: 4,
-                stderr: 4,
-            },
-            |_| {},
-            |stderr| String::from_utf8_lossy(stderr).to_string(),
-        )
-        .unwrap_err();
-        assert!(error.ends_with("tail"));
-
-        let error = run(
-            Command::new("sh").args(["-c", "printf 12345"]),
-            "fixture",
-            &cancellation,
-            Duration::from_secs(2),
-            OutputLimits {
-                stdout: 4,
-                stderr: 4,
-            },
-            |_| {},
-            |_| String::new(),
-        )
-        .unwrap_err();
-        assert!(error.contains("stdout exceeded the 4-byte limit"));
-    }
-
-    #[test]
-    fn carriage_returns_write_over_their_line() {
-        let stderr = b"Fetching from Git remotes: origin\ngit: ssh: Could not resolve hostname x: Name or service not known      \rgit: \nError: Git process failed\r\n\nPlease check\n";
-        assert_eq!(
-            terminal_text(stderr),
-            "Fetching from Git remotes: origin\ngit: ssh: Could not resolve hostname x: Name or service not known\nError: Git process failed\n\nPlease check"
-        );
-        assert_eq!(terminal_text(b"50%\r100%\rok"), "ok0%");
-    }
-
-    #[test]
-    fn timeout_applies_after_the_leader_exits() {
-        let cancellation = AtomicBool::new(false);
-        let started = Instant::now();
-        let error = run(
-            Command::new("sh").args(["-c", "sleep 2 &"]),
-            "fixture",
-            &cancellation,
-            Duration::from_millis(100),
-            OutputLimits {
-                stdout: 1024,
-                stderr: 1024,
-            },
-            |_| {},
-            |_| String::new(),
-        )
-        .unwrap_err();
-        assert!(error.contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
+fn terminate_and_discard(
+    child: Child,
+    stdout: thread::JoinHandle<std::io::Result<BoundedOutput>>,
+    stderr: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+) {
+    terminate(child);
+    discard_readers(stdout, stderr);
 }
+
+#[cfg(test)]
+#[path = "command_test.rs"]
+mod tests;

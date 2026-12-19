@@ -6,6 +6,7 @@
 
 use std::{
     fs,
+    marker::PhantomData,
     os::unix::{fs::MetadataExt, io::AsRawFd},
     path::{Path, PathBuf},
     thread,
@@ -239,23 +240,47 @@ fn monitors(connectors: &[Connector]) -> Vec<Screen> {
         .collect()
 }
 
-const I2C_RDWR: libc::c_ulong = 0x0707;
+const I2C_RDWR: libc::Ioctl = 0x0707;
 const I2C_M_RD: u16 = 0x0001;
 const I2C_ADDR_EDID: u16 = 0x50;
 const I2C_ADDR_DDC: u16 = 0x37;
 
 #[repr(C)]
-struct I2cMsg {
+struct I2cMsg<'a> {
     addr: u16,
     flags: u16,
     len: u16,
     buf: *mut u8,
+    _borrow: PhantomData<&'a mut [u8]>,
+}
+
+impl<'a> I2cMsg<'a> {
+    fn write(addr: u16, bytes: &'a mut [u8]) -> Option<Self> {
+        Some(Self {
+            addr,
+            flags: 0,
+            len: u16::try_from(bytes.len()).ok()?,
+            buf: bytes.as_mut_ptr(),
+            _borrow: PhantomData,
+        })
+    }
+
+    fn read(addr: u16, bytes: &'a mut [u8]) -> Option<Self> {
+        Some(Self {
+            flags: I2C_M_RD,
+            ..Self::write(addr, bytes)?
+        })
+    }
 }
 
 #[repr(C)]
-struct I2cRdwrIoctlData {
-    msgs: *mut I2cMsg,
+struct I2cRdwrIoctlData<'a> {
+    msgs: *mut I2cMsg<'a>,
     nmsgs: u32,
+}
+
+fn transfer_succeeded(result: libc::c_int, expected: libc::c_int) -> Option<()> {
+    (result == expected).then_some(())
 }
 
 struct DdcDevice {
@@ -294,49 +319,33 @@ impl DdcDevice {
         Some(edid)
     }
 
-    fn transfer(&self, msgs: &mut [I2cMsg]) -> Option<()> {
+    fn transfer<const N: usize>(&self, mut msgs: [I2cMsg<'_>; N]) -> Option<()> {
+        const { assert!(N > 0 && N <= 42, "I2C_RDWR_IOCTL_MAX_MSGS") };
         let mut data = I2cRdwrIoctlData {
             msgs: msgs.as_mut_ptr(),
-            nmsgs: msgs.len() as u32,
+            nmsgs: N as u32,
         };
-        (unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_RDWR, &mut data) } >= 0).then_some(())
+        // Each message keeps its entire buffer exclusively borrowed until the ioctl returns.
+        #[expect(unsafe_code)]
+        let result = unsafe { libc::ioctl(self.file.as_raw_fd(), I2C_RDWR, &raw mut data) };
+        transfer_succeeded(result, N as libc::c_int)
     }
 
     fn transfer_edid(&self, offset: u8, buf: &mut [u8]) -> Option<()> {
         let mut reg = [offset];
-        self.transfer(&mut [
-            I2cMsg {
-                addr: I2C_ADDR_EDID,
-                flags: 0,
-                len: 1,
-                buf: reg.as_mut_ptr(),
-            },
-            I2cMsg {
-                addr: I2C_ADDR_EDID,
-                flags: I2C_M_RD,
-                len: buf.len() as u16,
-                buf: buf.as_mut_ptr(),
-            },
+        self.transfer([
+            I2cMsg::write(I2C_ADDR_EDID, &mut reg)?,
+            I2cMsg::read(I2C_ADDR_EDID, buf)?,
         ])
     }
 
     fn get_brightness(&mut self) -> Option<(u16, u16)> {
         self.wait_before_command();
-        let cmd = [0x51, 0x82, 0x01, BRIGHTNESS, 0xAC];
-        self.transfer(&mut [I2cMsg {
-            addr: I2C_ADDR_DDC,
-            flags: 0,
-            len: cmd.len() as u16,
-            buf: cmd.as_ptr() as *mut u8,
-        }])?;
+        let mut cmd = [0x51, 0x82, 0x01, BRIGHTNESS, 0xAC];
+        self.transfer([I2cMsg::write(I2C_ADDR_DDC, &mut cmd)?])?;
         thread::sleep(Duration::from_millis(40));
         let mut resp = [0u8; 11];
-        self.transfer(&mut [I2cMsg {
-            addr: I2C_ADDR_DDC,
-            flags: I2C_M_RD,
-            len: resp.len() as u16,
-            buf: resp.as_mut_ptr(),
-        }])?;
+        self.transfer([I2cMsg::read(I2C_ADDR_DDC, &mut resp)?])?;
         self.last_command = Some(Instant::now());
         if resp[2] != 0x02 || resp[3] != 0x00 || resp[4] != BRIGHTNESS {
             return None;
@@ -354,13 +363,8 @@ impl DdcDevice {
         self.wait_before_command();
         let [hi, lo] = value.to_be_bytes();
         let chk = 0x6E ^ 0x51 ^ 0x84 ^ 0x03 ^ BRIGHTNESS ^ hi ^ lo;
-        let cmd = [0x51, 0x84, 0x03, BRIGHTNESS, hi, lo, chk];
-        let res = self.transfer(&mut [I2cMsg {
-            addr: I2C_ADDR_DDC,
-            flags: 0,
-            len: cmd.len() as u16,
-            buf: cmd.as_ptr() as *mut u8,
-        }]);
+        let mut cmd = [0x51, 0x84, 0x03, BRIGHTNESS, hi, lo, chk];
+        let res = self.transfer([I2cMsg::write(I2C_ADDR_DDC, &mut cmd)?]);
         self.last_command = Some(Instant::now());
         res
     }

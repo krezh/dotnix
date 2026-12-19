@@ -1,19 +1,19 @@
 //! Surfaces over an output while something of the island is open, taking clicks outside it and,
 //! for a panel with a field to type in, the keyboard.
 
+#![forbid(unsafe_code)]
+
 use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
     shell::{WaylandSurface, wlr_layer::LayerSurface},
 };
 use wayland_client::protocol::wl_output::WlOutput;
 
-use super::renderer::Gpu;
+use super::renderer::{Gpu, Window};
 use crate::stage::SURFACE_W;
 
 pub struct Cover {
-    /// Goes before the layer it draws on.
-    pub surface: Option<wgpu::Surface<'static>>,
-    pub layer: LayerSurface,
+    window: Window,
     pub output: WlOutput,
     pub size: (u32, u32),
     pub scale: i32,
@@ -43,13 +43,20 @@ fn cut(rect: [i32; 4], hole: [i32; 4]) -> Vec<[i32; 4]> {
 impl Cover {
     pub fn new(layer: LayerSurface, output: WlOutput, scale: i32) -> Self {
         Self {
-            layer,
+            window: Window::new(layer),
             output,
-            surface: None,
             size: (0, 0),
             scale,
             region: None,
         }
+    }
+
+    pub fn layer(&self) -> &LayerSurface {
+        self.window.native()
+    }
+
+    pub fn init_surface(&mut self, gpu: &Gpu) {
+        let _ = self.window.bind(gpu);
     }
 
     /// Draws at the whole `scale` from now on.
@@ -58,14 +65,14 @@ impl Cover {
             return;
         }
         self.scale = scale;
-        self.layer.wl_surface().set_buffer_scale(scale);
+        self.window.surface().set_buffer_scale(scale);
         if let Some(gpu) = gpu.filter(|_| self.size.0 > 0) {
             self.draw(gpu);
         }
     }
 
     pub fn draw(&self, gpu: &Gpu) {
-        if let Some(surface) = &self.surface {
+        if let Some(surface) = self.window.drawing() {
             let scale = self.scale.max(1) as u32;
             gpu.configure(surface, self.size.0 * scale, self.size.1 * scale);
             gpu.draw(surface, &[], scale as f32);
@@ -94,10 +101,8 @@ impl Cover {
         for [x, y, w, h] in &wanted {
             region.add(*x, *y, *w, *h);
         }
-        self.layer
-            .wl_surface()
-            .set_input_region(Some(region.wl_region()));
-        self.layer.commit();
+        self.window.surface().set_input_region(Some(region.wl_region()));
+        self.layer().commit();
         self.region = Some(wanted);
     }
 }

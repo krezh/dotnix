@@ -22,6 +22,7 @@ impl Caffeine {
         let on = switch.apply(self.on.get());
         if on != self.on.replace(on) {
             tracing::info!(on, "caffeine changed");
+            super::idle::hold("Caffeine", "Turned on in island", on);
             self.feed.publish(on);
         }
     }

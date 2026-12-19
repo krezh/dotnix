@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::{Bell, parse_stat, readable};
+use super::{Bell, Identity, Process, parse_stat, readable, stat};
 
 #[test]
 fn reads_names_with_spaces_and_parentheses() {
@@ -33,4 +33,21 @@ fn a_bell_wakes_whoever_waits_until_quieted() {
     assert!(readable(bell.fd(), Duration::ZERO).unwrap());
     bell.quiet();
     assert!(!readable(bell.fd(), Duration::ZERO).unwrap());
+}
+
+#[test]
+fn open_for_matches_current_identity_and_rejects_stale_start_time() {
+    let me = stat(std::process::id() as i32).unwrap().unwrap();
+    let (opened, name) = Process::open_for(me.identity.pid, Some(me.identity))
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.identity, me.identity);
+    assert_eq!(name, me.name);
+    assert!(opened.alive().unwrap());
+
+    let stale = Identity {
+        pid: me.identity.pid,
+        started: me.identity.started.wrapping_add(1),
+    };
+    assert!(Process::open_for(me.identity.pid, Some(stale)).unwrap().is_none());
 }

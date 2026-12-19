@@ -7,7 +7,7 @@ pub mod palette;
 pub mod pixel;
 pub mod selection;
 
-pub use cairo::{FrozenFrame, RenderConfig, Renderer, SelectionHud, SelectionPurpose};
+pub use cairo::{FrozenFrame, Overlay, RenderConfig, Renderer, SelectionHud, SelectionPurpose};
 pub use palette::{ModePaletteLayout, PaletteAction, ReplayPaletteState};
 pub use pixel::dim_argb;
 pub use selection::{Rect, Selection};

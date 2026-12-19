@@ -14,6 +14,7 @@ mod depth;
 mod drift;
 mod export;
 mod faces;
+mod fold;
 pub mod glass;
 mod island;
 mod laps;
@@ -39,6 +40,9 @@ pub use beat::Beat;
 pub use drift::Drift;
 pub use paint::{Fit, Framing, Painter};
 pub use renderer::{Gpu, Presented, Sprite, inside};
+pub(crate) use renderer::{LockNative, Window};
 pub use turn::Turn;
 pub use waves::{Clearing, Layer, Waves, WavesLook};
-pub use wayland::{KEY_PACE, Scales, Woken, doze, drain, key_of, key_pace, refresh_rate, wait};
+pub use wayland::{
+    KEY_PACE, Scales, Woken, doze, drain, key_pace, named_key, refresh_rate, wait, wait_with,
+};

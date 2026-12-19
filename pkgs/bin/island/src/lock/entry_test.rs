@@ -1,16 +1,17 @@
 use std::time::{Duration, Instant};
 
 use super::{Asks, Entry, Phase};
-use crate::{key::Key, lock::auth::Verdict};
+use crate::lock::{
+    auth::Verdict,
+    keyboard::{Keystroke, TypedBytes},
+};
 
-fn key(name: &str) -> Key {
-    let typed = (name.chars().count() == 1).then(|| name.to_owned());
-    Key {
-        name: name.to_owned(),
-        typed,
-        control: false,
-        shift: false,
-        alt: false,
+fn key(name: &str) -> Keystroke {
+    match name {
+        "enter" => Keystroke::Enter,
+        "escape" => Keystroke::Escape,
+        "backspace" => Keystroke::Backspace,
+        _ => Keystroke::Typed(TypedBytes::from_str(name).unwrap()),
     }
 }
 

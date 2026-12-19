@@ -2,10 +2,20 @@
 //! out through an unprivileged ICMP socket, which Linux allows to the groups in
 //! `net.ipv4.ping_group_range`.
 
+#![forbid(unsafe_code)]
+
 use std::{
-    io, mem,
-    net::{Ipv4Addr, SocketAddr, UdpSocket},
+    mem::MaybeUninit,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use rustix::{
+    io::Errno,
+    net::{
+        self, AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType, ipproto,
+        sockopt::{Timeout, set_socket_timeout},
+    },
 };
 
 const ECHO_REQUEST: u8 = 8;
@@ -39,80 +49,60 @@ pub fn is_reply(packet: &[u8], sequence: u16) -> bool {
     packet.len() >= 8 && packet[0] == ECHO_REPLY && packet[6..8] == sequence.to_be_bytes()
 }
 
-struct Fd(libc::c_int);
-
-impl Drop for Fd {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is owned here and closed once.
-        unsafe {
-            libc::close(self.0);
-        }
+fn socket_timeout(timeout: Duration) -> Option<Duration> {
+    // Reject overflow rather than letting the socket option saturate.
+    const MAX: Duration = Duration::new(libc::time_t::MAX as u64, 999_999_000);
+    if timeout.is_zero() || timeout > MAX {
+        return None;
     }
+    let micros = timeout.subsec_nanos().div_ceil(1_000);
+    Some(Duration::new(timeout.as_secs(), micros * 1_000))
 }
 
-fn socket(timeout: Duration) -> io::Result<Fd> {
-    // SAFETY: plain socket calls on a descriptor this function owns.
-    unsafe {
-        let fd = libc::socket(
-            libc::AF_INET,
-            libc::SOCK_DGRAM | libc::SOCK_CLOEXEC,
-            libc::IPPROTO_ICMP,
-        );
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let fd = Fd(fd);
-        let wait = libc::timeval {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_usec: timeout.subsec_micros() as libc::suseconds_t,
-        };
-        if libc::setsockopt(
-            fd.0,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
-            (&raw const wait).cast(),
-            mem::size_of::<libc::timeval>() as libc::socklen_t,
-        ) < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(fd)
-    }
+fn compute_deadline(started: Instant, timeout: Duration) -> Option<Instant> {
+    socket_timeout(timeout)?;
+    started.checked_add(timeout)
+}
+
+fn remaining_budget(deadline: Instant, now: Instant) -> Option<Duration> {
+    socket_timeout(deadline.checked_duration_since(now)?)
 }
 
 /// Milliseconds until `address` answered, or `None` when it did not within `timeout`.
 pub fn ping(address: Ipv4Addr, sequence: u16, timeout: Duration) -> Option<f32> {
-    let fd = socket(timeout).ok()?;
+    let started = Instant::now();
+    let deadline = compute_deadline(started, timeout)?;
+    let fd = net::socket_with(
+        AddressFamily::INET,
+        SocketType::DGRAM,
+        SocketFlags::CLOEXEC,
+        Some(ipproto::ICMP),
+    )
+    .ok()?;
     let packet = echo(sequence);
-    // SAFETY: the address and buffers live for the length of each call.
-    unsafe {
-        let mut to: libc::sockaddr_in = mem::zeroed();
-        to.sin_family = libc::AF_INET as libc::sa_family_t;
-        to.sin_addr.s_addr = u32::from_ne_bytes(address.octets());
-        let started = Instant::now();
-        if libc::sendto(
-            fd.0,
-            packet.as_ptr().cast(),
-            packet.len(),
-            0,
-            (&raw const to).cast(),
-            mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-        ) < 0
-        {
-            return None;
-        }
-        let mut buffer = [0u8; 256];
-        while started.elapsed() < timeout {
-            let read = libc::recv(fd.0, buffer.as_mut_ptr().cast(), buffer.len(), 0);
-            if read < 0 {
-                return None;
-            }
-            if is_reply(&buffer[..read as usize], sequence) {
-                return Some(started.elapsed().as_secs_f32() * 1000.0);
-            }
+    let to = SocketAddrV4::new(address, 0);
+    loop {
+        let remaining = remaining_budget(deadline, Instant::now())?;
+        set_socket_timeout(&fd, Timeout::Send, Some(remaining)).ok()?;
+        match net::sendto(&fd, &packet, SendFlags::empty(), &to) {
+            Ok(_) => break,
+            Err(Errno::INTR) => continue,
+            Err(_) => return None,
         }
     }
-    None
+    let mut buffer = [MaybeUninit::<u8>::uninit(); 256];
+    loop {
+        let remaining = remaining_budget(deadline, Instant::now())?;
+        set_socket_timeout(&fd, Timeout::Recv, Some(remaining)).ok()?;
+        let reply = match net::recv(&fd, &mut buffer, RecvFlags::empty()) {
+            Ok(((reply, _), _)) => reply,
+            Err(Errno::INTR) => continue,
+            Err(_) => return None,
+        };
+        if is_reply(reply, sequence) {
+            return Some(started.elapsed().as_secs_f32() * 1000.0);
+        }
+    }
 }
 
 /// A query for the A record of `name`.

@@ -71,6 +71,79 @@ fn strip(steps: &[(StepState, f32)]) -> Drawing {
     Drawing { side, shapes }
 }
 
+/// The ring's size, as a glyph's, and how thick it is.
+const RING: f32 = 20.0;
+const RING_W: f32 = 3.0;
+/// Between two steps' arcs, along the ring.
+const RING_GAP: f32 = 2.5;
+/// Points along a whole turn of an arc.
+const TURN_POINTS: f32 = 48.0;
+
+/// An arc round the ring's middle from `from` to `to`, in turns clockwise from the top.
+fn arc(from: f32, to: f32) -> Vec<(f32, f32)> {
+    let middle = RING / 2.0;
+    let radius = (RING - RING_W) / 2.0;
+    let points = ((to - from) * TURN_POINTS).ceil().max(1.0) as usize;
+    (0..=points)
+        .map(|point| {
+            let turn = from + (to - from) * point as f32 / points as f32;
+            let angle = 2.0 * PI * turn - PI / 2.0;
+            (middle + radius * angle.cos(), middle + radius * angle.sin())
+        })
+        .collect()
+}
+
+/// The strip wound into a ring, to rest as over a fullscreen window: an arc each, green when
+/// reached, red where it failed, and the one under way filling.
+fn ring(steps: &[(StepState, f32)]) -> Drawing {
+    let count = steps.len().max(1) as f32;
+    let radius = (RING - RING_W) / 2.0;
+    // The gap in turns, and the round ends reaching into it.
+    let gap = (RING_GAP + RING_W) / (2.0 * PI * radius);
+    let span = (1.0 / count - gap).max(0.01);
+    let mut shapes = Vec::new();
+    for (index, (state, fill)) in steps.iter().enumerate() {
+        let from = index as f32 / count + gap / 2.0;
+        let (tint, share) = match state {
+            StepState::Done => (GREEN, 1.0),
+            StepState::Failed => (CRITICAL, 1.0),
+            StepState::Now => (ACCENT, fill.clamp(0.0, 1.0)),
+            StepState::Waiting | StepState::Skipped => (SURFACE1, 0.0),
+        };
+        if share < 1.0 {
+            shapes.push(Shape::Stroke {
+                points: arc(from, from + span),
+                width: RING_W,
+                color: color(SURFACE1),
+            });
+        }
+        if share > 0.0 {
+            shapes.push(Shape::Stroke {
+                points: arc(from, from + span * share),
+                width: RING_W,
+                color: color(tint),
+            });
+        }
+    }
+    Drawing {
+        side: RING,
+        shapes,
+    }
+}
+
+/// How far the steps have come, for a droplet resting over a fullscreen window to open again at
+/// each new step, but not as one fills.
+fn reached(steps: &[(StepState, f32)]) -> (usize, bool) {
+    let done = steps
+        .iter()
+        .filter(|(state, _)| matches!(state, StepState::Done))
+        .count();
+    let failed = steps
+        .iter()
+        .any(|(state, _)| matches!(state, StepState::Failed));
+    (done, failed)
+}
+
 /// What the droplet shows, when it shows: a switch first, then the build.
 fn mini(state: &Updates, now: Instant) -> Option<build_present::Mini> {
     if let Some(review) = state.switch_shown() {
@@ -84,6 +157,8 @@ fn droplet(shown: build_present::Mini, w: &WidgetCx<'_>) -> BarWidget {
     w.compact()
         .tip(format!("{} · {}", shown.title, shown.note))
         .part(Part::Drawing(strip(&shown.steps)))
+        .rests_as(Part::Drawing(ring(&shown.steps)))
+        .says(reached(&shown.steps))
         .on_click(w.on_island::<Molt>(|molt, _, ui| {
             molt.seen();
             ui.toggle(Molt::panel_handle());
@@ -120,3 +195,7 @@ pub(super) fn widget(state: &Updates, w: &WidgetCx<'_>) -> Option<BarWidget> {
             .on_right(w.call(Molt::refresh)),
     )
 }
+
+#[cfg(test)]
+#[path = "widget_test.rs"]
+mod tests;

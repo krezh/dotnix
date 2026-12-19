@@ -3,8 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{auth::Verdict, password::Password};
-use crate::key::Key;
+use super::{auth::Verdict, keyboard::Keystroke, password::Password};
 
 /// The password folds into the opening lock before the glass starts back.
 const LEAVING: Duration = Duration::from_millis(240);
@@ -28,36 +27,43 @@ pub enum Asks {
 /// A password as far as it has been typed, and how many characters that is.
 #[derive(Default)]
 struct Typed {
-    password: Password,
+    password: Option<Password>,
     count: usize,
 }
 
 impl Typed {
     fn clear(&mut self) {
-        self.password.clear();
+        if let Some(password) = &mut self.password {
+            password.clear();
+        }
         self.count = 0;
     }
 
     /// Takes a key other than enter; whether that typed anything.
-    fn key(&mut self, key: &Key) -> bool {
-        let wipes = key.control && matches!(key.name.as_str(), "u" | "backspace");
-        if wipes || key.name == "escape" {
-            self.clear();
-            return false;
+    fn key(&mut self, key: &Keystroke) -> Result<bool, String> {
+        match key {
+            Keystroke::Clear | Keystroke::Escape => {
+                self.clear();
+                Ok(false)
+            }
+            Keystroke::Backspace => {
+                if let Some(password) = &mut self.password {
+                    password.pop();
+                }
+                self.count = self.count.saturating_sub(1);
+                Ok(false)
+            }
+            Keystroke::Typed(text) => {
+                let password = match &mut self.password {
+                    Some(password) => password,
+                    None => self.password.insert(Password::new()?),
+                };
+                let typed = password.push(text.as_str());
+                self.count += usize::from(typed);
+                Ok(typed)
+            }
+            Keystroke::Enter | Keystroke::Other => Ok(false),
         }
-        if key.name == "backspace" {
-            self.password.pop();
-            self.count = self.count.saturating_sub(1);
-            return false;
-        }
-        let typed = key
-            .typed
-            .as_deref()
-            .filter(|_| !key.control && !key.alt)
-            .filter(|typed| !typed.is_empty() && !typed.chars().any(char::is_control))
-            .is_some_and(|typed| self.password.push(typed));
-        self.count += usize::from(typed);
-        typed
     }
 }
 
@@ -82,7 +88,10 @@ impl Entry {
     pub fn new(now: Instant, grace: Duration) -> Self {
         Self {
             phase: Phase::Locked,
-            typed: Typed::default(),
+            typed: Typed {
+                password: Password::new().ok(),
+                count: 0,
+            },
             tries: 0,
             reason: None,
             caps: false,
@@ -120,8 +129,12 @@ impl Entry {
         if matches!(self.phase, Phase::Leaving | Phase::Open) {
             return;
         }
-        self.typed.password.clear();
-        self.ahead.password.clear();
+        if let Some(password) = &mut self.typed.password {
+            password.clear();
+        }
+        if let Some(password) = &mut self.ahead.password {
+            password.clear();
+        }
         self.grace_until = None;
         self.phase = Phase::Leaving;
         self.left_at = Some(now);
@@ -148,32 +161,40 @@ impl Entry {
     }
 
     fn check(&mut self) -> Asks {
+        let Some(password) = self.typed.password.take() else {
+            return Asks::Nothing;
+        };
         self.phase = Phase::Checking;
-        Asks::Check(std::mem::take(&mut self.typed.password))
+        Asks::Check(password)
     }
 
-    pub fn key(&mut self, key: &Key, now: Instant) -> Asks {
+    pub fn key(&mut self, key: &Keystroke, now: Instant) -> Asks {
         if self.grace(now).is_some() {
             self.leave(now);
             return Asks::Nothing;
         }
-        let enter = key.name == "enter";
+        let enter = matches!(key, Keystroke::Enter);
         match self.phase {
             Phase::Checking if self.ahead_sent => {}
             Phase::Checking if enter => self.ahead_sent = self.ahead.count > 0,
             Phase::Checking => {
-                self.ahead.key(key);
+                if let Err(error) = self.ahead.key(key) {
+                    tracing::warn!("cannot store password: {error}");
+                }
             }
             Phase::Locked | Phase::Refused if enter => {
                 if self.typed.count > 0 {
                     return self.check();
                 }
             }
-            Phase::Locked | Phase::Refused => {
-                if self.typed.key(key) {
-                    self.phase = Phase::Locked;
+            Phase::Locked | Phase::Refused => match self.typed.key(key) {
+                Ok(true) => self.phase = Phase::Locked,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!("cannot store password: {error}");
+                    self.complain("Cannot store password".to_owned());
                 }
-            }
+            },
             Phase::Leaving | Phase::Open => {}
         }
         Asks::Nothing

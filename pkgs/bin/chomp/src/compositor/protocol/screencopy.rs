@@ -1,62 +1,55 @@
 //! Wayland screencopy protocol handling
 
 use anyhow::{Context, Result};
-use std::os::fd::OwnedFd;
+use std::time::Instant;
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop,
+    Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::GlobalListContents,
-    protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool},
+    protocol::{wl_buffer, wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool},
 };
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
-use super::shm::{create_shm_fd, map_shm_buffer};
+use super::shm::CaptureShm;
+use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until};
 use crate::capture::buffer::{CapturedImage, PixelFormat};
 use crate::render::Rect;
 
-// How many times to poll the compositor for the frame before giving up.
-const MAX_CAPTURE_POLLS: u32 = 100;
-
-/// Internal state for tracking screencopy events
+#[derive(Default)]
 pub(super) struct CaptureState {
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub stride: Option<u32>,
-    pub format: Option<wl_shm::Format>,
-    pub ready: bool,
-    pub failed: bool,
-    pub y_inverted: bool,
+    active_frame: Option<ZwlrScreencopyFrameV1>,
+    pending_sync: Option<wl_callback::WlCallback>,
+    width: Option<u32>,
+    height: Option<u32>,
+    stride: Option<u32>,
+    format: Option<wl_shm::Format>,
+    buffer_done: bool,
+    ready: bool,
+    failed: bool,
+    y_inverted: bool,
+}
+
+fn matches_active<T: PartialEq>(active: Option<&T>, proxy: &T) -> bool {
+    active.is_some_and(|current| current == proxy)
 }
 
 impl CaptureState {
-    pub fn new() -> Self {
-        Self {
-            width: None,
-            height: None,
-            stride: None,
-            format: None,
-            ready: false,
-            failed: false,
-            y_inverted: false,
-        }
+    fn offer_finished(&self, version: u32) -> bool {
+        // Only v3 and later delimit a list of supported buffer types with buffer_done.
+        self.failed || self.buffer_done || (version < 3 && self.width.is_some())
     }
 
-    pub fn is_complete(&self) -> bool {
+    fn is_complete(&self) -> bool {
         self.ready || self.failed
     }
 
-    pub fn to_result(&self) -> Result<()> {
+    fn to_result(&self) -> Result<()> {
         if self.failed {
             anyhow::bail!("Screen capture failed - compositor rejected the capture request");
         }
-        if !self.ready {
-            anyhow::bail!(
-                "The compositor never reported the capture as ready, after {} polls",
-                MAX_CAPTURE_POLLS
-            );
-        }
+        anyhow::ensure!(self.ready, "The compositor did not complete the capture");
         Ok(())
     }
 }
@@ -64,13 +57,16 @@ impl CaptureState {
 impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureState {
     fn event(
         state: &mut Self,
-        _proxy: &ZwlrScreencopyFrameV1,
+        proxy: &ZwlrScreencopyFrameV1,
         event: zwlr_screencopy_frame_v1::Event,
         _data: &(),
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
         use wayland_client::WEnum;
+        if !matches_active(state.active_frame.as_ref(), proxy) {
+            return;
+        }
         match event {
             zwlr_screencopy_frame_v1::Event::Buffer {
                 format,
@@ -92,6 +88,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureState {
                     state.format = Some(fmt);
                 }
             }
+            zwlr_screencopy_frame_v1::Event::BufferDone => state.buffer_done = true,
             zwlr_screencopy_frame_v1::Event::Flags {
                 flags: WEnum::Value(flags),
             } => {
@@ -106,6 +103,21 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for CaptureState {
                 state.failed = true;
             }
             _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for CaptureState {
+    fn event(
+        state: &mut Self,
+        callback: &wl_callback::WlCallback,
+        _event: wl_callback::Event,
+        _data: &(),
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        if matches_active(state.pending_sync.as_ref(), callback) {
+            state.pending_sync = None;
         }
     }
 }
@@ -135,6 +147,7 @@ delegate_noop!(CaptureState: ignore ZwlrScreencopyManagerV1);
 /// done once per connection rather than once per captured output.
 pub struct Screencopy {
     event_queue: wayland_client::EventQueue<CaptureState>,
+    display: wl_display::WlDisplay,
     manager: ZwlrScreencopyManagerV1,
     shm: wl_shm::WlShm,
     overlay_cursor: i32,
@@ -160,6 +173,7 @@ impl Screencopy {
 
         Ok(Self {
             event_queue,
+            display: conn.display(),
             manager,
             shm,
             overlay_cursor: overlay_cursor.into(),
@@ -199,6 +213,59 @@ impl Screencopy {
     }
 }
 
+struct FrameGuard(ZwlrScreencopyFrameV1);
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
+struct ShmBufferGuard {
+    buffer: wl_buffer::WlBuffer,
+    pool: wl_shm_pool::WlShmPool,
+}
+
+impl Drop for ShmBufferGuard {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+        self.pool.destroy();
+    }
+}
+
+struct ShmLayout {
+    width: i32,
+    height: i32,
+    stride: i32,
+    pool_size: i32,
+}
+
+fn checked_shm_layout(width: u32, height: u32, stride: u32) -> Result<ShmLayout> {
+    anyhow::ensure!(
+        width > 0 && height > 0,
+        "Screencopy dimensions must be positive ({width}x{height})"
+    );
+    let min_stride = width
+        .checked_mul(4)
+        .context("Screencopy width byte size overflow")?;
+    anyhow::ensure!(
+        stride >= min_stride,
+        "Screencopy stride {stride} is shorter than minimum {min_stride}"
+    );
+    let width = i32::try_from(width).context("Screencopy width exceeds i32")?;
+    let height = i32::try_from(height).context("Screencopy height exceeds i32")?;
+    let stride = i32::try_from(stride).context("Screencopy stride exceeds i32")?;
+    let pool_size = stride
+        .checked_mul(height)
+        .context("Screencopy buffer size exceeds i32")?;
+    Ok(ShmLayout {
+        width,
+        height,
+        stride,
+        pool_size,
+    })
+}
+
 fn capture_frame(
     screencopy: &mut Screencopy,
     frame: ZwlrScreencopyFrameV1,
@@ -206,88 +273,79 @@ fn capture_frame(
 ) -> Result<CapturedImage> {
     let event_queue = &mut screencopy.event_queue;
     let qh = event_queue.handle();
-    let mut capture_state = CaptureState::new();
-    event_queue.roundtrip(&mut capture_state)?;
-
-    let width = capture_state.width.context("No buffer width received")?;
-    let height = capture_state.height.context("No buffer height received")?;
-    let stride = capture_state.stride.context("No stride received")?;
-    let shm_format = capture_state
-        .format
-        .context("No supported pixel format received")?;
-    let format = match shm_format {
-        wl_shm::Format::Argb8888 => PixelFormat::Argb8888,
-        wl_shm::Format::Xrgb8888 => PixelFormat::Xrgb8888,
-        other => anyhow::bail!("Unsupported screencopy pixel format: {:?}", other),
+    let frame = FrameGuard(frame);
+    let mut capture_state = CaptureState {
+        active_frame: Some(frame.0.clone()),
+        ..CaptureState::default()
     };
+    let deadline = Instant::now() + COPY_TIMEOUT;
+    let remaining = || deadline.saturating_duration_since(Instant::now());
+    let result = (|| {
+        let version = frame.0.version();
+        dispatch_until(event_queue, &mut capture_state, remaining(), |state| {
+            state.offer_finished(version)
+        })
+        .context("Waiting for the screencopy buffer offer")?;
+        anyhow::ensure!(
+            !capture_state.failed,
+            "The compositor rejected the capture request"
+        );
 
-    let size = (stride * height) as usize;
-    let (buffer, pool, shm_fd) = create_wl_buffer(
-        &screencopy.shm,
-        &qh,
-        width,
-        height,
-        stride,
-        shm_format,
-        size,
-    )?;
-    frame.copy(&buffer);
-    wait_for_capture(event_queue, &mut capture_state)?;
-    let data = map_shm_buffer(&shm_fd, size)?;
+        let width = capture_state.width.context("No buffer width received")?;
+        let height = capture_state.height.context("No buffer height received")?;
+        let stride = capture_state.stride.context("No stride received")?;
+        let shm_format = capture_state
+            .format
+            .context("No supported pixel format received")?;
+        let format = match shm_format {
+            wl_shm::Format::Argb8888 => PixelFormat::Argb8888,
+            wl_shm::Format::Xrgb8888 => PixelFormat::Xrgb8888,
+            wl_shm::Format::Abgr8888 => PixelFormat::Abgr8888,
+            wl_shm::Format::Xbgr8888 => PixelFormat::Xbgr8888,
+            other => anyhow::bail!("Unsupported screencopy pixel format: {:?}", other),
+        };
 
-    buffer.destroy();
-    pool.destroy();
-    frame.destroy();
+        let layout = checked_shm_layout(width, height, stride)?;
+        let storage = CaptureShm::new(layout.pool_size)?;
+        let pool = storage.create_pool(&screencopy.shm, &qh);
+        let buffer = pool.create_buffer(
+            0,
+            layout.width,
+            layout.height,
+            layout.stride,
+            shm_format,
+            &qh,
+            (),
+        );
+        let shm_guard = ShmBufferGuard { buffer, pool };
+        frame.0.copy(&shm_guard.buffer);
+        dispatch_until(
+            event_queue,
+            &mut capture_state,
+            remaining(),
+            CaptureState::is_complete,
+        )
+        .context("Waiting for the compositor to copy the frame")?;
+        capture_state.to_result()?;
+        drop(shm_guard);
+        drop(frame);
 
-    CapturedImage::new(data, width, height, stride, format)?
-        .normalize(transform, capture_state.y_inverted)
+        // Only synchronize destruction if the compositor still has a writable mapping after Ready.
+        let data = storage.into_pixels(deadline, || {
+            capture_state.pending_sync = Some(screencopy.display.sync(&qh, ()));
+            dispatch_until(event_queue, &mut capture_state, remaining(), |state| {
+                state.pending_sync.is_none()
+            })
+            .context("Waiting for the compositor to release the capture pool")
+        })?;
+
+        CapturedImage::new(data, width, height, stride, format)?
+            .normalize(transform, capture_state.y_inverted)
+    })();
+    let _ = event_queue.flush();
+    result
 }
 
-/// Creates a Wayland buffer backed by shared memory.
-fn create_wl_buffer(
-    shm: &wl_shm::WlShm,
-    qh: &QueueHandle<CaptureState>,
-    width: u32,
-    height: u32,
-    stride: u32,
-    format: wl_shm::Format,
-    size: usize,
-) -> Result<(wl_buffer::WlBuffer, wl_shm_pool::WlShmPool, OwnedFd)> {
-    use std::os::fd::AsFd;
-
-    let shm_fd = create_shm_fd(size)?;
-
-    let pool = shm.create_pool(shm_fd.as_fd(), size as i32, qh, ());
-    let buffer = pool.create_buffer(
-        0,
-        width as i32,
-        height as i32,
-        stride as i32,
-        format,
-        qh,
-        (),
-    );
-
-    Ok((buffer, pool, shm_fd))
-}
-
-/// Waits for the screen capture operation to complete or timeout.
-fn wait_for_capture(
-    event_queue: &mut wayland_client::EventQueue<CaptureState>,
-    capture_state: &mut CaptureState,
-) -> Result<()> {
-    for attempt in 0..MAX_CAPTURE_POLLS {
-        if capture_state.is_complete() {
-            return capture_state.to_result();
-        }
-
-        event_queue.roundtrip(capture_state)?;
-
-        // Only sleep on subsequent attempts after the first few, with minimal delay
-        if !capture_state.is_complete() && attempt > 5 {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
-
-    capture_state.to_result()
-}
+#[cfg(test)]
+#[path = "screencopy_test.rs"]
+mod tests;

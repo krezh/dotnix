@@ -14,6 +14,21 @@ fn converts_padded_xrgb_rows_without_skewing() {
 }
 
 #[test]
+fn xbgr_keeps_red_first_and_ignores_padding_and_unused_alpha() {
+    let image = CapturedImage::new(
+        vec![210, 41, 12, 0, 99, 17, 72, 198, 37, 99],
+        1,
+        2,
+        5,
+        PixelFormat::Xbgr8888,
+    )
+    .unwrap();
+    assert_eq!(image.to_rgba(), [210, 41, 12, 255, 17, 72, 198, 255]);
+    let flipped = image.normalize(wl_output::Transform::Normal, true).unwrap();
+    assert_eq!(flipped.to_rgba(), [17, 72, 198, 255, 210, 41, 12, 255]);
+}
+
+#[test]
 fn normalizes_rotated_outputs() {
     let image = CapturedImage::new(
         vec![1, 0, 0, 255, 2, 0, 0, 255],
@@ -46,4 +61,19 @@ fn normalizes_y_inverted_frames() {
 
     assert_eq!(image.data[0], 2);
     assert_eq!(image.data[4], 1);
+}
+
+#[test]
+fn captured_image_rejects_overflowing_dimensions() {
+    assert!(CapturedImage::new(vec![0; 16], u32::MAX, 1, 16, PixelFormat::Argb8888).is_err());
+    assert!(
+        CapturedImage::new(
+            vec![0; 16],
+            (u32::MAX / 4) + 1,
+            1,
+            16,
+            PixelFormat::Argb8888
+        )
+        .is_err()
+    );
 }

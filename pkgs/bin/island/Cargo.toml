@@ -7,6 +7,7 @@ edition = "2024"
 members = [".", "molt-core"]
 
 [dependencies]
+bytemuck = { version = "1.25.2", features = ["derive", "must_cast"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
@@ -15,7 +16,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 smol_str = "0.3"
 uuid = { version = "1", features = ["v5"] }
 raw-window-handle = "0.6"
-wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen", "rwh_06"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
@@ -23,6 +24,18 @@ wayland-sys = { version = "0.31", features = ["client", "dlopen"] }
 zbus = "6"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 libc = "0.2"
+memmap2 = "0.9.12"
+zeroize = { version = "1.9.2", default-features = false }
+rustix = { version = "1.1.6", features = [
+  "event",
+  "fs",
+  "net",
+  "param",
+  "process",
+  "rand",
+  "time",
+  "use-libc-auxv",
+] }
 libpulse-binding = "2"
 molt-core = { path = "molt-core" }
 ureq = "3"

@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use futures::channel::mpsc::UnboundedSender;
 use tracing::{info, warn};
-use zbus::{Connection, MatchRule, OwnedObjectPath, block_on, message::Type};
+use zbus::{Connection, MatchRule, block_on, message::Type};
 
 use super::news::News;
 use crate::{
@@ -56,22 +56,9 @@ pub fn hint(locked: bool) {
     }
 }
 
-/// Signals come from the session's own path, not the one that stands for whoever asks.
-async fn path(connection: &Connection) -> zbus::Result<OwnedObjectPath> {
-    uncached(
-        connection,
-        logind::NAME,
-        logind::MANAGER_PATH,
-        logind::MANAGER,
-    )
-    .await?
-    .call("GetSession", &("auto",))
-    .await
-}
-
 fn hear(news: UnboundedSender<News>) -> zbus::Result<()> {
     let connection = block_on(Connection::system())?;
-    let path = block_on(path(&connection))?;
+    let path = block_on(logind::session_path(&connection))?;
     let rule = MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(logind::NAME)

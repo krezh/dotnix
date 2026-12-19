@@ -47,6 +47,8 @@ pub struct Bar {
     /// The feature that shows along the island's bottom rim, and answers scrolling over the bar
     /// where no widget does.
     pub rim: Option<Widget>,
+    /// Widgets whose droplets stay over a fullscreen window, which otherwise hides the island.
+    pub over_fullscreen: Vec<Widget>,
 }
 
 impl Default for Bar {
@@ -54,6 +56,7 @@ impl Default for Bar {
         Self {
             widgets: vec![
                 Widget(Tray::NAME),
+                Widget(features::disk::Disk::NAME),
                 Widget(Molt::NAME),
                 Widget(Ai::NAME),
                 Widget(Headset::NAME),
@@ -67,6 +70,7 @@ impl Default for Bar {
             spacing: 4.0,
             group: Vec::new(),
             rim: Some(Widget(Workspaces::NAME)),
+            over_fullscreen: Vec::new(),
         }
     }
 }
@@ -210,6 +214,24 @@ impl Storage {
                 .iter()
                 .filter_map(|mount| all.iter().find(|item| mount_of(item) == mount))
                 .collect()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Disk {
+    /// Mount points watched for free space; empty watches every mounted disk except `/boot`.
+    pub paths: Vec<String>,
+    /// Below this much free space, in GiB, a droplet says so.
+    pub low_gib: f64,
+}
+
+impl Default for Disk {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            low_gib: 10.0,
         }
     }
 }

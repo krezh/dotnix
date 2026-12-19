@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    os::fd::AsRawFd,
+    os::fd::AsFd,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -89,7 +89,8 @@ pub(super) fn start(feed: Feed<Previews>) -> Switcher {
     let (requests, incoming) = mpsc::channel();
     let wake = match wake::pair() {
         Ok((waker, woken)) => {
-            feed.supervise(move |feed| run(feed, &incoming, &woken));
+            let capture_wake = waker.clone();
+            feed.supervise(move |feed| run(feed, &incoming, &woken, capture_wake.clone()));
             let windows = waker.clone();
             compositor::on_change(move || windows.wake());
             let offered = waker.clone();
@@ -129,8 +130,13 @@ fn serve(request: Request, watchers: &mut usize, capturer: &mut Capturer) {
 }
 
 /// Sleeps until the compositor or a request has something for it.
-fn run(feed: &Feed<Previews>, incoming: &Receiver<Request>, wake: &Woken) -> Ended {
-    let mut capturer = match Capturer::connect() {
+fn run(
+    feed: &Feed<Previews>,
+    incoming: &Receiver<Request>,
+    wake: &Woken,
+    waker: Waker,
+) -> Ended {
+    let mut capturer = match Capturer::connect(waker) {
         Ok(capturer) => capturer,
         Err(error) => return Ended::Failed(format!("cannot capture windows: {error}")),
     };
@@ -179,7 +185,7 @@ fn run(feed: &Feed<Previews>, incoming: &Receiver<Request>, wake: &Woken) -> End
             }
             Ok(News::Nothing) => {}
         }
-        match capturer.wait(wake.as_raw_fd()) {
+        match capturer.wait(wake.as_fd()) {
             Err(error) => return Ended::Failed(error),
             Ok(true) => wake.drain(),
             Ok(false) => {}

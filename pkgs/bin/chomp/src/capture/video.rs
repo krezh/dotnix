@@ -211,7 +211,7 @@ fn record_dmabuf(
         codec_name(&settings.recording.codec)?,
         Path::new(&settings.replay.dri_device),
     )?;
-    let mut writer = VideoWriter::new(output, encoder.parameters(), encoder.time_base())?;
+    let mut writer = VideoWriter::new(output, encoder.codec(), encoder.time_base())?;
     let control =
         RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
@@ -260,7 +260,7 @@ fn record_composited(
         codec_name(&settings.recording.codec)?,
         Path::new(&settings.replay.dri_device),
     )?;
-    let mut writer = VideoWriter::new(output, encoder.parameters(), encoder.time_base())?;
+    let mut writer = VideoWriter::new(output, encoder.codec(), encoder.time_base())?;
     let control =
         RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
@@ -315,7 +315,7 @@ struct VideoWriter {
 impl VideoWriter {
     fn new(
         output: &Path,
-        parameters: ffmpeg::codec::Parameters,
+        encoder: &ffmpeg::codec::Context,
         input_time_base: ffmpeg::Rational,
     ) -> Result<Self> {
         anyhow::ensure!(
@@ -334,15 +334,22 @@ impl VideoWriter {
         let temporary = output.with_extension(format!("mp4.part-{}", std::process::id()));
         let mut context = ffmpeg::format::output_as(&temporary, "mp4")
             .context("Failed to create recording MP4")?;
-        let mut stream = context
-            .add_stream(ffmpeg::encoder::find(parameters.id()))
-            .context("Failed to add recording video stream")?;
-        stream.set_parameters(parameters);
-        stream.set_time_base(input_time_base);
-        let stream_index = stream.index();
-        context
-            .write_header()
-            .context("Failed to write MP4 header")?;
+        let stream_index = (|| -> Result<_> {
+            let mut stream = context
+                .add_stream_with(encoder)
+                .context("Failed to add recording video stream")?;
+            stream.set_time_base(input_time_base);
+            // Without a following timestamp, MP4 needs the rate to infer a missing final duration.
+            stream.set_avg_frame_rate(encoder.frame_rate());
+            let index = stream.index();
+            context
+                .write_header()
+                .context("Failed to write MP4 header")?;
+            Ok(index)
+        })()
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })?;
         Ok(Self {
             context,
             stream_index,

@@ -1,43 +1,37 @@
 //! Reading and writing pipes other programs hold the other end of, giving up after a while rather
 //! than waiting on them forever.
 
+#![forbid(unsafe_code)]
+
 use std::{
     fs::File,
     io::{self, Read, Write},
-    os::fd::{AsFd, AsRawFd},
+    os::fd::AsFd,
     time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{PollFd, PollFlags},
+    fs::{OFlags, fcntl_getfl, fcntl_setfl},
 };
 
 /// How long an app pasting is given to read what it asked for.
 pub const SEND_WITHIN: Duration = Duration::from_secs(30);
 
 /// Waits until `fd` is ready for `events`, up to `deadline`.
-fn ready(fd: &impl AsFd, events: i16, deadline: Instant) -> io::Result<()> {
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "the other end took too long",
-            ));
-        }
-        let mut waiting = libc::pollfd {
-            fd: fd.as_fd().as_raw_fd(),
-            events,
-            revents: 0,
-        };
-        let millis = i32::try_from(left.as_millis().max(1)).unwrap_or(i32::MAX);
-        match unsafe { libc::poll(&mut waiting, 1, millis) } {
-            ready if ready > 0 => return Ok(()),
-            0 => {}
-            _ => {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-            }
-        }
+fn ready(fd: &impl AsFd, events: PollFlags, deadline: Instant) -> io::Result<()> {
+    let mut waiting = [PollFd::new(fd, events)];
+    if Instant::now() >= deadline || crate::time::poll_until(&mut waiting, deadline)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "the other end took too long",
+        ));
     }
+    Ok(())
+}
+
+pub fn readable(fd: &impl AsFd, deadline: Instant) -> io::Result<()> {
+    ready(fd, PollFlags::IN, deadline)
 }
 
 /// Up to `most` bytes, until the writer closes its end or `within` has passed.
@@ -50,7 +44,7 @@ pub fn read_within(
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 8192];
     while bytes.len() < most {
-        ready(&reader, libc::POLLIN, deadline)?;
+        readable(&reader, deadline)?;
         let read = match reader.read(&mut chunk) {
             Ok(0) => break,
             Ok(read) => read,
@@ -64,15 +58,11 @@ pub fn read_within(
 
 /// All of `data`, unless the reader stops taking it for `within`.
 pub fn write_within(mut file: File, data: &[u8], within: Duration) -> io::Result<()> {
-    let fd = file.as_raw_fd();
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    fcntl_setfl(&file, fcntl_getfl(&file)? | OFlags::NONBLOCK)?;
     let deadline = Instant::now() + within;
     let mut written = 0;
     while written < data.len() {
-        ready(&file, libc::POLLOUT, deadline)?;
+        ready(&file, PollFlags::OUT, deadline)?;
         match file.write(&data[written..]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(count) => written += count,

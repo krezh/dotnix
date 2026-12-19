@@ -2,10 +2,12 @@
 //! hangs or cannot lock at all. The compositor keeps a screen locked whose lock is gone, so there
 //! must always be one to unlock it.
 
+#![forbid(unsafe_code)]
+
 use std::{
     env,
     io::{BufRead, BufReader, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, ExitStatus, Stdio},
     sync::mpsc,
@@ -13,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use rustix::event::{PollFd, PollFlags};
 use tracing::{error, info, warn};
 use wayland_client::Connection;
 
@@ -115,10 +118,9 @@ pub fn run(args: Vec<String>) -> i32 {
     };
     logging::start();
     let done = match env::var(CHILD) {
-        Ok(which) => {
-            watchdog::expect(watchdog::STARTS_WITHIN);
-            lock(grace, which == AGAIN)
-        }
+        Ok(which) => watchdog::Watchdog::start(Instant::now())
+            .map_err(Stopped::Broke)
+            .and_then(|watchdog| lock(grace, which == AGAIN, watchdog)),
         Err(_) => mind(&args).map_err(Stopped::Broke),
     };
     let (code, reason) = match done {
@@ -149,8 +151,23 @@ pub fn start_hidden() -> std::io::Result<Child> {
         .spawn()
 }
 
+/// Locks the screen from another process of island's, as being idle does, with `grace` in which
+/// any key or movement still takes it back. It outlives whoever started it.
+pub fn start_idle(grace: Duration) -> std::io::Result<Child> {
+    Command::new(ITSELF)
+        .arg0("island")
+        .args(["lock", "--grace", &grace.as_secs_f32().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+}
+
 /// Locks the screen, in the process that does.
-fn lock(grace: Option<Duration>, again: bool) -> Result<(), Stopped> {
+fn lock(
+    grace: Option<Duration>,
+    again: bool,
+    watchdog: watchdog::Watchdog,
+) -> Result<(), Stopped> {
     let plain = env::var_os(PLAIN).is_some();
     // A mistake in the config must not leave the screen open, nor may reading it hold up the lock
     // that is there for when all else fails.
@@ -200,7 +217,7 @@ fn lock(grace: Option<Duration>, again: bool) -> Result<(), Stopped> {
         });
     });
     if plain {
-        plain::run(locked, unlocked, checker)?;
+        plain::run(locked, unlocked, checker, watchdog)?;
     } else {
         app::run(
             Start {
@@ -214,6 +231,7 @@ fn lock(grace: Option<Duration>, again: bool) -> Result<(), Stopped> {
                 greeting: None,
             },
             checker,
+            watchdog,
         )?;
     }
     let _ = telling.recv_timeout(TOLD_WITHIN);
@@ -227,7 +245,7 @@ pub fn greet(
     authenticator: impl Authenticator,
     config: Option<PathBuf>,
 ) -> Result<(), String> {
-    watchdog::expect(watchdog::STARTS_WITHIN);
+    let watchdog = watchdog::Watchdog::start(Instant::now())?;
     let settings = config::load(config).unwrap_or_else(|error| {
         warn!("greeting without the config: {error}");
         config::Config::default()
@@ -249,6 +267,7 @@ pub fn greet(
             greeting: Some(greeting),
         },
         checker,
+        watchdog,
     )
     .map_err(|stopped| match stopped {
         Stopped::Refused(reason) | Stopped::Broke(reason) => reason,
@@ -257,13 +276,13 @@ pub fn greet(
 
 /// Whether the compositor at the other end of `connection` is gone, and what it locked with it.
 fn gone(connection: &Connection) -> bool {
-    let mut end = libc::pollfd {
-        fd: connection.backend().poll_fd().as_raw_fd(),
-        events: 0,
-        revents: 0,
-    };
-    // One descriptor, which lives past the call; only its other end closing wakes it.
-    unsafe { libc::poll(&raw mut end, 1, GONE_WITHIN.as_millis() as i32) > 0 }
+    let backend = connection.backend();
+    // An empty mask ignores normal traffic while we wait for a disconnect.
+    let mut fds = [PollFd::from_borrowed_fd(
+        backend.poll_fd(),
+        PollFlags::empty(),
+    )];
+    matches!(crate::time::poll_until(&mut fds, Instant::now() + GONE_WITHIN), Ok(1))
 }
 
 fn start(args: &[String], again: bool, plain: bool) -> std::io::Result<Child> {
