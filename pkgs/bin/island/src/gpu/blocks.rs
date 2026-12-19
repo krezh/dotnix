@@ -2341,23 +2341,78 @@ fn trail_node(trail: Trail) -> Node {
                 link: true,
                 ..TextStyle::default()
             };
+            let words = node::styled(shown, vec![(caret, accent)], Vec::new(), None);
+            let Some(path) = field.folded else {
+                return div()
+                    .w(field.width)
+                    .min_w(field.width.min(FIELD_MIN_W))
+                    .h(STEPPER_H)
+                    .px(10.0)
+                    .flex()
+                    .items_center()
+                    .clip()
+                    .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+                    .types(CONTROL_RADIUS)
+                    .when(field.focused, |box_| {
+                        box_.outline(tinted(ACCENT, 0x8c), CONTROL_RADIUS)
+                    })
+                    .text_size(SMALL_SIZE)
+                    .color(if empty { OVERLAY2 } else { TEXT })
+                    .child(words)
+                    .when_some(field.on_focus, Node::on_click);
+            };
+            let open = field.focused || !empty;
+            let width = if open { field.width } else { STEPPER_H };
+            let glyph_at = if open {
+                STEPPER_H - field.width + FIELD_PAD
+            } else {
+                (STEPPER_H - FIELD_GLYPH) / 2.0
+            };
+            let fill = if open {
+                div()
+                    .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+                    .types(CONTROL_RADIUS)
+                    .when(field.focused, |fill| {
+                        fill.outline(tinted(ACCENT, 0x8c), CONTROL_RADIUS)
+                    })
+            } else {
+                control(Some(Rest::Fill(tinted(SURFACE1, CONTROL_ALPHA))), CONTROL_RADIUS)
+                    .tip(field.placeholder)
+            };
             div()
-                .w(field.width)
-                .min_w(field.width.min(FIELD_MIN_W))
-                .h(STEPPER_H)
-                .px(10.0)
-                .flex()
-                .items_center()
-                .clip()
-                .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
-                .types(CONTROL_RADIUS)
-                .when(field.focused, |box_| {
-                    box_.outline(tinted(ACCENT, 0x8c), CONTROL_RADIUS)
-                })
-                .text_size(SMALL_SIZE)
-                .color(if empty { OVERLAY2 } else { TEXT })
-                .child(node::styled(shown, vec![(caret, accent)], Vec::new(), None))
-                .when_some(field.on_focus, Node::on_click)
+                .flex_none()
+                .size(STEPPER_H)
+                .child(
+                    fill.absolute()
+                        .top(0.0)
+                        .right(0.0)
+                        .w(width)
+                        .h(STEPPER_H)
+                        .eases(Easing::Edge { right: false }, -width, PILL_SPRING)
+                        .when_some(field.on_focus, Node::on_click),
+                )
+                .child(
+                    glyph(path, FIELD_GLYPH, SUBTEXT1)
+                        .absolute()
+                        .top((STEPPER_H - FIELD_GLYPH) / 2.0)
+                        .left(glyph_at)
+                        .eases(Easing::Shift { x: 1.0, y: 0.0 }, glyph_at, PILL_SPRING),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(0.0)
+                        .right(FIELD_PAD)
+                        .w(field.width - 2.0 * FIELD_PAD - FIELD_GLYPH - FIELD_GLYPH_GAP)
+                        .h(STEPPER_H)
+                        .flex()
+                        .items_center()
+                        .clip()
+                        .text_size(SMALL_SIZE)
+                        .color(if empty { OVERLAY2 } else { TEXT })
+                        .eases(Easing::Strength, f32::from(u8::from(open)), PILL_SPRING)
+                        .child(words),
+                )
         }
     }
 }
@@ -2368,6 +2423,10 @@ const TICK_MARK: f32 = 16.0;
 const STEPPER_H: f32 = 28.0;
 /// How narrow a field in a row's trail gets when the row runs out of room.
 const FIELD_MIN_W: f32 = 80.0;
+/// The glyph a folded field shows, and leads its text with once open.
+const FIELD_GLYPH: f32 = 15.0;
+const FIELD_GLYPH_GAP: f32 = 6.0;
+const FIELD_PAD: f32 = 10.0;
 const STEP_W: f32 = 26.0;
 const STEP_VALUE_W: f32 = 34.0;
 const STEP_RADIUS: f32 = 8.0;

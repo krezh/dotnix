@@ -267,6 +267,7 @@ fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
                 width: NAME_W,
                 focused: view.field == Typing::Name,
                 on_focus: Some(p.on_local::<Clock>(|_, view: &mut View| view.field = Typing::Name)),
+                folded: None,
             }),
             Trail::Dropdown(colors(
                 "calendar-color-new".to_owned(),

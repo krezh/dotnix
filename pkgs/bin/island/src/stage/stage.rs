@@ -41,6 +41,8 @@ pub struct Stage {
     pub shown: RefCell<HashSet<&'static str>>,
     pub hovered: bool,
     pub fullscreen: bool,
+    /// Hidden by a panel closing over a fullscreen window, so it folds away whole, not fading.
+    pub folding: bool,
     pub morph: Morph,
     pub features: Rc<Features>,
     pub locals: Vec<(&'static str, Box<dyn AnyLocal>)>,
@@ -93,6 +95,7 @@ impl Stage {
             shown: RefCell::default(),
             hovered: false,
             fullscreen: false,
+            folding: false,
             morph: Morph::new(),
             features,
             locals,
@@ -109,6 +112,11 @@ impl Stage {
 
     pub fn hidden(&self) -> bool {
         self.mode == Mode::Collapsed && self.fullscreen
+    }
+
+    /// Hidden as the bar was, so it fades with the bar's layer.
+    pub fn fading(&self) -> bool {
+        self.hidden() && !self.folding
     }
 
     /// Hidden and done fading away, so nothing of it shows over the fullscreen window and it can

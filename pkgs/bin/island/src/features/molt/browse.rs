@@ -105,6 +105,7 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
                 width: FILTER_W,
                 focused: view.focus == Focus::Filter,
                 on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
+                folded: None,
             })],
             ..Default::default()
         },
