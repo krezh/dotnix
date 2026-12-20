@@ -59,16 +59,16 @@ in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "nimbra";
   # renovate: datasource=github-releases depName=nimbra-mail/desktop
-  version = "0.1.78";
+  version = "0.1.79";
 
   src = pkgs.fetchFromGitHub {
     owner = "nimbra-mail";
     repo = "desktop";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-c9UdnKNdxBae79idhzyv8hdkLjewaWsETLdWVfXS7R8=";
+    hash = "sha256-M+LMSLJonLT9R1LJW+WrB1W60qHtxZ6Krc5Z71GBlpo=";
   };
 
-  cargoHash = "sha256-JTJZ3hQEpKBGpmiVzo9MtI03jpx5BdzQRfPMkk17Koc=";
+  cargoHash = "sha256-WinD98PHFDKWkqHrzbAUHnqwi4fg5DMc7qEWVhsZdzk=";
 
   postPatch = ''
     mkdir -p third_party/gpui
