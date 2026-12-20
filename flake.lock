@@ -922,11 +922,11 @@
         "treefmt-nix": "treefmt-nix_2"
       },
       "locked": {
-        "lastModified": 1797785652,
-        "narHash": "sha256-6aaReNnmWu9djKrZFv9rWX1Iz2rtfslwGijEewRauhE=",
+        "lastModified": 1797787317,
+        "narHash": "sha256-kAEYogirv768VDaBQi0Ufc2rjGrNebS6CMtvMZQdfUQ=",
         "owner": "4evy",
         "repo": "nixcord",
-        "rev": "4a7d1c82c2a2242f27527f62ce18fafe2d8d53b1",
+        "rev": "a13618b04938fe0a4ddfa9fda522397f8a666814",
         "type": "github"
       },
       "original": {
