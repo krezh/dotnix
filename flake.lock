@@ -897,11 +897,11 @@
         "systems": "systems_3"
       },
       "locked": {
-        "lastModified": 1797826113,
-        "narHash": "sha256-ODzKWdf3jAzmIZNrcW2fjtWBBx85Yl93WRA9j67VUBo=",
+        "lastModified": 1797830003,
+        "narHash": "sha256-5X0uqoIFWplfSnfFTZQXs+I9RKeCYEsNqWzahjwS3yM=",
         "owner": "nix-community",
         "repo": "nix4vscode",
-        "rev": "d65ad1fc65f6f5757e77167c231419a3a6779c82",
+        "rev": "cc90ae7dd247eef41d3e5961db9fa18463a7595d",
         "type": "github"
       },
       "original": {
