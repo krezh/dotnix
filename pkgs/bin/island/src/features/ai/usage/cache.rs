@@ -1,8 +1,8 @@
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::history::Window;
-use crate::features::ai::state::{Freshness, Provider, Source};
 use crate::db::Owner;
+use crate::features::ai::state::{Freshness, Provider, Source};
 
 const MIGRATIONS: &[&str] = &[
     "

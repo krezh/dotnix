@@ -50,6 +50,7 @@ mod resume;
 mod rim;
 mod run;
 mod screensaver;
+mod secret;
 mod session_lock;
 mod share;
 mod signals;

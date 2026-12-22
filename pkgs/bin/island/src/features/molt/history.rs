@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use molt_core::{build::Target, report::Report};
+use molt_core::{build::Target, protocol::ActivationMode, report::Report};
 use rusqlite::{Connection, params};
 use tracing::warn;
 
@@ -15,7 +15,8 @@ use crate::{db, time};
 pub(super) const KEEP: i64 = 50;
 
 /// Only ever append.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE builds (
     id INTEGER PRIMARY KEY,
     target TEXT NOT NULL,
@@ -25,7 +26,9 @@ CREATE TABLE builds (
     UNIQUE (target, output)
 );
 CREATE INDEX builds_by_target ON builds (target, built_at);
-"];
+",
+    "ALTER TABLE builds ADD COLUMN fate TEXT;",
+];
 
 static DB: db::Owner = db::Owner::new("molt", MIGRATIONS);
 
@@ -36,15 +39,52 @@ const fn target_key(target: Target) -> &'static str {
     }
 }
 
+/// What became of a build after its review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Never activated.
+    Left,
+    Switched,
+    /// Made the default for the next boot.
+    Boot,
+}
+
+impl Fate {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Switched => "switched",
+            Self::Boot => "boot",
+        }
+    }
+
+    fn read(key: &str) -> Option<Self> {
+        [Self::Left, Self::Switched, Self::Boot]
+            .into_iter()
+            .find(|fate| fate.key() == key)
+    }
+}
+
+impl From<ActivationMode> for Fate {
+    fn from(mode: ActivationMode) -> Self {
+        match mode {
+            ActivationMode::Switch => Self::Switched,
+            ActivationMode::Boot => Self::Boot,
+        }
+    }
+}
+
+/// A rebuild of an output that was activated keeps its fate.
 fn write(db: &Connection, report: &Report, built_at: i64, keep: i64) -> Result<(), String> {
     let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
     let target = target_key(report.target);
     let output = report.output.to_string_lossy();
     db.execute(
-        "INSERT INTO builds (target, output, built_at, report) VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO builds (target, output, built_at, report, fate) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (target, output) DO UPDATE
-         SET built_at = excluded.built_at, report = excluded.report",
-        params![target, output, built_at, json],
+         SET built_at = excluded.built_at, report = excluded.report,
+             fate = COALESCE(builds.fate, excluded.fate)",
+        params![target, output, built_at, json, Fate::Left.key()],
     )
     .map_err(|error| error.to_string())?;
     db.execute(
@@ -54,6 +94,29 @@ fn write(db: &Connection, report: &Report, built_at: i64, keep: i64) -> Result<(
     )
     .map_err(|error| error.to_string())?;
     Ok(())
+}
+
+/// Saves the build too when it is not there yet, as its save may still wait on the keyring.
+fn write_fate(db: &Connection, report: &Report, fate: Fate, now: i64) -> Result<(), String> {
+    let json = serde_json::to_string(report).map_err(|error| error.to_string())?;
+    let target = target_key(report.target);
+    let output = report.output.to_string_lossy();
+    db.execute(
+        "INSERT INTO builds (target, output, built_at, report, fate) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (target, output) DO UPDATE SET fate = excluded.fate",
+        params![target, output, now, json, fate.key()],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Call it off the UI thread, as it may wait on the keyring.
+pub(super) fn activated(report: &Report, mode: ActivationMode) {
+    if let Err(error) = DB.with("save what became of a build to molt's history", |db| {
+        write_fate(db, report, mode.into(), time::now())
+    }) {
+        warn!("{error}");
+    }
 }
 
 /// Call it off the UI thread, as it may wait on the keyring.
@@ -71,6 +134,8 @@ pub struct Saved {
     /// Unix seconds.
     pub built_at: i64,
     pub report: Report,
+    /// `None` for one saved before this was kept.
+    pub fate: Option<Fate>,
     /// Its output is still in the Nix store.
     pub in_store: bool,
     /// The generation it was compared with, while a profile link still points at it.
@@ -118,17 +183,23 @@ pub enum Unread {
 }
 
 /// Newest first; a report that no longer reads is left out.
-fn list(db: &Connection) -> Result<Vec<(i64, Report)>, rusqlite::Error> {
+fn list(db: &Connection) -> Result<Vec<(i64, Report, Option<Fate>)>, rusqlite::Error> {
     let mut statement =
-        db.prepare("SELECT built_at, report FROM builds ORDER BY built_at DESC, id DESC")?;
+        db.prepare("SELECT built_at, report, fate FROM builds ORDER BY built_at DESC, id DESC")?;
     let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
     })?;
     let mut saved = Vec::new();
     for row in rows {
-        let (built_at, json) = row?;
+        let (built_at, json, fate) = row?;
         match serde_json::from_str(&json) {
-            Ok(report) => saved.push((built_at, report)),
+            Ok(report) => {
+                saved.push((built_at, report, fate.as_deref().and_then(Fate::read)));
+            }
             Err(error) => warn!("cannot read a saved build back: {error}"),
         }
     }
@@ -146,8 +217,9 @@ pub(super) fn read() -> Result<Vec<Saved>, Unread> {
     })?;
     Ok(saved
         .into_iter()
-        .map(|(built_at, report)| Saved {
+        .map(|(built_at, report, fate)| Saved {
             built_at,
+            fate,
             in_store: report.output.exists(),
             generation: profiles(report.target)
                 .and_then(|(dir, prefix)| generation(&dir, prefix, &report.baseline)),

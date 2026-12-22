@@ -90,7 +90,10 @@ fn chat_settings_serializes_default_and_custom_permissions() {
         serde_json::from_str(&chat_settings(&AgyPermissions::default())).unwrap();
     assert_eq!(default["toolPermission"], "request-review");
     assert_eq!(default["notifications"], false);
-    assert_eq!(default["permissions"]["allow"], serde_json::json!(["read_url(*)"]));
+    assert_eq!(
+        default["permissions"]["allow"],
+        serde_json::json!(["read_url(*)"])
+    );
     assert_eq!(default["permissions"]["ask"], serde_json::json!([]));
     assert_eq!(
         default["permissions"]["deny"],
@@ -116,6 +119,12 @@ fn chat_settings_serializes_default_and_custom_permissions() {
         custom["permissions"]["allow"],
         serde_json::json!(["read_url(*)", "command(git status)"])
     );
-    assert_eq!(custom["permissions"]["ask"], serde_json::json!(["command(git push)"]));
-    assert_eq!(custom["permissions"]["deny"], serde_json::json!(["write_file(.env)"]));
+    assert_eq!(
+        custom["permissions"]["ask"],
+        serde_json::json!(["command(git push)"])
+    );
+    assert_eq!(
+        custom["permissions"]["deny"],
+        serde_json::json!(["write_file(.env)"])
+    );
 }

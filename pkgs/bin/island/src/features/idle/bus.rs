@@ -174,12 +174,14 @@ pub fn serve(heard: Sender<Heard>) -> Result<Served, String> {
     if let Err(error) = follow_leaving(&connection, shared) {
         warn!("cannot hear apps leave, so what they asked may outlast them: {error}");
     }
-    let reply = block_on(
-        connection.request_name_with_flags(NAME, RequestNameFlags::REPLACE_EXISTING),
-    );
+    let reply =
+        block_on(connection.request_name_with_flags(NAME, RequestNameFlags::REPLACE_EXISTING));
     let unheard = match reply {
         Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            info!(name = NAME, "answering apps that ask the screen to stay awake");
+            info!(
+                name = NAME,
+                "answering apps that ask the screen to stay awake"
+            );
             None
         }
         Ok(_) => Some(format!(

@@ -3,16 +3,19 @@
 
 use std::time::Instant;
 
-use crate::features::{
-    Local,
-    osd::{Osd, Shown},
+use crate::{
+    features::{
+        Local,
+        osd::{Osd, Shown},
+    },
+    secret::SecretString,
 };
 
 use super::{Network, runtime::Request, state::State};
 
 pub struct Prompt {
     pub ssid: String,
-    pub text: String,
+    pub text: SecretString,
     /// The password shows as typed rather than as dots.
     pub shown: bool,
 }
@@ -27,7 +30,7 @@ impl View {
     pub fn ask(&mut self, ssid: &str) {
         self.prompt = Some(Prompt {
             ssid: ssid.to_owned(),
-            text: String::new(),
+            text: SecretString::default(),
             shown: false,
         });
     }

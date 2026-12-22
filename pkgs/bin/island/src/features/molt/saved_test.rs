@@ -1,14 +1,18 @@
 use chrono::NaiveDate;
 use molt_core::{
     build::Target,
+    home::repository::Revision,
     protocol::ActivationMode,
     report::{Report, flow::Msg as ReviewMsg, present::Ink},
     units::Hue,
 };
 use serde_json::json;
 
-use super::{History, Msg, Shelf, Unread, card, compared, counts, day, delta, output, range, view};
-use crate::features::molt::history::Saved;
+use super::{
+    History, Msg, Shelf, Unread, card, compared, counts, day, delta, outcome, output, range,
+    revision, view,
+};
+use crate::features::molt::history::{Fate, Saved};
 
 const NOW: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
@@ -42,6 +46,7 @@ fn saved(target: &str, output: &str, ago: i64, changes: &[(&str, &str)]) -> Save
     Saved {
         built_at: NOW - ago,
         report: report(target, output, changes),
+        fate: Some(Fate::Switched),
         in_store: true,
         generation: Some(4985),
     }
@@ -181,12 +186,31 @@ fn the_side_tells_the_picked_build() {
         .collect();
     assert_eq!(facts[0], ("Paths", "+31 · −9"));
     assert_eq!(facts[2], ("Took", "6m"));
-    assert_eq!(facts[3], ("Compared with", "Generation 4985"));
-    assert_eq!(facts[4], ("Output", "…-system"));
+    assert_eq!(facts[3], ("Outcome", "Switched"));
+    assert_eq!(facts[4], ("Revision", "—"));
+    assert_eq!(facts[5], ("Compared with", "Generation 4985"));
+    assert_eq!(facts[6], ("Output", "…-system"));
     assert_eq!(side.services[0].action, "Restart");
     assert_eq!(side.services[0].units, "sshd.service");
     assert!(side.gone.is_none());
     assert!(side.warnings.is_none());
+}
+
+#[test]
+fn a_build_tells_its_outcome_and_revision() {
+    assert_eq!(outcome(Some(Fate::Left)), "Not switched");
+    assert_eq!(outcome(Some(Fate::Boot)), "Set for reboot");
+    assert_eq!(outcome(None), "—");
+    let mut report = report("NixOs", "/nix/store/a-x", &[]);
+    report.revision = Some(Revision {
+        id: "0b09bd1d9ebf".to_owned(),
+        changed: false,
+    });
+    assert_eq!(revision(&report), "0b09bd1d");
+    if let Some(revision) = &mut report.revision {
+        revision.changed = true;
+    }
+    assert_eq!(revision(&report), "0b09bd1d · changed");
 }
 
 #[test]

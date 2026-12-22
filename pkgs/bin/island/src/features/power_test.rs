@@ -29,12 +29,20 @@ fn its_batteries_read_as_one() {
     supply(
         &root,
         "BAT0",
-        &[("type", "Battery"), ("capacity", "30"), ("status", "Discharging")],
+        &[
+            ("type", "Battery"),
+            ("capacity", "30"),
+            ("status", "Discharging"),
+        ],
     );
     supply(
         &root,
         "BAT1",
-        &[("type", "Battery"), ("capacity", "10"), ("status", "Discharging")],
+        &[
+            ("type", "Battery"),
+            ("capacity", "10"),
+            ("status", "Discharging"),
+        ],
     );
     assert_eq!(
         charge(&root),

@@ -49,5 +49,9 @@ fn open_for_matches_current_identity_and_rejects_stale_start_time() {
         pid: me.identity.pid,
         started: me.identity.started.wrapping_add(1),
     };
-    assert!(Process::open_for(me.identity.pid, Some(stale)).unwrap().is_none());
+    assert!(
+        Process::open_for(me.identity.pid, Some(stale))
+            .unwrap()
+            .is_none()
+    );
 }

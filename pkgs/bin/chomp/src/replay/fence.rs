@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, ppoll};
 use std::mem::size_of;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 pub(super) fn wait_written(mapping: &Dmabuf) -> Result<()> {
@@ -20,7 +20,7 @@ pub(super) fn wait_written(mapping: &Dmabuf) -> Result<()> {
 #[repr(C)]
 struct ExportSyncFile {
     flags: u32,
-    fd: i32,
+    fd: Option<OwnedFd>,
 }
 
 #[repr(C)]
@@ -65,24 +65,21 @@ fn retry_interrupted<T>(
 }
 
 fn export_sync_file(fd: BorrowedFd<'_>, deadline: Instant) -> Result<OwnedFd> {
-    let raw = retry_interrupted(deadline, || {
+    retry_interrupted(deadline, || {
         let mut export = ExportSyncFile {
             flags: DMA_BUF_SYNC_READ,
-            fd: -1,
+            fd: None,
         };
-        // The mapping keeps this DMA-BUF open throughout the export.
+        // The mapping keeps this DMA-BUF open throughout the export. The kernel replaces the -1 of
+        // `None` only on success, with a new descriptor that is ours to close.
         #[expect(unsafe_code)]
         let result =
             unsafe { libc::ioctl(fd.as_raw_fd(), DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &mut export) };
         Errno::result(result)?;
         Ok(export.fd)
     })
-    .context("Failed to export DMA-BUF sync file")?;
-    anyhow::ensure!(raw >= 0, "DMA-BUF sync file export returned invalid fd");
-    // Only successful export transfers a new descriptor, never the DMA-BUF itself.
-    #[expect(unsafe_code)]
-    let fence = unsafe { OwnedFd::from_raw_fd(raw) };
-    Ok(fence)
+    .context("Failed to export DMA-BUF sync file")?
+    .context("DMA-BUF sync file export returned no fd")
 }
 
 fn sync_file_status(fd: BorrowedFd<'_>, deadline: Instant) -> Result<i32> {

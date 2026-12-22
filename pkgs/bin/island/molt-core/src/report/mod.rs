@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::build::{GcRoot, Target};
 use crate::closure::ClosureDiff;
+use crate::home::repository::Revision;
 use crate::units::Hue;
 use config_diff::ConfigDiff;
 
@@ -102,6 +103,8 @@ pub struct Report {
     pub target: Target,
     pub flake: String,
     pub flake_dir: PathBuf,
+    /// What the flake was at as the build started, when it could be read.
+    pub revision: Option<Revision>,
     /// The running configuration the changes are compared against.
     pub baseline: PathBuf,
     /// Where the profile pointed when the report was built; activation refuses to go ahead if it
@@ -137,6 +140,7 @@ pub fn report_from_diff(metadata: ReportMetadata, diff: ClosureDiff) -> Report {
         target,
         flake,
         flake_dir,
+        revision: None,
         baseline,
         profile,
         output,

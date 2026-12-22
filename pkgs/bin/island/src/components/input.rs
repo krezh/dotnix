@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::panel::SharedString;
 
-use crate::{components::list, key::Key, panel::Handler};
+use crate::{components::list, key::Key, panel::Handler, secret::SecretString};
 
 pub const CARET: &str = "▏";
 
@@ -21,12 +21,50 @@ pub struct InputView {
     pub busy: bool,
     /// While `busy`, the send button turns into a stop button that calls this.
     pub on_stop: Option<Handler>,
-    /// Shows a dot for each character, such as for a password.
-    pub secret: bool,
     /// Typing goes here, so the caret shows; one of several fields may not have it.
     pub focused: bool,
     /// Clicked, such as to take the typing from another field.
     pub on_focus: Option<Handler>,
+}
+
+/// A dot for each character, for a field whose text must not reach the drawing.
+pub fn masked(text: &str) -> SharedString {
+    "•".repeat(text.chars().count()).into()
+}
+
+/// Text a field can edit.
+pub trait Editable {
+    fn text(&self) -> &str;
+    fn append(&mut self, text: &str);
+    fn keep(&mut self, len: usize);
+}
+
+impl Editable for String {
+    fn text(&self) -> &str {
+        self
+    }
+
+    fn append(&mut self, text: &str) {
+        self.push_str(text);
+    }
+
+    fn keep(&mut self, len: usize) {
+        self.truncate(len);
+    }
+}
+
+impl Editable for SecretString {
+    fn text(&self) -> &str {
+        self.as_str()
+    }
+
+    fn append(&mut self, text: &str) {
+        self.push_str(text);
+    }
+
+    fn keep(&mut self, len: usize) {
+        self.truncate(len);
+    }
 }
 
 /// What a key did to the text.
@@ -40,32 +78,32 @@ pub enum Edit {
 
 /// Enter sends and Shift+Enter starts a new line; Backspace removes a character, or a word with
 /// Ctrl; Ctrl+U clears; Escape cancels.
-pub fn edit(text: &mut String, key: &Key) -> Edit {
+pub fn edit(text: &mut impl Editable, key: &Key) -> Edit {
     match key.name.as_str() {
         "escape" => Edit::Cancel,
         "enter" if key.shift => {
-            text.push('\n');
+            text.append("\n");
             Edit::Changed
         }
         "enter" => Edit::Send,
         "backspace" if key.control => {
-            let kept = text.trim_end().len();
-            text.truncate(kept);
-            let start = text.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-            text.truncate(start);
+            let kept = text.text().trim_end();
+            let start = kept.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            text.keep(start);
             Edit::Changed
         }
         "backspace" => {
-            text.pop();
+            let last = text.text().char_indices().next_back();
+            text.keep(last.map_or(0, |(at, _)| at));
             Edit::Changed
         }
         "u" if key.control => {
-            text.clear();
+            text.keep(0);
             Edit::Changed
         }
         _ => match list::typed(key) {
             Some(typed) => {
-                text.push_str(typed);
+                text.append(typed);
                 Edit::Changed
             }
             None => Edit::Ignored,

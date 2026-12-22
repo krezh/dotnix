@@ -2,15 +2,18 @@
 
 #![forbid(unsafe_code)]
 
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
 
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Modifiers, RepeatInfo};
 use zeroize::Zeroize;
 
 use super::password::ROOM;
-use crate::gpu::{KEY_PACE, key_pace, named_key};
+use crate::gpu::{KEY_PACE, key_pace, named_key, wipe_event};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct TypedBytes {
     bytes: [u8; ROOM],
     len: usize,
@@ -31,6 +34,13 @@ impl TypedBytes {
 
     pub fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len]).unwrap_or_default()
+    }
+}
+
+/// Written by hand so a password never reaches the logs.
+impl fmt::Debug for TypedBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("TypedBytes(..)")
     }
 }
 
@@ -59,12 +69,6 @@ pub enum Keystroke {
     Typed(TypedBytes),
 }
 
-pub fn wipe_event(event: &mut KeyEvent) {
-    if let Some(mut utf8) = event.utf8.take() {
-        utf8.as_mut_str().zeroize();
-    }
-}
-
 fn keystroke_of(event: &mut KeyEvent, modifiers: &Modifiers) -> Option<Keystroke> {
     let named = named_key(event.keysym);
     let typed = event.utf8.as_deref().and_then(TypedBytes::from_str);
@@ -82,9 +86,7 @@ fn keystroke_of(event: &mut KeyEvent, modifiers: &Modifiers) -> Option<Keystroke
         {
             Some(Keystroke::Clear)
         }
-        _ if !modifiers.ctrl && !modifiers.alt && typed.is_some() => {
-            typed.map(Keystroke::Typed)
-        }
+        _ if !modifiers.ctrl && !modifiers.alt && typed.is_some() => typed.map(Keystroke::Typed),
         _ if named.is_some() || event.keysym.key_char().is_some() || typed.is_some() => {
             Some(Keystroke::Other)
         }

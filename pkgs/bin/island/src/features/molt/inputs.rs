@@ -316,7 +316,6 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             on_send: apply.then(|| p.call(|molt: &Molt| molt.inputs(Msg::ApplyPin))),
             busy: false,
             on_stop: None,
-            secret: false,
             focused: view.focus == Focus::Pin,
             on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Pin)),
         }));

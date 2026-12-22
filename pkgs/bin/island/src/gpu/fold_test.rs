@@ -41,5 +41,8 @@ fn what_it_names_stands_for_what_it_says() {
         said(&alert("3.1 GB", false).says(4)),
         said(&alert("1.2 GB", true).says(4))
     );
-    assert_ne!(said(&alert("3.1 GB", false).says(4)), said(&alert("3.1 GB", false).says(5)));
+    assert_ne!(
+        said(&alert("3.1 GB", false).says(4)),
+        said(&alert("3.1 GB", false).says(5))
+    );
 }

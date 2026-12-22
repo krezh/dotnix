@@ -132,7 +132,12 @@ pub(in crate::features::ai) fn reset(at: Option<i64>, freshness: Freshness, now:
     }
 }
 
-pub(in crate::features::ai) fn badge(limit: &Limit, freshness: Freshness, now: i64, countdown: bool) -> String {
+pub(in crate::features::ai) fn badge(
+    limit: &Limit,
+    freshness: Freshness,
+    now: i64,
+    countdown: bool,
+) -> String {
     if !freshness.is_fresh() {
         return format!("{}?", percent(limit.used));
     }
@@ -163,7 +168,11 @@ pub(in crate::features::ai) fn next_ago_ms(at: i64, now: i64) -> Option<u64> {
     u64::try_from(units::next_change(units::Label::Ago, elapsed).as_millis()).ok()
 }
 
-pub(in crate::features::ai) fn usage_next_change(sources: &[Source], state: &State, now: i64) -> Option<Duration> {
+pub(in crate::features::ai) fn usage_next_change(
+    sources: &[Source],
+    state: &State,
+    now: i64,
+) -> Option<Duration> {
     state
         .providers
         .iter()

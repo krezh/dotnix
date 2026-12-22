@@ -75,10 +75,7 @@ fn an_app_keeping_it_awake_stops_the_waits_and_its_end_starts_them_afresh() {
     assert_eq!(plan.hear(Heard::Apps(vec![app("zen")])), vec![Do::Disarm]);
     assert!(plan.kept_awake());
     assert_eq!(plan.hear(Heard::Idled(Step::Lock)), vec![]);
-    assert_eq!(
-        plan.hear(Heard::Apps(vec![app("zen"), app("mpv")])),
-        vec![]
-    );
+    assert_eq!(plan.hear(Heard::Apps(vec![app("zen"), app("mpv")])), vec![]);
     assert_eq!(plan.hear(Heard::Apps(vec![])), vec![Do::Arm(steps())]);
 }
 

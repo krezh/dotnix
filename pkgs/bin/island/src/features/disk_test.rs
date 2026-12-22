@@ -17,7 +17,10 @@ fn low(mount: &str, free: u64) -> Option<Low> {
 
 #[test]
 fn nothing_shows_with_room_on_every_disk() {
-    assert_eq!(judge(&disks(&[("/", 50_000), ("/nix", 20_000)]), LOW, None), (None, None));
+    assert_eq!(
+        judge(&disks(&[("/", 50_000), ("/nix", 20_000)]), LOW, None),
+        (None, None)
+    );
 }
 
 #[test]
@@ -29,12 +32,24 @@ fn the_fullest_low_disk_shows() {
 #[test]
 fn a_snooze_holds_until_half_as_much_is_free() {
     let snoozed = Some(6_000);
-    assert_eq!(judge(&disks(&[("/", 4_000)]), LOW, snoozed), (None, snoozed));
-    assert_eq!(judge(&disks(&[("/", 3_001)]), LOW, snoozed), (None, snoozed));
-    assert_eq!(judge(&disks(&[("/", 3_000)]), LOW, snoozed), (low("/", 3_000), None));
+    assert_eq!(
+        judge(&disks(&[("/", 4_000)]), LOW, snoozed),
+        (None, snoozed)
+    );
+    assert_eq!(
+        judge(&disks(&[("/", 3_001)]), LOW, snoozed),
+        (None, snoozed)
+    );
+    assert_eq!(
+        judge(&disks(&[("/", 3_000)]), LOW, snoozed),
+        (low("/", 3_000), None)
+    );
 }
 
 #[test]
 fn a_snooze_ends_once_no_disk_is_low() {
-    assert_eq!(judge(&disks(&[("/", 12_000)]), LOW, Some(6_000)), (None, None));
+    assert_eq!(
+        judge(&disks(&[("/", 12_000)]), LOW, Some(6_000)),
+        (None, None)
+    );
 }

@@ -40,7 +40,9 @@ fn tell(held: &Held) {
 
 /// Keeps the screen awake for `who` while `on`, or lets go.
 pub fn hold(who: &str, why: &str, on: bool) {
-    let mut held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let changed = if on {
         held.by.insert(who.to_owned(), why.to_owned()).as_deref() != Some(why)
     } else {
@@ -53,7 +55,9 @@ pub fn hold(who: &str, why: &str, on: bool) {
 
 /// Where to tell of every change from now on, starting with what is held already.
 pub fn listen(heard: Sender<Heard>) {
-    let mut held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     held.heard = Some(heard);
     tell(&held);
 }

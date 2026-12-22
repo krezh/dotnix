@@ -39,7 +39,7 @@ use wayland_client::{
 use super::{
     auth::Checker,
     entry::{Entry, Phase},
-    keyboard::{Keyboard, Keystroke, wipe_event},
+    keyboard::{Keyboard, Keystroke},
     news::News,
     run::Stopped,
     session,
@@ -47,7 +47,7 @@ use super::{
     watchdog::Watchdog,
 };
 use crate::{
-    gpu::{Scales, Woken, drain, wait_with},
+    gpu::{Scales, Woken, drain, wait_with, wipe_event},
     picture, profile,
     share::shm::{Attached, Buffer},
 };

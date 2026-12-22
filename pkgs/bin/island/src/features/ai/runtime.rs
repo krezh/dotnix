@@ -320,7 +320,12 @@ fn chat(
     }
 }
 
-fn begin(state: &mut State, settings: &Settings, sources: &[Source], sender: &Sender<Message>) -> usize {
+fn begin(
+    state: &mut State,
+    settings: &Settings,
+    sources: &[Source],
+    sender: &Sender<Message>,
+) -> usize {
     state.attempted_at = Some(time::now_ms());
     state.refreshing = !sources.is_empty();
     for &source in sources {

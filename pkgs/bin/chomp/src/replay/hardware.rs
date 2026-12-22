@@ -54,81 +54,112 @@ struct SoftwareUpload {
     converted: frame::Video,
 }
 
-pub struct HardwareEncoder {
-    capture_frames: HardwareFrames,
-    encode_frames: HardwareFrames,
-    normal_filter: CaptureFilter,
-    inverted_filter: CaptureFilter,
-    encoder: ffmpeg::encoder::video::Encoder,
-    software: Option<SoftwareUpload>,
+#[derive(Clone, Copy)]
+pub struct EncoderOptions<'a> {
+    pub input: (u32, u32),
+    pub output: (u32, u32),
+    pub fps: u32,
+    pub bitrate_bits: usize,
+    pub codec_name: &'a str,
+    pub device_path: &'a Path,
 }
 
-impl HardwareEncoder {
-    pub fn new(
-        width: u32,
-        height: u32,
-        fps: u32,
-        bitrate_bits: usize,
-        capture_format: Pixel,
-        device_path: &Path,
-    ) -> Result<Self> {
-        Self::new_with_options(
-            width,
-            height,
-            width,
-            height,
-            fps,
-            bitrate_bits,
-            capture_format,
-            "h264_vaapi",
-            device_path,
-        )
-    }
+fn open_device(path: &Path) -> Result<HardwareDevice> {
+    (*FFMPEG).context("Failed to initialize FFmpeg")?;
+    HardwareDevice::open(path)
+}
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_with_options(
-        input_width: u32,
-        input_height: u32,
-        output_width: u32,
-        output_height: u32,
-        fps: u32,
-        bitrate_bits: usize,
-        capture_format: Pixel,
-        codec_name: &str,
-        device_path: &Path,
-    ) -> Result<Self> {
-        let input = frame_dimensions(input_width, input_height)?;
-        let output = frame_dimensions(output_width, output_height)?;
-        let (rate, gop) = frame_rate(fps)?;
-        (*FFMPEG).context("Failed to initialize FFmpeg")?;
-        let device = HardwareDevice::open(device_path)?;
-        let capture_frames = device.frames(capture_format, input)?;
-        let encode_frames = device.frames(Pixel::NV12, output)?;
-        let normal_filter = create_filter(&capture_frames, output, false)?;
-        let inverted_filter = create_filter(&capture_frames, output, true)?;
-        let codec = encoder::find_by_name(codec_name)
-            .with_context(|| format!("{codec_name} is unavailable"))?;
-        let mut video = encode_frames.encoder(codec)?;
+/// The VA-API encoder itself, whatever its frames come from.
+pub struct VideoEncoder {
+    frames: HardwareFrames,
+    encoder: ffmpeg::encoder::video::Encoder,
+}
+
+impl VideoEncoder {
+    fn new(device: &HardwareDevice, options: &EncoderOptions<'_>) -> Result<Self> {
+        let output = frame_dimensions(options.output.0, options.output.1)?;
+        let (rate, gop) = frame_rate(options.fps)?;
+        let frames = device.frames(Pixel::NV12, output)?;
+        let codec = encoder::find_by_name(options.codec_name)
+            .with_context(|| format!("{} is unavailable", options.codec_name))?;
+        let mut video = frames.encoder(codec)?;
         video.set_time_base(TIME_BASE);
         video.set_frame_rate(Some(rate));
-        video.set_bit_rate(bitrate_bits);
+        video.set_bit_rate(options.bitrate_bits);
         video.set_gop(gop);
         video.set_max_b_frames(0);
         video.set_flags(codec::Flags::GLOBAL_HEADER);
-        let mut options = Dictionary::new();
-        options.set("low_power", "0");
+        let mut settings = Dictionary::new();
+        settings.set("low_power", "0");
         let encoder = video
-            .open_with(options)
-            .with_context(|| format!("Failed to open {codec_name}"))?;
+            .open_with(settings)
+            .with_context(|| format!("Failed to open {}", options.codec_name))?;
+        Ok(Self { frames, encoder })
+    }
 
+    pub fn finish(&mut self) -> Result<Vec<Packet>> {
+        self.encoder
+            .send_eof()
+            .context("Failed to finish VA-API encoder")?;
+        self.receive_packets()
+    }
+
+    fn receive_packets(&mut self) -> Result<Vec<Packet>> {
+        let mut packets = Vec::new();
+        loop {
+            let mut packet = Packet::empty();
+            match self.encoder.receive_packet(&mut packet) {
+                Ok(()) => {
+                    packet.set_time_base(TIME_BASE);
+                    packets.push(packet);
+                }
+                Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => break,
+                Err(ffmpeg::Error::Eof) => break,
+                Err(error) => return Err(error).context("Failed to receive encoded packet"),
+            }
+        }
+        Ok(packets)
+    }
+
+    pub fn codec(&self) -> &codec::Context {
+        self.encoder.as_ref()
+    }
+
+    pub fn time_base(&self) -> Rational {
+        TIME_BASE
+    }
+}
+
+/// Encodes frames the compositor wrote straight into GPU memory.
+pub struct DmabufEncoder {
+    video: VideoEncoder,
+    capture_frames: HardwareFrames,
+    normal_filter: CaptureFilter,
+    inverted_filter: CaptureFilter,
+}
+
+impl DmabufEncoder {
+    pub fn new(options: &EncoderOptions<'_>, capture_format: Pixel) -> Result<Self> {
+        let input = frame_dimensions(options.input.0, options.input.1)?;
+        let output = frame_dimensions(options.output.0, options.output.1)?;
+        let device = open_device(options.device_path)?;
+        let capture_frames = device.frames(capture_format, input)?;
+        let normal_filter = create_filter(&capture_frames, output, false)?;
+        let inverted_filter = create_filter(&capture_frames, output, true)?;
         Ok(Self {
+            video: VideoEncoder::new(&device, options)?,
             capture_frames,
-            encode_frames,
             normal_filter,
             inverted_filter,
-            encoder,
-            software: None,
         })
+    }
+
+    pub fn video(&self) -> &VideoEncoder {
+        &self.video
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<Packet>> {
+        self.video.finish()
     }
 
     pub fn allocate_capture_frame(&mut self) -> Result<HardwareFrame> {
@@ -151,20 +182,44 @@ impl HardwareEncoder {
             &mut self.normal_filter
         };
         filter.process(surface, |filtered| {
-            self.encoder
+            self.video
+                .encoder
                 .send_frame(filtered)
                 .context("Failed to submit converted VA-API frame")
         })?;
 
-        self.receive_packets()
+        self.video.receive_packets()
+    }
+}
+
+/// Encodes captured pixels held in shared memory.
+pub struct ImageEncoder {
+    video: VideoEncoder,
+    input: (u32, u32),
+    software: Option<SoftwareUpload>,
+}
+
+impl ImageEncoder {
+    pub fn new(options: &EncoderOptions<'_>) -> Result<Self> {
+        frame_dimensions(options.input.0, options.input.1)?;
+        let device = open_device(options.device_path)?;
+        Ok(Self {
+            video: VideoEncoder::new(&device, options)?,
+            input: options.input,
+            software: None,
+        })
     }
 
-    pub fn encode_image(
-        &mut self,
-        image: &CapturedImage,
-        timestamp_micros: i64,
-    ) -> Result<Vec<Packet>> {
-        let (input_width, input_height) = self.capture_frames.dimensions();
+    pub fn video(&self) -> &VideoEncoder {
+        &self.video
+    }
+
+    pub fn finish(&mut self) -> Result<Vec<Packet>> {
+        self.video.finish()
+    }
+
+    pub fn encode(&mut self, image: &CapturedImage, timestamp_micros: i64) -> Result<Vec<Packet>> {
+        let (input_width, input_height) = self.input;
         anyhow::ensure!(
             (image.width, image.height) == (input_width, input_height),
             "Captured image dimensions changed to {}x{}",
@@ -182,7 +237,7 @@ impl HardwareEncoder {
             .as_ref()
             .is_none_or(|software| software.pixel != pixel);
         if recreate {
-            let (output_width, output_height) = self.encode_frames.dimensions();
+            let (output_width, output_height) = self.video.frames.dimensions();
             self.software = Some(SoftwareUpload {
                 pixel,
                 scaler: Scaler::get(
@@ -225,44 +280,13 @@ impl HardwareEncoder {
             .scaler
             .run(&software.source, &mut software.converted)
             .context("Failed to convert captured pixels")?;
-        let mut hardware = self.encode_frames.upload(&software.converted)?;
+        let mut hardware = self.video.frames.upload(&software.converted)?;
         hardware.set_pts(Some(timestamp_micros));
-        self.encoder
+        self.video
+            .encoder
             .send_frame(&hardware)
             .context("Failed to submit uploaded VA-API frame")?;
-        self.receive_packets()
-    }
-
-    pub fn finish(&mut self) -> Result<Vec<Packet>> {
-        self.encoder
-            .send_eof()
-            .context("Failed to finish VA-API encoder")?;
-        self.receive_packets()
-    }
-
-    fn receive_packets(&mut self) -> Result<Vec<Packet>> {
-        let mut packets = Vec::new();
-        loop {
-            let mut packet = Packet::empty();
-            match self.encoder.receive_packet(&mut packet) {
-                Ok(()) => {
-                    packet.set_time_base(TIME_BASE);
-                    packets.push(packet);
-                }
-                Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => break,
-                Err(ffmpeg::Error::Eof) => break,
-                Err(error) => return Err(error).context("Failed to receive encoded packet"),
-            }
-        }
-        Ok(packets)
-    }
-
-    pub fn codec(&self) -> &codec::Context {
-        self.encoder.as_ref()
-    }
-
-    pub fn time_base(&self) -> Rational {
-        TIME_BASE
+        self.video.receive_packets()
     }
 }
 

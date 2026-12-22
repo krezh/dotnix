@@ -2376,8 +2376,11 @@ fn trail_node(trail: Trail) -> Node {
                         fill.outline(tinted(ACCENT, 0x8c), CONTROL_RADIUS)
                     })
             } else {
-                control(Some(Rest::Fill(tinted(SURFACE1, CONTROL_ALPHA))), CONTROL_RADIUS)
-                    .tip(field.placeholder)
+                control(
+                    Some(Rest::Fill(tinted(SURFACE1, CONTROL_ALPHA))),
+                    CONTROL_RADIUS,
+                )
+                .tip(field.placeholder)
             };
             div()
                 .flex_none()
@@ -4532,11 +4535,7 @@ pub(super) fn input(view: InputView) -> Node {
     const PAD_X: f32 = 12.0;
     const PAD_Y: f32 = 13.0;
     let empty = view.text.is_empty();
-    let typed = if view.secret {
-        "•".repeat(view.text.chars().count())
-    } else {
-        view.text.to_string()
-    };
+    let typed = view.text.to_string();
     let (shown, caret) = match (empty, view.focused) {
         (true, true) => (format!("{CARET}{}", view.placeholder), 0..CARET.len()),
         (true, false) => (view.placeholder.to_string(), 0..0),

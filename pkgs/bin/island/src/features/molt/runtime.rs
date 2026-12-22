@@ -288,9 +288,16 @@ impl Building {
         );
         let requests = requests.clone();
         thread::spawn(move || {
+            let review::Effect::Activate(mode, report) = &effect;
+            let (mode, report) = (*mode, report.clone());
             let msg = review::run(effect, &AtomicBool::new(false));
             done.store(true, Ordering::Relaxed);
+            let activated = matches!(msg, review::Msg::Activated(_, Ok(())));
             let _ = requests.send(Request::Review(msg));
+            if activated {
+                history::activated(&report, mode);
+                let _ = requests.send(Request::History(saved::Msg::Read(history::read())));
+            }
         });
     }
 

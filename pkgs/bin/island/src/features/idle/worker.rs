@@ -1,11 +1,6 @@
 //! Runs the plan: hears what happens, and does what it says.
 
-use std::{
-    io,
-    process::Child,
-    sync::mpsc,
-    time::Duration,
-};
+use std::{io, process::Child, sync::mpsc, time::Duration};
 
 use tracing::{info, warn};
 use zbus::Connection;
@@ -99,7 +94,11 @@ pub fn start(feed: Feed<State>, settings: &Settings) -> Result<Connection, Strin
                 if now.awake.is_empty() {
                     info!("nothing keeps the screen awake any more");
                 }
-                for awake in now.awake.iter().filter(|awake| !shown.awake.contains(awake)) {
+                for awake in now
+                    .awake
+                    .iter()
+                    .filter(|awake| !shown.awake.contains(awake))
+                {
                     info!(who = awake.who, why = awake.why, "kept awake");
                 }
                 shown = now;

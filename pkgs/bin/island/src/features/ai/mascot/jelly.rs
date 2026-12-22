@@ -76,9 +76,9 @@ pub(in crate::features::ai) fn mood(state: &State, near: bool) -> Mood {
                 ((peak - TIRES_FROM) / (100.0 - TIRES_FROM)).clamp(0.0, 1.0) as f32
             })
             .sum();
-        let any_out = with_limits
-            .iter()
-            .any(|seen| seen.provider.severity() == crate::features::ai::state::Severity::Exhausted);
+        let any_out = with_limits.iter().any(|seen| {
+            seen.provider.severity() == crate::features::ai::state::Severity::Exhausted
+        });
         let avg = sum / with_limits.len() as f32;
         if any_out { avg.max(0.25) } else { avg }
     };
@@ -182,7 +182,12 @@ pub(in crate::features::ai) fn title(sources: &[Source], state: &State, tab: Tab
     }
 }
 
-pub(in crate::features::ai) fn lead(ai: &Ai, state: &State, view: &View, p: &PanelCx<'_>) -> Option<HeaderLead> {
+pub(in crate::features::ai) fn lead(
+    ai: &Ai,
+    state: &State,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> Option<HeaderLead> {
     let pose = view.pose()?;
     Some(HeaderLead {
         mark: body::mark(pose),

@@ -15,7 +15,9 @@ use super::{probe, state::State, worker};
 use crate::{
     components::chart,
     features::Feed,
-    resume, supervisor,
+    resume,
+    secret::SecretString,
+    supervisor,
     sync::{Watchers, Watching, lock},
 };
 
@@ -59,7 +61,7 @@ pub(super) enum Request {
     Scan,
     /// A saved network, or an open one.
     Connect(String),
-    Join(String, String),
+    Join(String, SecretString),
     Disconnect,
     Forget(String),
     Vpn(String, Option<bool>),

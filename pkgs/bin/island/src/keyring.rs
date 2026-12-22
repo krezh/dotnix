@@ -40,10 +40,9 @@ fn random_key() -> Result<SecretBytes, String> {
     let bytes = key.as_mut_bytes();
     let mut offset = 0;
     while offset < bytes.len() {
-        let filled = rustix::io::retry_on_intr(|| {
-            getrandom(&mut bytes[offset..], GetRandomFlags::empty())
-        })
-        .map_err(|error| format!("cannot make a key: {error}"))?;
+        let filled =
+            rustix::io::retry_on_intr(|| getrandom(&mut bytes[offset..], GetRandomFlags::empty()))
+                .map_err(|error| format!("cannot make a key: {error}"))?;
         if filled == 0 {
             return Err("cannot make a key: unexpected empty getrandom".to_owned());
         }

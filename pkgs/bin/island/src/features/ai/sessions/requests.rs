@@ -52,7 +52,12 @@ impl Waiting {
     }
 
     /// False when it was already answered, here or by running out of time.
-    pub(in crate::features::ai) fn answer(&mut self, state: &mut State, id: u64, answer: &Answer) -> bool {
+    pub(in crate::features::ai) fn answer(
+        &mut self,
+        state: &mut State,
+        id: u64,
+        answer: &Answer,
+    ) -> bool {
         let Some(reply) = self.replies.remove(&id) else {
             return false;
         };
@@ -72,7 +77,13 @@ impl Waiting {
     /// The pointer came over `island` or left it. Nothing runs out while it is over any island;
     /// once it is over none, each request gets back the time it was held. True when what waits
     /// on you shows that.
-    pub(in crate::features::ai) fn hold(&mut self, state: &mut State, island: u64, over: bool, now: i64) -> bool {
+    pub(in crate::features::ai) fn hold(
+        &mut self,
+        state: &mut State,
+        island: u64,
+        over: bool,
+        now: i64,
+    ) -> bool {
         let was = !self.holders.is_empty();
         if over {
             self.holders.insert(island);
@@ -144,7 +155,12 @@ fn last(request: &Request) -> i64 {
 /// asked about has run, or its turn or session is over. Tells run on their own and can arrive
 /// late, so only what was asked before then goes, and one finished call settles only the oldest
 /// request for it. True when any went.
-pub(in crate::features::ai) fn settle(state: &mut State, waiting: &mut Waiting, hook: &Hook, told_at: i64) -> bool {
+pub(in crate::features::ai) fn settle(
+    state: &mut State,
+    waiting: &mut Waiting,
+    hook: &Hook,
+    told_at: i64,
+) -> bool {
     let session = &hook.from().session;
     let mut before = state
         .requests

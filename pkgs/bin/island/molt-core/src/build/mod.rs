@@ -17,6 +17,7 @@ use std::time::Duration;
 use crate::activation;
 use crate::closure::query_diff;
 use crate::config::Config;
+use crate::home::repository;
 use crate::nix::{NixBuildProgress, run, run_nix_command, strip_ansi};
 use crate::report::config_diff;
 use crate::report::{Report, ReportMetadata, remove_config_files, report_from_diff};
@@ -102,6 +103,7 @@ pub fn build_report(
         BuildPhase::Evaluate,
         target.evaluation_message(),
     ));
+    let revision = repository::revision(&config.flake_dir, cancellation).ok();
     let derivation = run_nix_command(
         Command::new(NIX)
             .args(["eval", "--raw", "--log-format", "internal-json", "-v"])
@@ -194,6 +196,7 @@ pub fn build_report(
         ));
         report.operational_impact = activation::analyze_nixos(&report.output, cancellation);
     }
+    report.revision = revision;
     report.built_in = Some(started.elapsed());
     report.warnings = warnings.into_inner();
     Ok(report)

@@ -10,7 +10,7 @@ pub mod shm;
 use std::{
     any::Any,
     io::{self, ErrorKind},
-    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     sync::{
         Arc, LazyLock, Mutex, PoisonError, RwLock, RwLockReadGuard,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -264,7 +264,7 @@ pub fn poll() {
 #[repr(C)]
 struct ExportSyncFile {
     flags: u32,
-    fd: i32,
+    fd: Option<OwnedFd>,
 }
 
 #[repr(C)]
@@ -349,9 +349,10 @@ fn wait_written(fd: &OwnedFd) -> Result<(), String> {
     let fence = loop {
         let mut export = ExportSyncFile {
             flags: SYNC_READ,
-            fd: -1,
+            fd: None,
         };
-        // The ioctl fills this fixed-size header and transfers a fresh fd only on success.
+        // The ioctl fills this fixed-size header. It replaces the -1 of `None` only on success,
+        // with a fresh fd that is ours to close.
         #[expect(unsafe_code)]
         let asked = unsafe {
             libc::ioctl(
@@ -367,11 +368,9 @@ fn wait_written(fd: &OwnedFd) -> Result<(), String> {
             }
             return Err(format!("cannot export dma-buf sync file: {error}"));
         }
-        if export.fd < 0 {
-            return Err("dma-buf sync file export returned invalid fd".to_owned());
-        }
-        #[expect(unsafe_code)]
-        break unsafe { OwnedFd::from_raw_fd(export.fd) };
+        break export
+            .fd
+            .ok_or_else(|| "dma-buf sync file export returned no fd".to_owned())?;
     };
     wait_readable(&fence, deadline)?;
     check_sync_file_status(fence.as_fd(), deadline)

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use anyhow::{Context, Result};
 use wayland_client::{
     Connection, Dispatch, QueueHandle, WEnum, delegate_noop,
@@ -13,7 +15,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
 };
 
-use super::toplevel_frame::dmabuf_buffer;
+use super::toplevel_frame::{COPY_TIMEOUT, dispatch_until, dmabuf_buffer};
 use crate::render::Rect;
 use crate::replay::hardware::HardwareFrame;
 
@@ -168,7 +170,7 @@ impl VideoCapture {
         output: &wl_output::WlOutput,
         rect: Rect,
     ) -> Result<(u32, u32, u32)> {
-        let (frame, state) = self.request_region(output, rect)?;
+        let (frame, state) = self.request_region(output, rect, Instant::now() + COPY_TIMEOUT)?;
         let result = (|| {
             Ok((
                 state.width.context("No capture width received")?,
@@ -189,7 +191,8 @@ impl VideoCapture {
         rect: Rect,
         hardware: &HardwareFrame,
     ) -> Result<(i64, bool)> {
-        let (frame, mut state) = self.request_region(output, rect)?;
+        let deadline = Instant::now() + COPY_TIMEOUT;
+        let (frame, mut state) = self.request_region(output, rect, deadline)?;
         let result = (|| {
             let width = state.width.context("No capture width received")?;
             let height = state.height.context("No capture height received")?;
@@ -208,9 +211,13 @@ impl VideoCapture {
             let (params, buffer) = dmabuf_buffer(&self.dmabuf, &qh, hardware, format)?;
             let copy_result = (|| {
                 frame.copy(&buffer);
-                while !state.ready && !state.failed {
-                    self.event_queue.blocking_dispatch(&mut state)?;
-                }
+                dispatch_until(
+                    &mut self.event_queue,
+                    &mut state,
+                    deadline.saturating_duration_since(Instant::now()),
+                    |state| state.ready || state.failed,
+                )
+                .context("Waiting for the compositor to copy the frame")?;
                 anyhow::ensure!(!state.failed, "The compositor rejected DMA-BUF screencopy");
                 Ok((
                     state
@@ -232,6 +239,7 @@ impl VideoCapture {
         &mut self,
         output: &wl_output::WlOutput,
         rect: Rect,
+        deadline: Instant,
     ) -> Result<(ZwlrScreencopyFrameV1, CaptureState)> {
         let qh = self.event_queue.handle();
         let frame = self.manager.capture_output_region(
@@ -246,9 +254,13 @@ impl VideoCapture {
         );
         let mut state = CaptureState::new(Some(frame.clone()));
         let wait_result = (|| {
-            while !state.offered && !state.failed {
-                self.event_queue.blocking_dispatch(&mut state)?;
-            }
+            dispatch_until(
+                &mut self.event_queue,
+                &mut state,
+                deadline.saturating_duration_since(Instant::now()),
+                |state| state.offered || state.failed,
+            )
+            .context("Waiting for the screencopy buffer offer")?;
             anyhow::ensure!(!state.failed, "The compositor rejected the capture request");
             Ok(())
         })();

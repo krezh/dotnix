@@ -1,5 +1,5 @@
-use super::{Edit, edit};
-use crate::key::Key;
+use super::{Edit, edit, masked};
+use crate::{key::Key, secret::SecretString};
 
 #[derive(Clone, Copy, Default)]
 struct Modifiers {
@@ -74,4 +74,29 @@ fn control_keys_edit_words_and_clear() {
         edit(&mut text, &key("c", control, Some("c"))),
         Edit::Ignored
     );
+}
+
+#[test]
+fn a_secret_edits_like_any_other_text() {
+    let mut text = SecretString::default();
+    for typed in ["p", "ä", " ", "q", "ö"] {
+        assert_eq!(edit(&mut text, &plain(typed, typed)), Edit::Changed);
+    }
+    let backspace = key("backspace", Modifiers::default(), None);
+    edit(&mut text, &backspace);
+    assert_eq!(text.as_str(), "pä q");
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    edit(&mut text, &key("backspace", control, None));
+    assert_eq!(text.as_str(), "pä ");
+    edit(&mut text, &key("u", control, None));
+    assert!(text.is_empty());
+    assert_eq!(edit(&mut text, &backspace), Edit::Changed);
+}
+
+#[test]
+fn masking_shows_one_dot_for_each_character() {
+    assert_eq!(masked("pä🔒").to_string(), "•••");
 }

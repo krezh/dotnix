@@ -71,8 +71,9 @@ impl AgyStream {
                         }
                     }
                     Some("tool") => {
-                        let name = text(update, "tool_name")
-                            .or_else(|| update.get("tool_info").and_then(|info| text(info, "name")));
+                        let name = text(update, "tool_name").or_else(|| {
+                            update.get("tool_info").and_then(|info| text(info, "name"))
+                        });
                         let Some(name) = name else {
                             return out;
                         };

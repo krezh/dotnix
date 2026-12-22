@@ -14,7 +14,10 @@ pub fn short(who: &str) -> &str {
     if who.contains(' ') || who.matches('.').count() < 2 {
         return who;
     }
-    who.rsplit('.').next().filter(|name| !name.is_empty()).unwrap_or(who)
+    who.rsplit('.')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(who)
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -39,7 +42,10 @@ fn holders(awake: &[Awake]) -> String {
 }
 
 fn header(state: &State) -> Line {
-    let line = Line::new().plain("  ").push(Tone::Strong, "Idle").plain("  ");
+    let line = Line::new()
+        .plain("  ")
+        .push(Tone::Strong, "Idle")
+        .plain("  ");
     if !state.minding {
         return line.push(Tone::Faint, "not minded");
     }
@@ -53,20 +59,33 @@ fn header(state: &State) -> Line {
 }
 
 fn steps(state: &State) -> Vec<Line> {
-    let longest = state.steps.iter().map(|(_, after)| *after).max().unwrap_or_default();
+    let longest = state
+        .steps
+        .iter()
+        .map(|(_, after)| *after)
+        .max()
+        .unwrap_or_default();
     let times: Vec<String> = state
         .steps
         .iter()
         .map(|(_, after)| units::running(after.as_secs()))
         .collect();
-    let time_width = times.iter().map(|time| time.chars().count()).max().unwrap_or(0);
+    let time_width = times
+        .iter()
+        .map(|time| time.chars().count())
+        .max()
+        .unwrap_or(0);
     let label_width = state
         .steps
         .iter()
         .map(|(step, _)| step.label().chars().count())
         .max()
         .unwrap_or(0);
-    let mut lines = vec![Line::new().plain("  ").push(Tone::Heading, "When nothing is touched")];
+    let mut lines = vec![
+        Line::new()
+            .plain("  ")
+            .push(Tone::Heading, "When nothing is touched"),
+    ];
     for ((step, after), time) in state.steps.iter().zip(&times) {
         let filled = if longest.is_zero() {
             0

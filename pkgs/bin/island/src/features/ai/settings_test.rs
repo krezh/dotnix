@@ -10,7 +10,10 @@ fn defaults_keep_read_only_web_permissions() {
     assert!(settings.claude.permissions.deny.is_empty());
 
     assert_eq!(settings.agy.command, "agy");
-    assert_eq!(settings.agy.permissions.mode, AgyPermissionMode::RequestReview);
+    assert_eq!(
+        settings.agy.permissions.mode,
+        AgyPermissionMode::RequestReview
+    );
     assert_eq!(settings.agy.permissions.allow, ["read_url(*)"]);
     assert!(settings.agy.permissions.ask.is_empty());
     assert_eq!(
@@ -57,7 +60,10 @@ fn partial_provider_overrides_keep_other_defaults() {
     assert!(settings.is_limit_disabled(Source::Claude, "anthropic", "five_hour"));
     assert!(!settings.is_limit_disabled(Source::Claude, "anthropic", "seven_day"));
     assert_eq!(settings.agy.command, "/run/current-system/sw/bin/agy");
-    assert_eq!(settings.agy.permissions.mode, AgyPermissionMode::ProceedInSandbox);
+    assert_eq!(
+        settings.agy.permissions.mode,
+        AgyPermissionMode::ProceedInSandbox
+    );
     assert_eq!(settings.agy.permissions.allow, ["read_url(*)"]);
     assert_eq!(settings.agy.permissions.ask, ["command(git push)"]);
     assert!(settings.is_limit_disabled(Source::Agy, "google-antigravity", "3p-weekly"));

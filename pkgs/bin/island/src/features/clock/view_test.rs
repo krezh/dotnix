@@ -65,7 +65,10 @@ fn toggling_an_event_queues_its_details_for_measure_without_sync() {
 
     let mut view = View::default();
     view.toggle("event-a", Some("Notes".to_owned()), true);
-    assert_eq!(view.details, vec![("event-a".to_owned(), Some("Notes".to_owned()), true)]);
+    assert_eq!(
+        view.details,
+        vec![("event-a".to_owned(), Some("Notes".to_owned()), true)]
+    );
 
     let lines = |_: &str, _: f32, _: f32| 1;
     assert!(view.measure(&Measure::new(&lines)));

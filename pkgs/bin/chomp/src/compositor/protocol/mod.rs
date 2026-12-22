@@ -12,4 +12,5 @@ mod video_capture;
 
 pub use outputs::get_outputs;
 pub use screencopy::Screencopy;
+pub use toplevel_frame::CaptureTimeout;
 pub use video_capture::VideoCapture;

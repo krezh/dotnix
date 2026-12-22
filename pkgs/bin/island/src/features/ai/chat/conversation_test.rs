@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use super::{
-    Backend, Chat, Conversation, Line, Programs, Steps, Streamed, model, model_backend,
-    model_index,
+    Backend, Chat, Conversation, Line, Programs, Steps, Streamed, model, model_backend, model_index,
 };
 use crate::features::ai::settings::{AgySettings, ClaudeSettings};
 

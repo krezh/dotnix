@@ -346,18 +346,12 @@ pub(super) fn accept_opened(
     Some(identity)
 }
 
-pub(super) fn confirmed(
-    app: &Open,
-    source: Source,
-    clients: &[Client],
-    layers: &[Layer],
-) -> bool {
+pub(super) fn confirmed(app: &Open, source: Source, clients: &[Client], layers: &[Layer]) -> bool {
     match source {
         Source::Client(expected) => {
             window_present(app, clients)
-                && expected.is_none_or(|expected| {
-                    app.identity.is_none_or(|identity| identity == expected)
-                })
+                && expected
+                    .is_none_or(|expected| app.identity.is_none_or(|identity| identity == expected))
         }
         Source::Layer(expected) => {
             app.identity.is_some()

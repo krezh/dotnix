@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::mpsc::Sender};
 
 use futures::StreamExt;
 use tracing::{info, warn};
-use zbus::{Connection, Message, MatchRule, MessageStream, OwnedVariant, block_on, message::Type};
+use zbus::{Connection, MatchRule, Message, MessageStream, OwnedVariant, block_on, message::Type};
 
 use super::{
     plan::Heard,
@@ -107,7 +107,9 @@ pub fn listen(heard: &Sender<Heard>) {
     let blocks = heard.clone();
     let followed = supervisor::supervise("idle-blocks", move || {
         block_on(follow_blocks(&blocks)).unwrap_or_else(|error| {
-            Ended::Failed(format!("cannot hear what keeps logind from idling: {error}"))
+            Ended::Failed(format!(
+                "cannot hear what keeps logind from idling: {error}"
+            ))
         })
     });
     if let Err(error) = followed {

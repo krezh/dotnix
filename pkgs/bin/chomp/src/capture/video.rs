@@ -3,10 +3,11 @@
 use anyhow::{Context, Result};
 use ffmpeg_next as ffmpeg;
 use std::fs::{self, OpenOptions};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use wayland_client::Connection;
+use wayland_client::{Connection, protocol::wl_output};
 
 use super::video_ipc::{
     self, RecordingCommand, RecordingListener, RecordingMode, RecordingReply, RecordingStatus,
@@ -15,10 +16,13 @@ use super::video_ipc::{
 use crate::cli::{RecordingOptions, Settings};
 use crate::compositor::{
     Screencopy, get_outputs,
-    protocol::{VideoCapture, outputs::find_outputs_for_rect},
+    protocol::{
+        CaptureTimeout, VideoCapture,
+        outputs::{OutputInfo, find_outputs_for_rect},
+    },
 };
 use crate::render::Rect;
-use crate::replay::hardware::HardwareEncoder;
+use crate::replay::hardware::{DmabufEncoder, EncoderOptions, ImageEncoder};
 
 const TARGET_BITS_PER_PIXEL: f64 = 0.35;
 const MIN_BITRATE_MB: u64 = 5;
@@ -144,9 +148,7 @@ pub fn run_recording_service(
         monitor,
     };
     let covering = find_outputs_for_rect(&outputs, target)?;
-    if covering.len() == 1
-        && covering[0].0.transform == wayland_client::protocol::wl_output::Transform::Normal
-    {
+    if covering.len() == 1 && covering[0].0.transform == wl_output::Transform::Normal {
         let (output_info, overlap) = covering[0];
         let local = Rect::new(
             overlap.x - output_info.logical.x,
@@ -154,152 +156,210 @@ pub fn run_recording_service(
             overlap.width,
             overlap.height,
         );
-        match record_dmabuf(
-            &connection,
-            output_info,
-            local,
-            &settings,
-            &output,
-            recording_target.clone(),
-        ) {
-            Ok(()) => Ok(()),
+        // Only setup may fall back. Once a recording has begun, starting over would replace it.
+        match DmabufSource::open(&connection, &output_info.output, local, &settings) {
+            Ok((source, first)) => {
+                return record(source, first, &settings, &output, recording_target);
+            }
             Err(error) => {
                 log::warn!("DMA-BUF recording unavailable, using SHM capture: {error:#}");
-                record_composited(
-                    &connection,
-                    &outputs,
-                    target,
-                    &settings,
-                    &output,
-                    recording_target,
-                )
             }
         }
-    } else {
-        record_composited(
-            &connection,
-            &outputs,
-            target,
-            &settings,
-            &output,
-            recording_target,
-        )
+    }
+    let (source, first) = ImageSource::open(&connection, &outputs, target, &settings)?;
+    record(source, first, &settings, &output, recording_target)
+}
+
+/// Where a recording gets its encoded frames.
+trait FrameSource {
+    fn stream(&self) -> (&ffmpeg::codec::Context, ffmpeg::Rational);
+    fn next_packets(&mut self) -> Result<Vec<ffmpeg::Packet>>;
+    fn finish(&mut self) -> Result<Vec<ffmpeg::Packet>>;
+}
+
+struct DmabufSource<'a> {
+    capture: VideoCapture,
+    output: &'a wl_output::WlOutput,
+    region: Rect,
+    encoder: DmabufEncoder,
+}
+
+impl<'a> DmabufSource<'a> {
+    /// Captures and encodes a first frame, so whatever the GPU path cannot do shows up here.
+    fn open(
+        connection: &Connection,
+        output: &'a wl_output::WlOutput,
+        region: Rect,
+        settings: &Settings,
+    ) -> Result<(Self, Vec<ffmpeg::Packet>)> {
+        let mut capture = VideoCapture::new(connection, settings.recording.cursor)?;
+        let (width, height, fourcc) = capture.probe_region(output, region)?;
+        let encoder = DmabufEncoder::new(
+            &encoder_options(settings, width, height)?,
+            drm_pixel_format(fourcc)?,
+        )?;
+        let mut source = Self {
+            capture,
+            output,
+            region,
+            encoder,
+        };
+        let first = source.next_packets()?;
+        Ok((source, first))
     }
 }
 
-fn record_dmabuf(
-    connection: &Connection,
-    output_info: &crate::compositor::protocol::outputs::OutputInfo,
-    local: Rect,
-    settings: &Settings,
-    output: &Path,
-    recording_target: RecordingTarget,
-) -> Result<()> {
-    let mut capture = VideoCapture::new(connection, settings.recording.cursor)?;
-    let (width, height, fourcc) = capture.probe_region(&output_info.output, local)?;
-    let capture_format = drm_pixel_format(fourcc)?;
-    let (output_width, output_height) = output_dimensions(&settings.recording, width, height)?;
-    let bitrate = resolve_bitrate_bytes(&settings.recording, output_width, output_height)?;
-    let mut encoder = HardwareEncoder::new_with_options(
-        width,
-        height,
-        output_width,
-        output_height,
-        settings.recording.max_fps,
-        bitrate * 8,
-        capture_format,
-        codec_name(&settings.recording.codec)?,
-        Path::new(&settings.replay.dri_device),
-    )?;
-    let mut writer = VideoWriter::new(output, encoder.codec(), encoder.time_base())?;
-    let control =
-        RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
-    let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
-    let mut stop_client = loop {
-        if let Some(client) = control.poll()? {
-            break client;
-        }
-        let started = Instant::now();
-        let frame = encoder.allocate_capture_frame()?;
-        let (timestamp, y_inverted) = capture.capture_region(&output_info.output, local, &frame)?;
-        writer.write(encoder.encode(frame, timestamp, y_inverted)?)?;
-        if let Some(remaining) = frame_interval.checked_sub(started.elapsed()) {
-            std::thread::sleep(remaining);
-        }
-    };
-    finish_recording(
-        &mut encoder,
-        writer,
-        &mut stop_client,
-        output,
-        settings.request.to_clipboard(),
-    )
+impl FrameSource for DmabufSource<'_> {
+    fn stream(&self) -> (&ffmpeg::codec::Context, ffmpeg::Rational) {
+        let video = self.encoder.video();
+        (video.codec(), video.time_base())
+    }
+
+    fn next_packets(&mut self) -> Result<Vec<ffmpeg::Packet>> {
+        let frame = self.encoder.allocate_capture_frame()?;
+        let (timestamp, y_inverted) =
+            self.capture
+                .capture_region(self.output, self.region, &frame)?;
+        self.encoder.encode(frame, timestamp, y_inverted)
+    }
+
+    fn finish(&mut self) -> Result<Vec<ffmpeg::Packet>> {
+        self.encoder.finish()
+    }
 }
 
-fn record_composited(
-    connection: &Connection,
-    outputs: &[crate::compositor::protocol::outputs::OutputInfo],
+struct ImageSource<'a> {
+    capture: Screencopy,
+    outputs: &'a [OutputInfo],
     target: Rect,
+    encoder: ImageEncoder,
+    epoch: Instant,
+}
+
+impl<'a> ImageSource<'a> {
+    fn open(
+        connection: &Connection,
+        outputs: &'a [OutputInfo],
+        target: Rect,
+        settings: &Settings,
+    ) -> Result<(Self, Vec<ffmpeg::Packet>)> {
+        let mut capture = Screencopy::new(connection, settings.recording.cursor)?;
+        let image = super::capture_region(&mut capture, outputs, target)?;
+        let mut encoder =
+            ImageEncoder::new(&encoder_options(settings, image.width, image.height)?)?;
+        let epoch = Instant::now();
+        let first = encoder.encode(&image, 0)?;
+        let source = Self {
+            capture,
+            outputs,
+            target,
+            encoder,
+            epoch,
+        };
+        Ok((source, first))
+    }
+}
+
+impl FrameSource for ImageSource<'_> {
+    fn stream(&self) -> (&ffmpeg::codec::Context, ffmpeg::Rational) {
+        let video = self.encoder.video();
+        (video.codec(), video.time_base())
+    }
+
+    fn next_packets(&mut self) -> Result<Vec<ffmpeg::Packet>> {
+        let image = super::capture_region(&mut self.capture, self.outputs, self.target)?;
+        self.encoder
+            .encode(&image, self.epoch.elapsed().as_micros() as i64)
+    }
+
+    fn finish(&mut self) -> Result<Vec<ffmpeg::Packet>> {
+        self.encoder.finish()
+    }
+}
+
+fn encoder_options(settings: &Settings, width: u32, height: u32) -> Result<EncoderOptions<'_>> {
+    let recording = &settings.recording;
+    let output = output_dimensions(recording, width, height)?;
+    Ok(EncoderOptions {
+        input: (width, height),
+        output,
+        fps: recording.max_fps,
+        bitrate_bits: resolve_bitrate_bytes(recording, output.0, output.1)? * 8,
+        codec_name: codec_name(&recording.codec)?,
+        device_path: Path::new(&settings.replay.dri_device),
+    })
+}
+
+fn record(
+    mut source: impl FrameSource,
+    first: Vec<ffmpeg::Packet>,
     settings: &Settings,
     output: &Path,
-    recording_target: RecordingTarget,
+    target: RecordingTarget,
 ) -> Result<()> {
-    let mut capture = Screencopy::new(connection, settings.recording.cursor)?;
-    let first = super::capture_region(&mut capture, outputs, target)?;
-    let (output_width, output_height) =
-        output_dimensions(&settings.recording, first.width, first.height)?;
-    let bitrate = resolve_bitrate_bytes(&settings.recording, output_width, output_height)?;
-    let mut encoder = HardwareEncoder::new_with_options(
-        first.width,
-        first.height,
-        output_width,
-        output_height,
-        settings.recording.max_fps,
-        bitrate * 8,
-        ffmpeg::format::Pixel::BGRA,
-        codec_name(&settings.recording.codec)?,
-        Path::new(&settings.replay.dri_device),
-    )?;
-    let mut writer = VideoWriter::new(output, encoder.codec(), encoder.time_base())?;
-    let control =
-        RecordingListener::bind(output, settings.request.to_clipboard(), recording_target)?;
-    let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
-    let epoch = Instant::now();
-    writer.write(encoder.encode_image(&first, 0)?)?;
-    let mut stop_client = loop {
-        if let Some(client) = control.poll()? {
-            break client;
-        }
-        let started = Instant::now();
-        let image = super::capture_region(&mut capture, outputs, target)?;
-        writer.write(encoder.encode_image(&image, epoch.elapsed().as_micros() as i64)?)?;
-        if let Some(remaining) = frame_interval.checked_sub(started.elapsed()) {
-            std::thread::sleep(remaining);
-        }
-    };
-    finish_recording(
-        &mut encoder,
+    let clipboard = settings.request.to_clipboard();
+    let (codec, time_base) = source.stream();
+    let mut writer = VideoWriter::new(output, codec, time_base)?;
+    let control = RecordingListener::bind(output, clipboard, target)?;
+    writer.write(first)?;
+    run_session(
+        &mut source,
         writer,
-        &mut stop_client,
+        || control.poll(),
+        Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64),
         output,
-        settings.request.to_clipboard(),
+        clipboard,
     )
 }
 
-fn finish_recording(
-    encoder: &mut HardwareEncoder,
+/// Records until a client asks to stop. An error ends the recording but keeps what it has so far.
+fn run_session(
+    source: &mut impl FrameSource,
     mut writer: VideoWriter,
-    stop_client: &mut std::os::unix::net::UnixStream,
+    mut poll: impl FnMut() -> Result<Option<UnixStream>>,
+    frame_interval: Duration,
     output: &Path,
     clipboard: bool,
 ) -> Result<()> {
-    let result = (|| {
-        writer.write(encoder.finish()?)?;
-        writer.finish()
+    let ended = (|| {
+        loop {
+            if let Some(client) = poll()? {
+                return Ok(client);
+            }
+            let started = Instant::now();
+            match source.next_packets() {
+                Ok(packets) => writer.write(packets)?,
+                // A sleeping monitor draws nothing. Go back to listening for Stop.
+                Err(error) if error.is::<CaptureTimeout>() => {
+                    log::debug!("Skipped a frame: {error:#}");
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            if let Some(remaining) = frame_interval.checked_sub(started.elapsed()) {
+                std::thread::sleep(remaining);
+            }
+        }
     })();
-    let reply = video_ipc::reply_stopped(stop_client, &result, output, clipboard);
-    result?;
-    reply
+    let flushed = source.finish().and_then(|packets| writer.write(packets));
+    let saved = writer.finish();
+    match ended {
+        Ok(mut client) => {
+            let result = saved.and(flushed);
+            let reply = video_ipc::reply_stopped(&mut client, &result, output, clipboard);
+            result?;
+            reply
+        }
+        Err(error) => Err(match saved {
+            Ok(()) => error.context(format!(
+                "Recording ended early, saved to {}",
+                output.display()
+            )),
+            Err(save) => error.context(format!(
+                "Recording ended early and could not be saved: {save:#}"
+            )),
+        }),
+    }
 }
 
 struct VideoWriter {

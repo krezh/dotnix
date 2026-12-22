@@ -4,9 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use smithay_client_toolkit::{
-    session_lock::SessionLockSurface, shell::wlr_layer::LayerSurface,
-};
+use smithay_client_toolkit::{session_lock::SessionLockSurface, shell::wlr_layer::LayerSurface};
 use wayland_client::{
     Connection,
     protocol::{wl_output::WlOutput, wl_surface::WlSurface},
@@ -189,7 +187,8 @@ impl Screen {
     }
 
     pub fn close_overlay(&mut self, layer: &LayerSurface) {
-        self.targets.close_overlay(|overlay| overlay.is_layer(layer));
+        self.targets
+            .close_overlay(|overlay| overlay.is_layer(layer));
     }
 
     pub fn fit_overlay(&mut self, gpu: &Gpu, layer: &LayerSurface, size: (u32, u32)) {

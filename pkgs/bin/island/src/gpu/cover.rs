@@ -101,7 +101,9 @@ impl Cover {
         for [x, y, w, h] in &wanted {
             region.add(*x, *y, *w, *h);
         }
-        self.window.surface().set_input_region(Some(region.wl_region()));
+        self.window
+            .surface()
+            .set_input_region(Some(region.wl_region()));
         self.layer().commit();
         self.region = Some(wanted);
     }

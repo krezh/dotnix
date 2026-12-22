@@ -56,7 +56,9 @@ pub(crate) fn charge(root: &Path) -> Option<Charge> {
             Some("Charging" | "Full" | "Not charging")
         );
     }
-    let count = u32::try_from(levels.len()).ok().filter(|count| *count > 0)?;
+    let count = u32::try_from(levels.len())
+        .ok()
+        .filter(|count| *count > 0)?;
     let level = u8::try_from(levels.iter().sum::<u32>() / count).unwrap_or(100);
     Some(Charge { level, charging })
 }
@@ -95,11 +97,7 @@ impl Feature for Power {
     }
 
     fn batteries(&self, state: &Refreshed<Option<Charge>>) -> Vec<Battery> {
-        state
-            .value
-            .map(battery)
-            .into_iter()
-            .collect()
+        state.value.map(battery).into_iter().collect()
     }
 }
 

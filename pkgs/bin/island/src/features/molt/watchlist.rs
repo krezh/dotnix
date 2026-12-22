@@ -144,7 +144,6 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
             .then(|| p.call(|molt: &Molt| molt.watchlist(Msg::Track))),
         busy: screen.tracking,
         on_stop: None,
-        secret: false,
         focused: view.focus == Focus::Track,
         on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Track)),
     });

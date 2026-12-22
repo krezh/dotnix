@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use super::{
-    checksum, compute_deadline, echo, is_reply, query, remaining_budget, socket_timeout,
-};
+use super::{checksum, compute_deadline, echo, is_reply, query, remaining_budget, socket_timeout};
 
 #[test]
 fn an_echo_request_carries_its_sequence_and_a_valid_checksum() {
