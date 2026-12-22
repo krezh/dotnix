@@ -47,11 +47,11 @@
             "cgroups"
           ];
           extra-substituters = [
-            "https://xilo.plexuz.xyz/c/admin/krezh"
+            "https://xilo.plexuz.xyz/c/admin/main"
             "https://nix-community.cachix.org"
           ];
           extra-trusted-public-keys = [
-            "krezh:orJlBHtC8lGYpXoH6ORLMpBR7zrgfgGIgm1/xT8Lbvs="
+            "xilo.plexuz.xyz/admin/main-1:nsKBG8CcrM2riqeEDUHEnsmdBhjGDs8pI6VU1R+4Ag0="
             "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
           ];
         };
