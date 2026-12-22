@@ -130,12 +130,7 @@ fn serve(request: Request, watchers: &mut usize, capturer: &mut Capturer) {
 }
 
 /// Sleeps until the compositor or a request has something for it.
-fn run(
-    feed: &Feed<Previews>,
-    incoming: &Receiver<Request>,
-    wake: &Woken,
-    waker: Waker,
-) -> Ended {
+fn run(feed: &Feed<Previews>, incoming: &Receiver<Request>, wake: &Woken, waker: Waker) -> Ended {
     let mut capturer = match Capturer::connect(waker) {
         Ok(capturer) => capturer,
         Err(error) => return Ended::Failed(format!("cannot capture windows: {error}")),

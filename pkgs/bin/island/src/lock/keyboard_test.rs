@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, Keysym};
 
-use super::{Keyboard, Keystroke, TypedBytes, wipe_event};
-use crate::gpu::KEY_PACE;
+use super::{Keyboard, Keystroke, TypedBytes};
+use crate::gpu::{KEY_PACE, wipe_event};
 
 fn event(raw_code: u32, keysym: Keysym, utf8: Option<&str>) -> KeyEvent {
     KeyEvent {
@@ -26,7 +26,10 @@ fn press_classifies_lock_keys_and_wipes_event_text() {
     let pressed = keyboard
         .press(event(30, Keysym::a, Some("a")), now)
         .unwrap();
-    assert_eq!(pressed, Keystroke::Typed(TypedBytes::from_str("a").unwrap()));
+    assert_eq!(
+        pressed,
+        Keystroke::Typed(TypedBytes::from_str("a").unwrap())
+    );
     assert_eq!(
         keyboard.repeat(now + KEY_PACE.0),
         Some(Keystroke::Typed(TypedBytes::from_str("a").unwrap()))
@@ -67,7 +70,11 @@ fn press_classifies_lock_keys_and_wipes_event_text() {
 
     assert_eq!(keyboard.press(event(42, Keysym::Shift_L, None), now), None);
 
-    assert!(keyboard.press(event(45, Keysym::x, Some("x")), now).is_some());
+    assert!(
+        keyboard
+            .press(event(45, Keysym::x, Some("x")), now)
+            .is_some()
+    );
     assert!(keyboard.next().is_some());
     assert_eq!(keyboard.press(event(42, Keysym::Shift_L, None), now), None);
     assert!(keyboard.next().is_none());
@@ -84,4 +91,10 @@ fn typed_bytes_accepts_long_composed_utf8_and_rejects_control_or_overflow() {
     assert_eq!(TypedBytes::from_str(&composed).unwrap().as_str(), composed);
     assert!(TypedBytes::from_str(&"x".repeat(super::ROOM + 1)).is_none());
     assert_eq!(TypedBytes::from_str("🔒").unwrap().as_str(), "🔒");
+}
+
+#[test]
+fn debug_never_shows_the_typed_bytes() {
+    let typed = Keystroke::Typed(TypedBytes::from_str("hunter2").unwrap());
+    assert_eq!(format!("{typed:?}"), "Typed(TypedBytes(..))");
 }

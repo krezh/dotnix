@@ -94,7 +94,10 @@ fn caffeine_shows_as_island_keeping_it_awake() {
         why: "Turned on in island".to_owned(),
         by: By::Island,
     };
-    let shown = render(&lines(&state(vec![caffeine, app("zen-twilight", "Playing video")])), false);
+    let shown = render(
+        &lines(&state(vec![caffeine, app("zen-twilight", "Playing video")])),
+        false,
+    );
     assert!(shown.starts_with("  Idle  paused — 2 things keep the screen awake"));
     assert!(shown.ends_with(
         "    ● Caffeine       Turned on in island   island

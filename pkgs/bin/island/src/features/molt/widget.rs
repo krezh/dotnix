@@ -125,10 +125,7 @@ fn ring(steps: &[(StepState, f32)]) -> Drawing {
             });
         }
     }
-    Drawing {
-        side: RING,
-        shapes,
-    }
+    Drawing { side: RING, shapes }
 }
 
 /// How far the steps have come, for a droplet resting over a fullscreen window to open again at

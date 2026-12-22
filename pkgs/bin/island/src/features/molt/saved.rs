@@ -19,7 +19,7 @@ use molt_core::{
     units::Hue,
 };
 
-use super::history::{KEEP, Saved, Unread};
+use super::history::{Fate, KEEP, Saved, Unread};
 use crate::units::{self, plural};
 
 /// Each target's tab, after All.
@@ -45,6 +45,7 @@ pub enum Shelf {
 pub struct Opened {
     pub review: Review,
     pub built_at: i64,
+    pub fate: Option<Fate>,
     pub in_store: bool,
     pub generation: Option<u64>,
 }
@@ -161,6 +162,7 @@ impl History {
                     Opened {
                         review: Review::open(saved.report.clone(), Vec::new()),
                         built_at: saved.built_at,
+                        fate: saved.fate,
                         in_store: saved.in_store,
                         generation: saved.generation,
                     }
@@ -273,6 +275,32 @@ fn took(report: &Report) -> String {
     report
         .built_in
         .map_or_else(|| "—".to_owned(), |took| units::running(took.as_secs()))
+}
+
+/// What became of the build, `—` when it was not kept.
+pub fn outcome(fate: Option<Fate>) -> String {
+    match fate {
+        Some(Fate::Left) => "Not switched",
+        Some(Fate::Switched) => "Switched",
+        Some(Fate::Boot) => "Set for reboot",
+        None => "—",
+    }
+    .to_owned()
+}
+
+/// `0b09bd1d`, or `0b09bd1d · changed` when files differed from the commit.
+pub fn revision(report: &Report) -> String {
+    report.revision.as_ref().map_or_else(
+        || "—".to_owned(),
+        |revision| {
+            let id: String = revision.id.chars().take(8).collect();
+            if revision.changed {
+                format!("{id} · changed")
+            } else {
+                id
+            }
+        },
+    )
 }
 
 /// The generation the build was compared with, or its closure's store name once no generation
@@ -389,6 +417,8 @@ fn side(saved: &Saved) -> Side {
             ("Paths", paths(report), false),
             ("Built", when(saved.built_at), false),
             ("Took", took(report), false),
+            ("Outcome", outcome(saved.fate), false),
+            ("Revision", revision(report), true),
             ("Compared with", compared(report, saved.generation), false),
             ("Output", output(report), true),
         ],
@@ -520,6 +550,8 @@ pub fn opened(opened: &Opened, now: i64) -> OpenedView {
         facts: vec![
             ("Built", when(opened.built_at), false),
             ("Took", took(report), false),
+            ("Outcome", outcome(opened.fate), false),
+            ("Revision", revision(report), true),
             ("Compared with", compared(report, opened.generation), false),
             ("Output", output(report), true),
         ],

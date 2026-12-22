@@ -646,7 +646,8 @@ impl World {
                         failed: None,
                     });
                     let (saved, active) =
-                        nm::join(connection, &device, &ap, found.security, &password).await?;
+                        nm::join(connection, &device, &ap, found.security, password.as_str())
+                            .await?;
                     self.joining = Some(Join {
                         ssid,
                         saved: Some(saved),

@@ -11,7 +11,10 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn temp_path(tag: &str) -> PathBuf {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("island-only-test-{}-{id}-{tag}", std::process::id()))
+    std::env::temp_dir().join(format!(
+        "island-only-test-{}-{id}-{tag}",
+        std::process::id()
+    ))
 }
 
 fn dummy_file(path: &Path) -> File {

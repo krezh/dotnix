@@ -37,7 +37,7 @@ use wayland_protocols::wp::{
 };
 
 use super::beat::Shown;
-use crate::key::Key;
+use crate::{key::Key, secret::wipe};
 
 /// The compositor gives a scale in these parts of one.
 const FRACTION: f32 = 120.0;
@@ -194,6 +194,13 @@ pub fn key_of(event: &KeyEvent, modifiers: &Modifiers) -> Key {
         control: modifiers.ctrl,
         shift: modifiers.shift,
         alt: modifiers.alt,
+    }
+}
+
+/// Wipes the text of a key event once it is read, as it may be part of a password.
+pub fn wipe_event(event: &mut KeyEvent) {
+    if let Some(mut text) = event.utf8.take() {
+        wipe(&mut text);
     }
 }
 

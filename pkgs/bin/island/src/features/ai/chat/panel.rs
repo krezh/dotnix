@@ -550,12 +550,10 @@ pub(in crate::features::ai) fn panel(
         welcome.extend(error);
         vec![Block::Card(None, card::Size::Full, welcome)]
     } else {
-        let transcript_backend = chat
-            .lines
-            .iter()
-            .rev()
-            .find(|line| !line.mine)
-            .map_or_else(|| model_backend(chat.model), |line| model_backend(line.model));
+        let transcript_backend = chat.lines.iter().rev().find(|line| !line.mine).map_or_else(
+            || model_backend(chat.model),
+            |line| model_backend(line.model),
+        );
         let (source, tint, _) = backend_look(transcript_backend);
         let mut blocks = vec![Block::Transcript(Transcript {
             turns: turns(chat, view, p),
@@ -577,7 +575,6 @@ pub(in crate::features::ai) fn panel(
         on_send: ready.then(|| p.on_local::<Ai>(keys::send)),
         busy: chat.busy,
         on_stop: chat.busy.then(|| p.call::<Ai>(Ai::chat_stop)),
-        secret: false,
         focused: true,
         on_focus: None,
     }));

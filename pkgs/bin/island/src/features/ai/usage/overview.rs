@@ -936,7 +936,13 @@ fn reset_prompt(state: &State, view: &View, p: &PanelCx<'_>) -> Option<Block> {
     }))
 }
 
-pub(in crate::features::ai) fn blocks(ai: &Ai, state: &State, view: &View, p: &PanelCx<'_>, now: i64) -> Vec<Block> {
+pub(in crate::features::ai) fn blocks(
+    ai: &Ai,
+    state: &State,
+    view: &View,
+    p: &PanelCx<'_>,
+    now: i64,
+) -> Vec<Block> {
     let providers = view.ordered(state);
     let mut blocks = Vec::new();
     if ai.settings.sources.is_empty() {

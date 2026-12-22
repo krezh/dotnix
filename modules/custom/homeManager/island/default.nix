@@ -267,7 +267,12 @@
               inherit (cfg.features.ai.agy) command;
               disabled_limits = cfg.features.ai.agy.disabledLimits;
               permissions = {
-                inherit (cfg.features.ai.agy.permissions) mode allow ask deny;
+                inherit (cfg.features.ai.agy.permissions)
+                  mode
+                  allow
+                  ask
+                  deny
+                  ;
               };
             };
             omp = {

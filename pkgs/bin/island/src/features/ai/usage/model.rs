@@ -23,7 +23,11 @@ fn live_used(reading: &Reading) -> f64 {
 /// yet, or more than one Claude account to choose between. A reading whose reset has passed is
 /// from before it, as the status line repeats its last one until Claude Code asks again, so it is
 /// left out.
-pub(in crate::features::ai) fn status_line(state: &State, readings: &[Reading], now: i64) -> Option<SourceReport> {
+pub(in crate::features::ai) fn status_line(
+    state: &State,
+    readings: &[Reading],
+    now: i64,
+) -> Option<SourceReport> {
     let mut claude = state
         .providers
         .iter()

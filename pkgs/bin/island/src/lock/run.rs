@@ -163,11 +163,7 @@ pub fn start_idle(grace: Duration) -> std::io::Result<Child> {
 }
 
 /// Locks the screen, in the process that does.
-fn lock(
-    grace: Option<Duration>,
-    again: bool,
-    watchdog: watchdog::Watchdog,
-) -> Result<(), Stopped> {
+fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> Result<(), Stopped> {
     let plain = env::var_os(PLAIN).is_some();
     // A mistake in the config must not leave the screen open, nor may reading it hold up the lock
     // that is there for when all else fails.
@@ -282,7 +278,10 @@ fn gone(connection: &Connection) -> bool {
         backend.poll_fd(),
         PollFlags::empty(),
     )];
-    matches!(crate::time::poll_until(&mut fds, Instant::now() + GONE_WITHIN), Ok(1))
+    matches!(
+        crate::time::poll_until(&mut fds, Instant::now() + GONE_WITHIN),
+        Ok(1)
+    )
 }
 
 fn start(args: &[String], again: bool, plain: bool) -> std::io::Result<Child> {

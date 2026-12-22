@@ -45,4 +45,5 @@ pub use turn::Turn;
 pub use waves::{Clearing, Layer, Waves, WavesLook};
 pub use wayland::{
     KEY_PACE, Scales, Woken, doze, drain, key_pace, named_key, refresh_rate, wait, wait_with,
+    wipe_event,
 };

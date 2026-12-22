@@ -363,8 +363,14 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
         }
     }
     for (name, entries) in [
-        ("claude.permissions.tools", &settings.claude.permissions.tools),
-        ("claude.permissions.allow", &settings.claude.permissions.allow),
+        (
+            "claude.permissions.tools",
+            &settings.claude.permissions.tools,
+        ),
+        (
+            "claude.permissions.allow",
+            &settings.claude.permissions.allow,
+        ),
         ("claude.permissions.deny", &settings.claude.permissions.deny),
         ("agy.permissions.allow", &settings.agy.permissions.allow),
         ("agy.permissions.ask", &settings.agy.permissions.ask),

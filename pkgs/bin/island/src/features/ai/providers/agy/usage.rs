@@ -1,8 +1,6 @@
 use serde_json::Value;
 
-use crate::features::ai::providers::dispatch::{
-    TIMEOUT, percentage, severity, text, timestamp,
-};
+use crate::features::ai::providers::dispatch::{TIMEOUT, percentage, severity, text, timestamp};
 use crate::{
     features::ai::state::{Freshness, Limit, Provider, Source, SourceReport},
     run, time,
@@ -92,8 +90,8 @@ fn parse(value: &Value, account: &str, now: i64) -> Result<SourceReport, String>
     } else {
         account
     };
-    let id = serde_json::to_string(&["agy", PROVIDER_ID, id_account])
-        .map_err(|_| invalid_report())?;
+    let id =
+        serde_json::to_string(&["agy", PROVIDER_ID, id_account]).map_err(|_| invalid_report())?;
     Ok(SourceReport {
         providers: vec![Provider {
             source: Source::Agy,
@@ -126,7 +124,10 @@ fn parse_bucket(raw: &Value, group_name: &str) -> Result<Option<Limit>, String> 
         return Err(invalid_report());
     }
     // agy omits remaining_fraction for unavailable or count-only buckets.
-    let Some(fraction_val) = raw.get("remaining_fraction").filter(|value| !value.is_null()) else {
+    let Some(fraction_val) = raw
+        .get("remaining_fraction")
+        .filter(|value| !value.is_null())
+    else {
         return Ok(None);
     };
     let fraction = fraction_val
@@ -183,7 +184,12 @@ fn strip_suffix_ignore_case<'a>(value: &'a str, suffix: &str) -> Option<&'a str>
     tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
-fn bucket_label(group_name: &str, window: Option<&str>, bucket_name: Option<&str>, id: &str) -> String {
+fn bucket_label(
+    group_name: &str,
+    window: Option<&str>,
+    bucket_name: Option<&str>,
+    id: &str,
+) -> String {
     let trimmed_group = group_name.trim();
     let group = strip_suffix_ignore_case(trimmed_group, " models")
         .unwrap_or(trimmed_group)

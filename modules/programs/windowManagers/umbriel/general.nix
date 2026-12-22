@@ -15,10 +15,7 @@
       programs.umbriel = {
         enable = true;
         settings = {
-          general = {
-            show_cheatsheet = false;
-            focus_on_activate = true;
-          };
+          general.show_cheatsheet = false;
 
           environment = {
             QT_WAYLAND_DISABLE_WINDOWDECORATION = "1";

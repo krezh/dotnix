@@ -24,8 +24,7 @@
         };
     in
     {
-      homeModules.island.features.ai.claude.statusLine =
-        "${pkgs.claude-usage-bar}/bin/claude-usage-bar";
+      homeModules.island.features.ai.claude.statusLine = "${pkgs.claude-usage-bar}/bin/claude-usage-bar";
 
       programs.claude-code = {
         enable = true;

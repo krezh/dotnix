@@ -18,8 +18,9 @@ use crate::{
     config,
     features::system::System,
     sync::lock,
-    sys, units,
+    sys,
     theme::CRITICAL,
+    units,
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -79,9 +80,7 @@ fn free_space(paths: &[String]) -> Vec<(String, u64)> {
     let mut seen = HashSet::new();
     watched
         .iter()
-        .filter(|path| {
-            std::fs::metadata(path).is_ok_and(|metadata| seen.insert(metadata.dev()))
-        })
+        .filter(|path| std::fs::metadata(path).is_ok_and(|metadata| seen.insert(metadata.dev())))
         .filter_map(|path| {
             let (used, total) = sys::statvfs(path)?;
             Some((path.clone(), total.saturating_sub(used)))

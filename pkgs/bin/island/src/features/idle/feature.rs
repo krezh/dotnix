@@ -33,7 +33,10 @@ fn rows(state: &State) -> Vec<Row> {
             )
         })
         .collect();
-    rows.push(Row::new("Kept awake", Shown::Switch(!state.awake.is_empty())));
+    rows.push(Row::new(
+        "Kept awake",
+        Shown::Switch(!state.awake.is_empty()),
+    ));
     rows.extend(state.awake.iter().map(|awake| {
         let by = match awake.by {
             By::App => "app",
@@ -96,7 +99,11 @@ impl Feature for Idle {
         if state.awake.is_empty() {
             return Vec::new();
         }
-        let who: Vec<&str> = state.awake.iter().map(|awake| view::short(&awake.who)).collect();
+        let who: Vec<&str> = state
+            .awake
+            .iter()
+            .map(|awake| view::short(&awake.who))
+            .collect();
         vec![Row::new("Kept awake", Shown::Text(who.join(", ")))]
     }
 }

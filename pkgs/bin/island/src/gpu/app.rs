@@ -66,7 +66,7 @@ use super::{
     node::SEMIBOLD,
     paint::Painter,
     renderer::Gpu,
-    wayland::{KEY_PACE, Scales, Woken, drain, key_of, key_pace, refresh_rate, wait},
+    wayland::{KEY_PACE, Scales, Woken, drain, key_of, key_pace, refresh_rate, wait, wipe_event},
 };
 use uuid::Uuid;
 
@@ -866,9 +866,10 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        event: KeyEvent,
+        mut event: KeyEvent,
     ) {
         let key = key_of(&event, &self.modifiers);
+        wipe_event(&mut event);
         if key.name.is_empty() {
             return;
         }
@@ -902,11 +903,12 @@ impl KeyboardHandler for App {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        event: KeyEvent,
+        mut event: KeyEvent,
     ) {
         self.repeat.take_if(|repeat| repeat.code == event.raw_code);
-        let name = key_of(&event, &self.modifiers).name;
-        if let Some(key) = self.held.take_if(|held| held.name == name) {
+        let released = key_of(&event, &self.modifiers);
+        wipe_event(&mut event);
+        if let Some(key) = self.held.take_if(|held| held.name == released.name) {
             self.key(&key);
         }
     }

@@ -134,7 +134,12 @@ impl Notifier {
     }
 }
 
-fn watch(orders: &Receiver<Order>, wake: &Woken, heard: &Sender<Heard>, asked: &mut Asked) -> Result<Ended, String> {
+fn watch(
+    orders: &Receiver<Order>,
+    wake: &Woken,
+    heard: &Sender<Heard>,
+    asked: &mut Asked,
+) -> Result<Ended, String> {
     let connection = Connection::connect_to_env()
         .map_err(|error| format!("cannot connect to Wayland: {error}"))?;
     let (globals, mut queue) =

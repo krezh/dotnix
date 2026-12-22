@@ -11,7 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use wayland_client::Connection;
 
-use super::hardware::{HardwareEncoder, HardwareFrame};
+use super::hardware::{DmabufEncoder, EncoderOptions, HardwareFrame};
 use super::ipc::{ReplayStatus, ServiceState};
 use super::parameters::ReplayParameters;
 use crate::cli::Settings;
@@ -393,7 +393,7 @@ fn capture_loop(
     compositor::check_replay(running, &settings.replay)?;
     let mut capture = ToplevelCapture::new(&connection, running)?;
     let frame_interval = Duration::from_secs_f64(1.0 / settings.recording.max_fps as f64);
-    let mut encoder: Option<HardwareEncoder> = None;
+    let mut encoder: Option<DmabufEncoder> = None;
     let mut current_address: Option<String> = None;
     let mut target_missing_since = None;
 
@@ -454,15 +454,19 @@ fn capture_loop(
                 height,
                 settings.recording.max_fps,
             )?;
-            let next = HardwareEncoder::new(
-                width,
-                height,
-                settings.recording.max_fps,
-                bitrate * 8,
+            let next = DmabufEncoder::new(
+                &EncoderOptions {
+                    input: (width, height),
+                    output: (width, height),
+                    fps: settings.recording.max_fps,
+                    bitrate_bits: bitrate * 8,
+                    codec_name: "h264_vaapi",
+                    device_path: std::path::Path::new(&settings.replay.dri_device),
+                },
                 capture_format,
-                std::path::Path::new(&settings.replay.dri_device),
             )?;
-            let parameters = ReplayParameters::from_encoder(next.codec(), next.time_base())?;
+            let parameters =
+                ReplayParameters::from_encoder(next.video().codec(), next.video().time_base())?;
             let mut state = shared.lock().unwrap_or_else(|lock| lock.into_inner());
             state.ring.clear();
             state.ring.set_max_bytes(

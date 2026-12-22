@@ -118,9 +118,21 @@ fn command_applies_configured_tool_permissions() {
     };
 
     let default_args = args(&ClaudePermissions::default());
-    assert!(default_args.windows(2).any(|w| w == ["--tools", "WebSearch,WebFetch"]));
-    assert!(default_args.windows(2).any(|w| w == ["--allowedTools", "WebSearch"]));
-    assert!(default_args.windows(2).any(|w| w == ["--allowedTools", "WebFetch"]));
+    assert!(
+        default_args
+            .windows(2)
+            .any(|w| w == ["--tools", "WebSearch,WebFetch"])
+    );
+    assert!(
+        default_args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "WebSearch"])
+    );
+    assert!(
+        default_args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "WebFetch"])
+    );
     assert!(!default_args.iter().any(|arg| arg == "--disallowedTools"));
 
     let empty = args(&ClaudePermissions {
@@ -130,5 +142,9 @@ fn command_applies_configured_tool_permissions() {
     });
     assert!(empty.windows(2).any(|w| w == ["--tools", ""]));
     assert!(!empty.iter().any(|arg| arg == "--allowedTools"));
-    assert!(empty.windows(2).any(|w| w == ["--disallowedTools", "Bash(rm *)"]));
+    assert!(
+        empty
+            .windows(2)
+            .any(|w| w == ["--disallowedTools", "Bash(rm *)"])
+    );
 }

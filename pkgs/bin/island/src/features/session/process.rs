@@ -125,7 +125,12 @@ pub fn wait(fds: &mut [PollFd<'_>], until: Option<Instant>) -> Result<(), String
 pub fn stat(pid: i32) -> Result<Option<Stat>, String> {
     match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(line) => parse_stat(pid, &line).map(Some),
-        Err(error) if matches!(Errno::from_io_error(&error), Some(Errno::NOENT | Errno::SRCH)) => {
+        Err(error)
+            if matches!(
+                Errno::from_io_error(&error),
+                Some(Errno::NOENT | Errno::SRCH)
+            ) =>
+        {
             Ok(None)
         }
         Err(error) => Err(format!("cannot look at process {pid}: {error}")),

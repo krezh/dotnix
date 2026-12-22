@@ -1,5 +1,6 @@
 //! DMA-BUF submission and bounded event dispatch for Wayland capture.
 
+use std::fmt;
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,18 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::{
 use crate::replay::hardware::HardwareFrame;
 
 pub(super) const COPY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The compositor did not answer in time. It may still answer a later capture.
+#[derive(Debug)]
+pub struct CaptureTimeout;
+
+impl fmt::Display for CaptureTimeout {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Timed out waiting for Wayland capture")
+    }
+}
+
+impl std::error::Error for CaptureTimeout {}
 
 /// A wl_buffer over the encoder's frame. Destroy both once the copy is over.
 pub(super) fn dmabuf_buffer<S>(
@@ -81,10 +94,9 @@ pub(super) fn dispatch_until<S>(
             continue;
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        anyhow::ensure!(
-            !remaining.is_zero(),
-            "Timed out waiting for Wayland capture"
-        );
+        if remaining.is_zero() {
+            return Err(CaptureTimeout.into());
+        }
         let mut waiting = [PollFd::new(guard.connection_fd(), PollFlags::POLLIN)];
         match ppoll(&mut waiting, Some(remaining.into()), None) {
             Ok(0) | Err(Errno::EINTR) => continue,
@@ -97,3 +109,7 @@ pub(super) fn dispatch_until<S>(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "toplevel_frame_test.rs"]
+mod tests;

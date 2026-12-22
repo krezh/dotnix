@@ -3,6 +3,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::command::{self, OutputLimits};
 
 const GIT: &str = match option_env!("MOLT_GIT") {
@@ -49,6 +51,14 @@ pub struct Commit {
     /// Unix seconds.
     pub time: i64,
     pub summary: String,
+}
+
+/// The commit a flake was built from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub id: String,
+    /// Files differed from the commit, so it does not tell the whole source.
+    pub changed: bool,
 }
 
 const FIELD: char = '\u{1f}';
@@ -119,6 +129,17 @@ pub fn update(directory: &Path, cancellation: &AtomicBool) -> Result<RepositoryS
     }
 }
 
+/// The commit the working copy is on. A jj repository with a `.git` beside it is read through Git,
+/// as nix does, which leaves jj's working copy commit alone.
+pub fn revision(directory: &Path, cancellation: &AtomicBool) -> Result<Revision, String> {
+    let repository = detect(directory)?;
+    if repository.root.join(".git").exists() {
+        git_revision(&repository.root, cancellation)
+    } else {
+        jj_revision(&repository.root, cancellation)
+    }
+}
+
 fn detect(directory: &Path) -> Result<Repository, String> {
     let directory = directory
         .canonicalize()
@@ -184,6 +205,31 @@ fn git_status(root: &Path, cancellation: &AtomicBool) -> Result<RepositoryStatus
         incoming,
         local,
         commits: parse_commits(&log, "git incoming log")?,
+    })
+}
+
+/// Untracked files do not count as changes, as nix leaves them out.
+fn git_revision(root: &Path, cancellation: &AtomicBool) -> Result<Revision, String> {
+    let id = git_text(
+        root,
+        ["rev-parse", "--short=12", "HEAD"],
+        "git revision lookup",
+        cancellation,
+    )?;
+    let changes = git_text(
+        root,
+        [
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ],
+        "git working tree check",
+        cancellation,
+    )?;
+    Ok(Revision {
+        id,
+        changed: !changes.is_empty(),
     })
 }
 
@@ -282,6 +328,34 @@ fn jj_status(
         incoming,
         local,
         commits: parse_commits(&text(&output.stdout, "jj incoming log")?, "jj incoming log")?,
+    })
+}
+
+fn jj_revision(root: &Path, cancellation: &AtomicBool) -> Result<Revision, String> {
+    let mut command = jj(root);
+    command.args([
+        "log",
+        "--no-graph",
+        "--revisions",
+        "@",
+        "--template",
+        r#"parents.map(|parent| parent.commit_id().short(12)).join(" ") ++ "\n" ++ if(empty, "", "changed")"#,
+    ]);
+    let output = run(
+        &mut command,
+        "jj revision lookup",
+        cancellation,
+        COMMAND_TIMEOUT,
+    )?;
+    let output = text(&output.stdout, "jj revision lookup")?;
+    let mut lines = output.lines();
+    let id = lines
+        .next()
+        .and_then(|parents| parents.split_whitespace().next())
+        .ok_or("jj revision lookup returned no commit")?;
+    Ok(Revision {
+        id: id.to_owned(),
+        changed: lines.next().is_some(),
     })
 }
 
@@ -665,6 +739,41 @@ mod tests {
             fs::read_to_string(fixture.local.join("base")).unwrap(),
             "local\n"
         );
+    }
+
+    #[test]
+    fn a_git_revision_tells_tracked_changes_only() {
+        let fixture = Fixture::new();
+        let clean = revision(&fixture.seed, &cancellation()).unwrap();
+        assert_eq!(clean.id.len(), 12);
+        assert!(!clean.changed);
+
+        fs::write(fixture.seed.join("untracked"), "new\n").unwrap();
+        assert_eq!(revision(&fixture.seed, &cancellation()).unwrap(), clean);
+
+        fs::write(fixture.seed.join("base"), "changed\n").unwrap();
+        let changed = revision(&fixture.seed, &cancellation()).unwrap();
+        assert_eq!(changed.id, clean.id);
+        assert!(changed.changed);
+    }
+
+    #[test]
+    fn a_jj_revision_is_the_commit_under_the_working_copy() {
+        let fixture = Fixture::new();
+        succeed(
+            Command::new(JJ)
+                .args(["git", "clone", "--no-colocate"])
+                .arg(&fixture.remote)
+                .arg(&fixture.local),
+        );
+        assert!(!fixture.local.join(".git").exists());
+        let base = revision(&fixture.seed, &cancellation()).unwrap();
+        assert_eq!(revision(&fixture.local, &cancellation()).unwrap(), base);
+
+        fs::write(fixture.local.join("base"), "changed\n").unwrap();
+        let changed = revision(&fixture.local, &cancellation()).unwrap();
+        assert_eq!(changed.id, base.id);
+        assert!(changed.changed);
     }
 
     #[test]

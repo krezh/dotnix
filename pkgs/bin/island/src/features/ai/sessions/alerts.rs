@@ -90,7 +90,12 @@ pub(in crate::features::ai) struct Alerts {
 
 impl Alerts {
     /// What to send now for `hook`, told at `now`.
-    pub(in crate::features::ai) fn tell(&mut self, state: &State, hook: &Hook, now: i64) -> Option<Notice> {
+    pub(in crate::features::ai) fn tell(
+        &mut self,
+        state: &State,
+        hook: &Hook,
+        now: i64,
+    ) -> Option<Notice> {
         let notice = notice(state, hook)?;
         if let Hook::Notice { from, .. } = hook {
             self.later

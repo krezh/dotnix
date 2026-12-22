@@ -10,6 +10,7 @@ use super::{
 use crate::{
     components::{
         card::stat,
+        input,
         tile::{Entry, EntryLead, Part, Tile},
     },
     features::PanelCx,
@@ -922,7 +923,11 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
         code: None,
         confirm: None,
         field: Some(InputView {
-            text: prompt.text.clone().into(),
+            text: if prompt.shown {
+                prompt.text.as_str().to_owned().into()
+            } else {
+                input::masked(prompt.text.as_str())
+            },
             placeholder: "Password".into(),
             max_lines: 1,
             send_glyph: p.glyph("network-join"),
@@ -930,7 +935,6 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
                 .then(|| p.on_local::<Network>(|network, view: &mut View| view.submit(network))),
             busy,
             on_stop: None,
-            secret: !prompt.shown,
             focused: true,
             on_focus: None,
         }),

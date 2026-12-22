@@ -252,7 +252,6 @@ fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
         on_send: ready.then(|| submit(view, calendar, p)),
         busy,
         on_stop: None,
-        secret: false,
         focused: view.field == Typing::Link,
         on_focus: Some(p.on_local::<Clock>(|_, view: &mut View| view.field = Typing::Link)),
     };

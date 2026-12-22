@@ -50,7 +50,7 @@ use super::{
     field::Field,
     greeting::Greeting,
     item::Item,
-    keyboard::{Keyboard, Keystroke, wipe_event},
+    keyboard::{Keyboard, Keystroke},
     news::{self, News},
     overlay::{self, Overlay},
     papers::Papers,
@@ -72,7 +72,9 @@ use crate::{
         Feed,
         media::{self, Control, Player, Players},
     },
-    gpu::{Backdrop, Clearing, Gpu, Painter, Scales, Waves, Woken, doze, drain, wait_with},
+    gpu::{
+        Backdrop, Clearing, Gpu, Painter, Scales, Waves, Woken, doze, drain, wait_with, wipe_event,
+    },
     portrait::{Portrait, Sitter, Wanted},
     profile, resume, screensaver, supervisor,
     time::instant_at,
@@ -725,8 +727,7 @@ impl CompositorHandler for App {
         surface: &wl_surface::WlSurface,
         scale: i32,
     ) {
-        let whole =
-            |screen: &&mut Screen| screen.surface() == surface && !screen.has_fractional();
+        let whole = |screen: &&mut Screen| screen.surface() == surface && !screen.has_fractional();
         if let Some(screen) = self.screens.iter_mut().find(whole) {
             surface.set_buffer_scale(scale);
             screen.scale = scale as f32;

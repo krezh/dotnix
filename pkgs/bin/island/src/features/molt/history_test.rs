@@ -7,7 +7,7 @@ use molt_core::{
 use rusqlite::Connection;
 use serde_json::json;
 
-use super::{MIGRATIONS, generation, list, write};
+use super::{Fate, MIGRATIONS, generation, list, write, write_fate};
 use crate::{db, testing};
 
 fn report(target: &str, output: &str) -> Report {
@@ -108,7 +108,7 @@ fn builds_list_newest_first_without_unreadable_ones() {
     let listed = list(&db).unwrap();
     let read = listed
         .iter()
-        .map(|(at, report)| (*at, report.target, report.changes[0].name.as_str()))
+        .map(|(at, report, _)| (*at, report.target, report.changes[0].name.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(
         read,
@@ -144,6 +144,49 @@ fn rebuilding_an_output_replaces_its_report() {
     let rows = saved(&db);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2, 200);
+}
+
+fn fates(db: &Connection) -> Vec<(i64, Option<Fate>)> {
+    list(db)
+        .unwrap()
+        .into_iter()
+        .map(|(at, _, fate)| (at, fate))
+        .collect()
+}
+
+#[test]
+fn an_activated_build_keeps_its_fate_when_rebuilt() {
+    let db = db::memory(MIGRATIONS);
+    let build = report("NixOs", "/nix/store/a-system");
+    write(&db, &build, 100, 50).unwrap();
+    assert_eq!(fates(&db), [(100, Some(Fate::Left))]);
+    write_fate(&db, &build, Fate::Boot, 150).unwrap();
+    assert_eq!(fates(&db), [(100, Some(Fate::Boot))]);
+    write_fate(&db, &build, Fate::Switched, 160).unwrap();
+    write(&db, &build, 200, 50).unwrap();
+    assert_eq!(fates(&db), [(200, Some(Fate::Switched))]);
+}
+
+#[test]
+fn a_fate_told_before_the_save_is_kept() {
+    let db = db::memory(MIGRATIONS);
+    let build = report("NixOs", "/nix/store/a-system");
+    write_fate(&db, &build, Fate::Switched, 110).unwrap();
+    write(&db, &build, 100, 50).unwrap();
+    assert_eq!(fates(&db), [(100, Some(Fate::Switched))]);
+}
+
+#[test]
+fn a_build_saved_before_fates_and_revisions_still_reads() {
+    let db = db::memory(&MIGRATIONS[..1]);
+    db.execute(
+        "INSERT INTO builds (target, output, built_at, report) VALUES ('nixos', 'a', 100, ?1)",
+        [serde_json::to_string(&report("NixOs", "a")).unwrap()],
+    )
+    .unwrap();
+    db.execute_batch(MIGRATIONS[1]).unwrap();
+    assert_eq!(fates(&db), [(100, None)]);
+    assert!(list(&db).unwrap()[0].1.revision.is_none());
 }
 
 #[test]

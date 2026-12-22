@@ -8,7 +8,10 @@ const LATER: Duration = Duration::from_millis(10);
 fn it_comes_in_as_its_glyph_opens_then_rests() {
     let mut perches = Perches::default();
     let start = Instant::now();
-    assert_eq!(perches.look("disk", 1, start), (false, Some(start + ARRIVE)));
+    assert_eq!(
+        perches.look("disk", 1, start),
+        (false, Some(start + ARRIVE))
+    );
     let opened = start + ARRIVE;
     assert_eq!(perches.look("disk", 1, opened), (true, Some(opened + REST)));
     assert_eq!(perches.look("disk", 1, opened + REST), (false, None));
@@ -21,7 +24,10 @@ fn a_change_opens_it_again_for_a_while() {
     perches.look("disk", 1, start);
     let resting = start + ARRIVE + REST + LATER;
     assert_eq!(perches.look("disk", 1, resting), (false, None));
-    assert_eq!(perches.look("disk", 2, resting), (true, Some(resting + REST)));
+    assert_eq!(
+        perches.look("disk", 2, resting),
+        (true, Some(resting + REST))
+    );
 }
 
 #[test]
@@ -42,7 +48,10 @@ fn a_forgotten_one_comes_in_afresh() {
     perches.look("disk", 1, start);
     perches.forget("disk");
     let again = start + REST;
-    assert_eq!(perches.look("disk", 1, again), (false, Some(again + ARRIVE)));
+    assert_eq!(
+        perches.look("disk", 1, again),
+        (false, Some(again + ARRIVE))
+    );
 }
 
 #[test]
@@ -78,5 +87,9 @@ fn reveal_opens_then_reports_once_folded_shut() {
     assert!(perches.is_settled());
     assert_eq!(perches.reveal("disk"), 0.0);
     assert_eq!(reported, vec!["disk"]);
-    assert!(perches.advance(0.016, now + Duration::from_millis(16)).is_empty());
+    assert!(
+        perches
+            .advance(0.016, now + Duration::from_millis(16))
+            .is_empty()
+    );
 }

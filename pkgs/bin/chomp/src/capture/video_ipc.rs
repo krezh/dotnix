@@ -172,7 +172,10 @@ impl RecordingListener {
             Ok(Some(stream)) => Ok(Some(stream)),
             Ok(None) => Ok(None),
             Err(error) => {
-                write_reply(&mut stream, Err(format!("{error:#}")))?;
+                // A client that left early must not end the recording.
+                if let Err(reply) = write_reply(&mut stream, Err(format!("{error:#}"))) {
+                    log::warn!("Recording client left without its reply: {reply:#}");
+                }
                 Ok(None)
             }
         }

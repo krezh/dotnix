@@ -184,7 +184,10 @@ fn takes_tags_out_of_descriptions() {
         plain("Team&#8217;s sync &mdash; 10&#x2013;11 &amp;#8217; &apos;ok&apos; &unknown;"),
         "Team’s sync &mdash; 10–11 &#8217; 'ok' &unknown;"
     );
-    assert_eq!(plain("Broken &#99999999; and &#x; and &tail"), "Broken &#99999999; and &#x; and &tail");
+    assert_eq!(
+        plain("Broken &#99999999; and &#x; and &tail"),
+        "Broken &#99999999; and &#x; and &tail"
+    );
 }
 
 #[test]
@@ -211,7 +214,10 @@ END:VCALENDAR";
     let now = Utc.with_ymd_and_hms(2026, 11, 30, 13, 35, 0).unwrap();
     let all = occurrences(feed, window(), now).unwrap();
     let conf = all.iter().find(|each| each.uid == "rfc-conf").unwrap();
-    assert_eq!(conf.link.as_deref(), Some("https://meet.example.com/design"));
+    assert_eq!(
+        conf.link.as_deref(),
+        Some("https://meet.example.com/design")
+    );
     assert!(conf.tentative);
     assert!(conf.free);
 
