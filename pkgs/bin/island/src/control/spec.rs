@@ -135,6 +135,13 @@ pub const CORE: &[Command] = &[
         examples: &["island ctl reach on", "island ctl reach off"],
     },
     Command {
+        name: "reload",
+        about: "Read the config again and apply what changed",
+        group: Group::System,
+        takes: Takes::Nothing,
+        examples: &[],
+    },
+    Command {
         name: "log",
         about: "Change what is logged until island restarts",
         group: Group::System,

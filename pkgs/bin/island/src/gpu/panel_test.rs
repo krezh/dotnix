@@ -51,8 +51,8 @@ fn a_gliding_edge_moves_only_its_own_side() {
         follows: None,
     };
     let mut pill = [Sprite::shape([100.0, 0.0, 40.0, 30.0], [1.0; 4], 8.0, 2.0)];
-    ease_sprites(&edge(false, 100.0), 70.0, &mut pill);
+    ease_sprites(&edge(false, 100.0), 70.0, 1.0, &mut pill);
     assert_eq!(pill[0].rect, [70.0, 0.0, 70.0, 30.0]);
-    ease_sprites(&edge(true, 140.0), 120.0, &mut pill);
+    ease_sprites(&edge(true, 140.0), 120.0, 1.0, &mut pill);
     assert_eq!(pill[0].rect, [70.0, 0.0, 50.0, 30.0]);
 }

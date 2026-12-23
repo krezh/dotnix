@@ -1,13 +1,16 @@
-//! `island greet`: the login screen greetd starts, inside an umbriel of its own. One process shows it,
-//! logs in and then ends umbriel, as greetd starts the session only once its greeter is gone. The
-//! one that started it shows another if that stops, and ends umbriel itself if that stops after
-//! logging in.
+//! `island greet`: the login screen, inside an umbriel of its own. One process shows it, logs in and
+//! then ends umbriel. The one that started it shows another if that stops, and ends umbriel itself
+//! if that stops after logging in.
+//!
+//! greetd starts the session only once its greeter is gone. Where that is this umbriel, the screen
+//! goes black in between. Where it only waits at a pipe in [`HANDOFF`], this umbriel is on a
+//! terminal of its own and its last picture stays up until the session shows.
 
 use std::{
     env,
     ffi::OsStr,
     io::{BufRead, BufReader, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, atomic::AtomicUsize},
@@ -34,6 +37,13 @@ use crate::{
 const CHILD: &str = "ISLAND_GREET_CHILD";
 /// What the one that shows it says once a session is to start.
 const STARTED: &str = "started";
+/// The folder greetd and a login screen on a terminal of its own meet in, if it is one.
+const HANDOFF: &str = "ISLAND_GREET_HANDOFF";
+/// The pipe in it that greetd waits at, there for as long as it wants a login.
+const WANTED: &str = "want";
+/// The last picture is held this long, unless greetd wants a login again.
+const HOLDS: Duration = Duration::from_secs(10);
+const LOOKS_EVERY: Duration = Duration::from_millis(50);
 /// This program, even where its file has been replaced since.
 const ITSELF: &str = "/proc/self/exe";
 /// One that stops at once is started again no sooner than this.
@@ -165,12 +175,19 @@ fn show(asked: Asked, found: Vec<Session>) -> Result<(), String> {
     let chosen = Arc::new(AtomicUsize::new(sessions::last(&found, &state)));
     let kept = keep::kept(&asked.user);
     let face = Some(keep::face(&kept)).filter(|face| face.exists());
+    let held = !profile::preview() && handoff().is_some();
+    let holds = || {
+        if let Err(reason) = leave() {
+            error!("{reason}");
+        }
+    };
     let greeting = Greeting {
         name: asked.user.clone(),
         face,
         sessions: found.iter().map(|session| session.name.clone()).collect(),
         chosen: chosen.clone(),
         notes: Some(keep::notes(&kept)),
+        holds: held.then(|| Box::new(holds) as Box<dyn FnOnce()>),
     };
     let started = Box::new(|| {
         let mut out = std::io::stdout();
@@ -178,7 +195,7 @@ fn show(asked: Asked, found: Vec<Session>) -> Result<(), String> {
     });
     let greetd = Greetd::new(asked.user, found, (chosen, state), started);
     lock::greet(greeting, greetd, asked.config)?;
-    leave()
+    if held { Ok(()) } else { leave() }
 }
 
 /// Keeps a login screen up until a session is to start.
@@ -218,10 +235,44 @@ fn mind(args: &[String]) -> Result<(), String> {
     }
 }
 
+fn handoff() -> Option<PathBuf> {
+    env::var_os(HANDOFF)
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Tells greetd at `folder` to start the session, and waits until that has had the time to take
+/// the screen over.
+fn hand_off(folder: &Path, holds: Duration) {
+    let wanted = folder.join(WANTED);
+    let told = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&wanted)
+        .and_then(|mut pipe| writeln!(pipe, "{STARTED}"));
+    if let Err(error) = told {
+        warn!("cannot tell greetd to start the session: {error}");
+    }
+    info!("holding the last picture until the session shows");
+    let until = Instant::now() + holds;
+    let mut taken = false;
+    while Instant::now() < until {
+        let there = wanted.exists();
+        if taken && there {
+            return;
+        }
+        taken |= !there;
+        thread::sleep(LOOKS_EVERY);
+    }
+}
+
 /// Ends the umbriel the login screen is in, so greetd starts the session.
 fn leave() -> Result<(), String> {
     if profile::preview() {
         return Ok(());
+    }
+    if let Some(folder) = handoff() {
+        hand_off(&folder, HOLDS);
     }
     info!("a session is to start, so the login screen's umbriel ends");
     umbriel_ipc::action("session-quit", json!({ "skip_confirmation": true }))

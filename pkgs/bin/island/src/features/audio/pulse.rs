@@ -96,6 +96,9 @@ fn run(
         }
         let mut changed = false;
         while let Ok(asked) = requests.try_recv() {
+            if matches!(asked, Request::Again) {
+                dirty.set(true);
+            }
             request::apply(&mut context, &mut state, &mut intents, asked);
             changed = true;
         }

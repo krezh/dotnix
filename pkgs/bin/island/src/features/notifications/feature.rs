@@ -39,6 +39,10 @@ impl Feature for Notifications {
         settings::check(settings)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn command(&self, state: &State, args: &[&str]) -> Report {
         self.command(state, args)
     }

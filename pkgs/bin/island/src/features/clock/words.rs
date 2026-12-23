@@ -91,6 +91,62 @@ pub fn until(at: i64, now: i64) -> String {
     }
 }
 
+/// `15 minutes`, `hour` or `day`, after "every".
+pub fn every(seconds: u64) -> String {
+    match seconds {
+        3_600 => "hour".to_owned(),
+        86_400 => "day".to_owned(),
+        _ if seconds % 86_400 == 0 => units::plural(seconds / 86_400, "day", "days"),
+        _ if seconds % 3_600 == 0 => units::plural(seconds / 3_600, "hour", "hours"),
+        _ if seconds % 60 == 0 && seconds < 3_600 => {
+            units::plural(seconds / 60, "minute", "minutes")
+        }
+        _ => units::span(seconds),
+    }
+}
+
+/// When an event is, wherever it is listed: `Wed 30 Dec, 10:00 – 11:30`, with its year once it is
+/// most of one away.
+pub fn dated(event: &Event, today: NaiveDate) -> String {
+    const FAR_DAYS: i64 = 300;
+    let (first, last) = event.days();
+    let day = |day: NaiveDate| {
+        if (day - today).num_days().abs() > FAR_DAYS {
+            day.format("%a %-d %b %Y").to_string()
+        } else {
+            short_day(day)
+        }
+    };
+    match (event.all_day(), first == last) {
+        (true, true) => format!("{}, all day", day(first)),
+        (true, false) => format!("{} – {}", day(first), day(last)),
+        (false, true) => format!("{}, {}", day(first), hours(event)),
+        (false, false) => format!(
+            "{}, {} – {} {}",
+            day(first),
+            clock(event.starts()),
+            last.format("%a"),
+            clock(event.ends())
+        ),
+    }
+}
+
+/// How long before an event a reminder comes: `10m`, `1h`, `2d`, or `1h 30m`.
+pub fn lead(minutes: u32) -> String {
+    match minutes {
+        ..60 => format!("{minutes}m"),
+        _ if minutes % 1_440 == 0 => format!("{}d", minutes / 1_440),
+        _ if minutes % 60 == 0 && minutes < 1_440 => format!("{}h", minutes / 60),
+        _ => units::span(u64::from(minutes) * 60),
+    }
+}
+
+/// `15m, 1h`.
+pub fn leads(minutes: &[u32]) -> String {
+    let leads: Vec<String> = minutes.iter().copied().map(lead).collect();
+    leads.join(", ")
+}
+
 pub fn events(count: usize) -> String {
     units::plural(count, "event", "events")
 }

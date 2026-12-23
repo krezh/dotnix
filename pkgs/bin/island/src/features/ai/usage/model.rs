@@ -215,6 +215,23 @@ fn credit_notice(provider: &Provider, count: u64, before: u64) -> Option<Notice>
 }
 
 impl Tracker {
+    /// Drops what the settings no longer ask for, without waiting for the next reading.
+    pub(in crate::features::ai) fn keep_wanted(&mut self, state: &mut State, settings: &Settings) {
+        let wanted = |source: &Source| settings.sources.contains(source);
+        let providers = Arc::make_mut(&mut state.providers);
+        providers.retain(|provider| wanted(&provider.source));
+        for provider in providers {
+            let (source, id) = (provider.source, &provider.provider_id);
+            provider
+                .limits
+                .retain(|limit| !settings.is_limit_disabled(source, id, &limit.id));
+        }
+        Arc::make_mut(&mut state.issues).retain(|issue| wanted(&issue.source));
+        self.previous.retain(|(source, _, _), _| wanted(source));
+        self.previous_credits
+            .retain(|(source, _), _| wanted(source));
+    }
+
     pub(in crate::features::ai) fn restore_claude(
         &mut self,
         state: &mut State,

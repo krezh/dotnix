@@ -14,8 +14,20 @@ const COLORS: [u32; 12] = [
     MAUVE, SAPPHIRE, PEACH, GREEN, PINK, TEAL, YELLOW, LAVENDER, FLAMINGO, BLUE, SKY, MAROON,
 ];
 
+/// The plain hue each stands for in [`nearest`], in degrees. The pastels' own sit too close
+/// together to tell orange from yellow.
+const HUES: [f32; 12] = [
+    275.0, 200.0, 30.0, 115.0, 315.0, 172.0, 52.0, 258.0, 14.0, 225.0, 187.0, 355.0,
+];
+
 /// What [`hashed`] picks from: none near the accent blue or the red of something wrong.
 const HASHED: [u32; 6] = [MAUVE, PEACH, GREEN, PINK, TEAL, YELLOW];
+
+/// The name as it is written here.
+pub fn named(name: &str) -> Option<&'static str> {
+    let wanted = name.trim().to_ascii_lowercase();
+    NAMES.into_iter().find(|name| *name == wanted)
+}
 
 pub fn color(name: &str) -> Option<u32> {
     let name = name.trim().to_ascii_lowercase();
@@ -23,6 +35,38 @@ pub fn color(name: &str) -> Option<u32> {
         .iter()
         .position(|known| *known == name)
         .map(|index| COLORS[index])
+}
+
+/// Around the color wheel, in degrees; `None` for a gray.
+fn hue(color: u32) -> Option<f32> {
+    let [_, r, g, b] = color.to_be_bytes().map(|part| f32::from(part) / 255.0);
+    let most = r.max(g).max(b);
+    let spread = most - r.min(g).min(b);
+    if spread < 0.06 {
+        return None;
+    }
+    let sixth = if most <= r {
+        (g - b) / spread
+    } else if most <= g {
+        (b - r) / spread + 2.0
+    } else {
+        (r - g) / spread + 4.0
+    };
+    Some((sixth * 60.0).rem_euclid(360.0))
+}
+
+/// The one that stands for any other color, by hue; `None` for a gray.
+pub fn nearest(color: u32) -> Option<&'static str> {
+    let wanted = hue(color)?;
+    let away = |other: f32| {
+        let apart = (other - wanted).rem_euclid(360.0);
+        apart.min(360.0 - apart)
+    };
+    NAMES
+        .iter()
+        .zip(HUES)
+        .min_by(|(_, a), (_, b)| away(*a).total_cmp(&away(*b)))
+        .map(|(name, _)| *name)
 }
 
 /// The one the `index`-th calendar takes when none is chosen.

@@ -29,6 +29,10 @@ impl Feature for Clipboard {
         settings::check(settings)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn command(&self, _: &State, args: &[&str]) -> Report {
         self.handle_command(args)
     }

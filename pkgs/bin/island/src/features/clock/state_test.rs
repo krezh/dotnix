@@ -1,6 +1,7 @@
 use chrono::{Local, NaiveDate, TimeZone};
 
 use super::*;
+use crate::features::clock::testing::plain as event;
 
 fn at(day: u32, hour: u32, minute: u32) -> i64 {
     Local
@@ -8,21 +9,6 @@ fn at(day: u32, hour: u32, minute: u32) -> i64 {
         .earliest()
         .unwrap()
         .timestamp()
-}
-
-fn event(title: &str, when: When) -> Event {
-    Event {
-        calendar: 0,
-        key: title.to_owned(),
-        title: title.to_owned(),
-        location: None,
-        description: None,
-        link: None,
-        when,
-        alarm: None,
-        tentative: false,
-        free: false,
-    }
 }
 
 #[test]

@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use super::{pins, raster, settings::Settings};
 use crate::{
     dbus::{claim_shared, follow, session_with_timeout, uncached},
-    features::Feed,
+    features::{Current, Feed},
     icons,
     menu::MenuNode,
     supervisor::Ended,
@@ -79,14 +79,40 @@ enum Msg {
     Changed(String, String),
     Gone(String),
     Command(Command),
+    /// The settings changed, so what is shown may have.
+    Reloaded,
+    /// The icon theme changed.
+    Icons,
+    /// The tray is no longer shown.
+    Stop,
+}
+
+/// Stops the worker once dropped, as those listening to the bus hold on to its channel too.
+struct Stop(Sender<Msg>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        let _ = self.0.send(Msg::Stop);
+    }
 }
 
 #[derive(Clone)]
 pub struct Client {
     sender: Sender<Msg>,
+    settings: Current<Settings>,
+    _stop: Arc<Stop>,
 }
 
 impl Client {
+    pub fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        let _ = self.sender.send(Msg::Reloaded);
+    }
+
+    pub fn reload_icons(&self) {
+        let _ = self.sender.send(Msg::Icons);
+    }
+
     pub fn send(&self, command: Command) {
         let _ = self.sender.send(Msg::Command(command));
     }
@@ -560,13 +586,13 @@ fn worker(
     receiver: &Receiver<Msg>,
     items: &Mutex<Vec<String>>,
     feed: &Feed<Vec<TrayItem>>,
+    settings: &Current<Settings>,
     own_watcher: bool,
     restarted: bool,
 ) -> Ended {
     let mut entries: Vec<Entry> = Vec::new();
     let mut pins = pins::load();
-    let shown =
-        |entries: &[Entry], pins: &[String]| visible(entries, pins, &feed.settings::<Settings>());
+    let shown = |entries: &[Entry], pins: &[String]| visible(entries, pins, &settings.get());
     if restarted {
         for service in registered(connection, items, own_watcher) {
             let (bus, path) = split(&service, None);
@@ -654,6 +680,26 @@ fn worker(
                     !gone
                 });
                 entries.len() != before
+            }
+            Msg::Stop => {
+                // Gives up the watcher's name and ends whatever listens on the connection.
+                if let Err(error) = block_on(connection.clone().close()) {
+                    debug!("cannot close the tray's connection: {error}");
+                }
+                return Ended::Unwanted;
+            }
+            Msg::Reloaded => true,
+            Msg::Icons => {
+                for entry in &mut entries {
+                    let key = entry.item.key.clone();
+                    match block_on(load(connection, &entry.bus, &entry.path, key, None)) {
+                        Ok(fresh) => *entry = fresh,
+                        Err(error) => {
+                            debug!(item = entry.item.key, "tray icon kept as it was: {error}")
+                        }
+                    }
+                }
+                true
             }
             Msg::Command(command) => {
                 let find = |key: &str| entries.iter().find(|entry| entry.item.key == key);
@@ -787,11 +833,25 @@ pub fn start(feed: Feed<Vec<TrayItem>>) -> Result<Client, String> {
         }
     }
 
+    let settings = feed.current();
+    let latest = settings.clone();
     let mut restarted = false;
     feed.supervise(move |feed| {
-        let ended = worker(&connection, &receiver, &items, feed, own_watcher, restarted);
+        let ended = worker(
+            &connection,
+            &receiver,
+            &items,
+            feed,
+            &latest,
+            own_watcher,
+            restarted,
+        );
         restarted = true;
         ended
     });
-    Ok(Client { sender })
+    Ok(Client {
+        _stop: Arc::new(Stop(sender.clone())),
+        sender,
+        settings,
+    })
 }

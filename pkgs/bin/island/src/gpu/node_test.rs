@@ -189,3 +189,19 @@ fn what_yields_takes_the_width_it_is_given_without_asking_for_more() {
     let field = &laid.children[1].children[0];
     assert_eq!(taffy.layout(field.id).unwrap().size.width, width);
 }
+
+#[test]
+fn a_child_keeps_to_the_end_its_row_pushes_it_to() {
+    let words = || div().child(text("words"));
+    let spread = div().flex().justify_between().child(words()).child(words());
+    assert_eq!(leaning(&spread, 0, 0.0), 0.0);
+    assert_eq!(leaning(&spread, 1, 0.0), 1.0);
+    let pushed = div().flex().child(words().flex_1()).child(words());
+    assert_eq!(leaning(&pushed, 0, 0.0), 0.0);
+    assert_eq!(leaning(&pushed, 1, 0.0), 1.0);
+    let ended = div().flex().justify_end().child(words());
+    assert_eq!(leaning(&ended, 0, 0.0), 1.0);
+    assert_eq!(leaning(&words(), 0, 1.0), 1.0, "a box saying nothing");
+    let centered = div().flex().justify_center().child(words());
+    assert_eq!(leaning(&centered, 0, 1.0), 0.5);
+}

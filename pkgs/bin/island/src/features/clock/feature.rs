@@ -4,16 +4,15 @@
 use std::sync::Arc;
 
 use super::{
-    overview, panel,
-    runtime::{self, Clock, Request},
+    keys, overview, panel,
+    runtime::{self, Clock},
     settings,
     state::State,
-    view::{Field, Page, View},
+    view::{self, View},
     widget,
 };
 use crate::{
     bar_widget::BarWidget,
-    components::input::{self, Edit},
     features::{
         Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Surface, WidgetCx,
     },
@@ -37,6 +36,10 @@ impl Feature for Clock {
         settings::check(settings)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn initial() -> State {
         State {
             minute: time::now().div_euclid(60),
@@ -46,7 +49,7 @@ impl Feature for Clock {
 }
 
 impl Surface for Clock {
-    const PANEL: Option<&'static str> = Some("calendar");
+    const PANEL: Option<&'static str> = Some(view::PANEL);
 
     const TAB: Option<(&'static str, u8)> = Some(("Calendar", 1));
 
@@ -56,17 +59,24 @@ impl Surface for Clock {
         ("tab-calendar", &["calendar"]),
         ("calendar-event", &["calendar-clock"]),
         ("calendar-day", &["calendar-days"]),
+        ("calendar-declined", &["calendar-x"]),
+        ("calendar-repeats", &["repeat"]),
+        ("calendar-organizer", &["user"]),
+        ("calendar-guests", &["users"]),
+        ("calendar-files", &["paperclip"]),
         ("calendar-sync", &["refresh-cw"]),
         ("calendar-add", &["plus"]),
         ("calendar-join", &["video"]),
+        ("calendar-link", &["external-link"]),
         ("calendar-copy", &["copy"]),
         ("calendar-maps", &["map-pin"]),
-        ("calendar-remind", &["bell-ring"]),
         ("calendar-offline", &["cloud-off"]),
         ("calendar-error", &["circle-alert"]),
         ("calendar-none", &["calendar-plus"]),
         ("calendar-free", &["calendar-check"]),
         ("calendar-waiting", &["hourglass"]),
+        ("calendar-search", &["search"]),
+        ("calendar-clear", &["x"]),
         // Marks its reminders in the notification center.
         ("notice-clock", &["calendar"]),
     ];
@@ -97,48 +107,6 @@ impl Surface for Clock {
     }
 
     fn key(&self, state: &State, view: &mut View, key: &Key) -> Outcome {
-        if view.page != Page::Calendars || view.field == Field::None {
-            return if key.name == "escape" {
-                Outcome::Close
-            } else {
-                Outcome::Open
-            };
-        }
-        if key.control && key.name == "v" {
-            self.send(Request::Paste);
-            return Outcome::Open;
-        }
-        if key.name == "tab" {
-            view.field = match view.field {
-                Field::Link => Field::Name,
-                _ => Field::Link,
-            };
-            return Outcome::Open;
-        }
-        let text = match view.field {
-            Field::Link => &mut view.link,
-            Field::Name => &mut view.name,
-            Field::None => return Outcome::Open,
-        };
-        match input::edit(text, key) {
-            Edit::Cancel => view.field = Field::None,
-            Edit::Send => {
-                if !view.link.trim().is_empty() && !state.calendar.adding.busy {
-                    self.send(Request::Add {
-                        link: view.link.clone(),
-                        name: view.name.clone(),
-                        color: view.new_color(state.calendar.calendars.len()),
-                    });
-                }
-            }
-            Edit::Changed => {
-                if view.field == Field::Link {
-                    view.link.retain(|char| char != '\n');
-                }
-                view.name = view.name.replace('\n', " ");
-            }
-            Edit::Ignored => {}
-        }
-        Outcome::Open
+        keys::press(self, state, view, key)
     }
 }

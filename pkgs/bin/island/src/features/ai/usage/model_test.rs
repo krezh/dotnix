@@ -760,3 +760,25 @@ fn a_status_line_reading_its_bar_shows_as_full_is_used_up() {
     keep_live(&mut fetched, &[reading("five_hour", 99.6, resets)]);
     assert_eq!(fetched.providers[0].limits[0].used, 100.0);
 }
+
+#[test]
+fn a_source_turned_off_goes_at_once_and_the_others_stay() {
+    let mut tracker = Tracker::default();
+    let mut state = State::default();
+    let mut settings = settings();
+    settings.sources = vec![Source::Omp, Source::Agy];
+    for source in [Source::Omp, Source::Agy] {
+        tracker.apply(&mut state, source, Ok(report(source, 10.0)), &settings);
+    }
+    settings.sources = vec![Source::Agy];
+    tracker.keep_wanted(&mut state, &settings);
+    let left: Vec<Source> = state.providers.iter().map(|each| each.source).collect();
+    assert_eq!(left, vec![Source::Agy]);
+    assert_eq!(state.providers[0].limits.len(), 1);
+    settings
+        .agy
+        .disabled_limits
+        .insert(state.providers[0].limits[0].id.clone());
+    tracker.keep_wanted(&mut state, &settings);
+    assert!(state.providers[0].limits.is_empty());
+}

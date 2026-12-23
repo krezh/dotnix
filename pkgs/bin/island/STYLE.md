@@ -37,6 +37,9 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Colors come from `theme.rs`. Never write a color in a feature.
 - Use the whole Catppuccin Mocha palette, not mostly blue: give different things different colors.
 - `ACCENT` means active or interactive; `CRITICAL` means something is wrong.
+- A holiday's day off colors its number in the month and the date in the bar, peach unless its
+  country is given another color. Red is offered there, as paper calendars have it, but only when it
+  is picked.
 - Severity runs green, then yellow, then `CRITICAL`.
 - Everything that reacts to the pointer hovers as lit glass in the accent blue (`gpu/glass.rs`):
   it fades in, carries a soft light under the pointer, a fine rim and a shine along its top, and
@@ -66,6 +69,7 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A dropdown's chip ends in a chevron. Its list grows out of the chip as the chip's own glass, easing
   to a slightly lighter tint over the panel's surface, with a deeper shadow. The chosen row is still
   gray glass (`chosen()`) with white words and a check; the pointer's blue glass glides over the rest.
+  A list too tall for one column stands in several, side by side.
 - Something standing for an app takes `theme::app_color`, so it keeps its color everywhere.
 
 ## Type
@@ -82,6 +86,7 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Everything clickable draws through `ui::control`, so all of it hovers the same way.
 - Controls keep their established shapes. Do not swap one for a pill to make it fit.
 - Layouts must still work with many items, not just the few in a mockup.
+- A view of settings is as tall as what it holds, and scrolls only once the screen has no more room.
 - No visible scrollbars. Scrolling regions use soft edge fades (`components::edges`) instead.
 
 ## Depth
@@ -93,15 +98,37 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A raised pill is chosen glass on a solid base, so the groove does not show through it. Its light
   along the top is the glass's own shine; it draws no second line.
 - Dividers in a track are cut into it: a dark line with a light one beside it.
+- What an open row holds is sunk into its card, and its buttons stand up from it as raised glass.
+  The card's own dividers are cut in the same way as a track's.
+- A slim field (`InputView::slim`) is sunk into its card.
+- A small solid color, such as a check box or a color dot, is a `Depth::Bead`: lit along its top,
+  over a small shadow.
+
+## Settings in place
+
+- Things of one kind, each with a few settings, are one-line rows in one card (`Block::Accordion`),
+  each opening in place, one at a time. A closed row says how it stands at its end; the settings
+  only show once it is open.
+- What colors a row fills its check box, so a list with colors needs no second mark for them.
+- Several values, or one of a few short ones, are picked from buttons side by side (`Block::Picks`);
+  one of many from a dropdown. Colors are picked straight from dots (`Block::Swatches`).
+- A section's heading ends in what acts on all of it: a + that turns into a ✕ while the card it opens
+  is open (`Block::Heading`), then a check box turning the section off.
+- What the config sets shows as words in place of its controls, on a row with a Config chip.
+- Taking a row away is a quiet `Remove` at the foot of what it holds, red under the pointer.
 
 ## Motion
 
 - Every state change animates.
 - Text that can change while shown, such as numbers, units, states and device names, goes through
-  `components::motion::text` or `motion::steady` with a stable, unique id, so it morphs into its new
-  value. Only fixed labels may be plain text.
+  `node::moving`, so it morphs into its new value. Only fixed labels may be plain text.
+- Where only a number changes, its digits turn (`components::figures`), on the lock's clock as
+  everywhere else: a new digit comes from below as the old one leaves upward, the other way when the
+  number falls, without blur. Other words fade letter by letter.
 - Continuity over crossfades: keep what persists and move it. Never fade a whole view out to empty
   and back, never let content blink to nothing, and never show two copies of the same text at once.
+- Words and icons rest on whole pixels and glide between them on the way (`Sprite::glided`). Give it
+  where they rest and how far off they are; rounding a moving place makes them wait, then hop.
 - Springs do not overshoot, except a drop of the bar's glass popping out or knocking into the bar,
   which rings once as liquid does.
 - The lock's parts hang from each other: the time leads and gives a little as it lands, and the date,

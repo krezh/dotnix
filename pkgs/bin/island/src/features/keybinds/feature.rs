@@ -5,7 +5,7 @@ use std::any::Any;
 
 use super::{panel, picker::Picker, runtime, runtime::Keybinds, settings, state::State};
 use crate::{
-    features::{Feature, Feed, GlyphSpec, Outcome, PanelCx, Surface},
+    features::{Feature, Feed, GlyphSpec, Outcome, PanelCx, Surface, settings_of},
     key::Key,
     panel::PanelView,
 };
@@ -23,6 +23,11 @@ impl Feature for Keybinds {
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {
         settings::check(settings)
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        let settings: settings::Settings = settings_of(settings);
+        self.pick_view(settings.view);
     }
 }
 

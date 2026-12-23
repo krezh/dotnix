@@ -1,13 +1,16 @@
 use std::{
     ffi::OsStr,
     fs,
+    io::Read,
     path::Path,
     process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
-use super::{CHILD, SOCK, ready, run};
+use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+
+use super::{CHILD, SOCK, WANTED, hand_off, ready, run};
 use crate::greet::sessions;
 
 /// Where the test run as a child is told its sessions are.
@@ -102,5 +105,51 @@ fn island_greet_will_not_lock_without_greetd() {
         assert!(said.contains("GREETD_SOCK"), "{said}");
         assert!(said.contains("--preview"), "{said}");
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Long enough that a test waiting for all of it would show.
+const LONG: Duration = Duration::from_secs(30);
+
+fn want(root: &Path) -> std::path::PathBuf {
+    let want = root.join(WANTED);
+    mkfifoat(CWD, &want, Mode::RUSR | Mode::WUSR).unwrap();
+    want
+}
+
+#[test]
+fn greetd_hears_of_the_login_and_the_picture_stays_until_it_wants_another() {
+    let root = folder("handoff");
+    let pipe = want(&root);
+    let reading = OFlags::RDONLY | OFlags::NONBLOCK;
+    let mut greetd = fs::File::from(open(&pipe, reading, Mode::empty()).unwrap());
+    let begun = Instant::now();
+    let again = thread::spawn({
+        let root = root.clone();
+        move || {
+            thread::sleep(Duration::from_millis(200));
+            fs::remove_file(&pipe).unwrap();
+            thread::sleep(Duration::from_millis(300));
+            want(&root);
+        }
+    });
+    hand_off(&root, LONG);
+    assert!(begun.elapsed() >= Duration::from_millis(500));
+    assert!(begun.elapsed() < LONG);
+    again.join().unwrap();
+    let mut heard = String::new();
+    greetd.read_to_string(&mut heard).unwrap();
+    assert_eq!(heard, "started\n");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_picture_is_let_go_of_in_time_with_no_greetd_waiting() {
+    let root = folder("handoff-alone");
+    want(&root);
+    let begun = Instant::now();
+    hand_off(&root, Duration::from_millis(200));
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert!(begun.elapsed() < Duration::from_secs(5));
     fs::remove_dir_all(root).unwrap();
 }

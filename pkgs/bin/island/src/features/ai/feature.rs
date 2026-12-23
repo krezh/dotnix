@@ -62,6 +62,10 @@ impl Feature for Ai {
         settings::check(settings)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn command(&self, _: &State, _: &[&str]) -> Report {
         self.refresh();
         Report::did(Row::said("Fetching AI usage"))

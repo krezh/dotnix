@@ -116,7 +116,7 @@ pub struct Updates {
     /// What the latest successful build changes, and switching to it.
     pub review: Screen<molt_core::report::flow::Review>,
     pub notes: Screen<molt_core::report::notes::Notes>,
-    /// The saved builds, read when Home or History opens, and the one opened.
+    /// The saved and failed builds, read when Home or History opens, and the one opened.
     pub history: Screen<super::saved::History>,
     /// The build whose end has been seen, so its droplet melts back into the bar.
     pub seen_build: u64,

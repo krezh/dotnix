@@ -1,21 +1,22 @@
-use std::sync::Arc;
-
 use super::{
     history,
     index::{Index, Refresh},
     settings::Settings,
     state::Apps,
 };
-use crate::{features::Feed, supervisor::Ended};
+use crate::{
+    features::{Current, Feed},
+    supervisor::Ended,
+};
 
 #[derive(Clone)]
 pub struct Launcher {
-    pub(super) settings: Arc<Settings>,
+    pub(super) settings: Current<Settings>,
     refresh: Refresh,
 }
 
 pub(super) fn start(feed: Feed<Apps>) -> Launcher {
-    let settings = Arc::new(feed.settings());
+    let settings = feed.current();
     let (refresh, requests) = Refresh::channel();
     let requested = refresh.clone();
     feed.supervise(move |feed| {

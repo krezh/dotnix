@@ -27,7 +27,7 @@ impl Media {
     }
 
     pub(super) fn start(feed: Feed<Players>) -> Self {
-        let shown = Shown::default();
+        let shown = Shown::beside(feed.live_wanted());
         spectrum::start(feed.clone(), shown.clone());
         Self {
             player: mpris::start(feed),

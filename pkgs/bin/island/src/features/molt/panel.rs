@@ -8,6 +8,7 @@ use super::{
     browse::history,
     build::build,
     cleanup::cleanup,
+    failed_screen::failed,
     home::home,
     inputs::inputs,
     notes::{diff, notes},
@@ -49,7 +50,8 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
         }
         Screen::History => history(state.history.as_deref(), view, p),
         Screen::Saved => match opened(state) {
-            Some(opened) => saved(opened, screen, view, p),
+            Some(Opened::Built(opened)) => saved(opened, screen, view, p),
+            Some(Opened::Failed(build)) => failed(build, screen, p),
             None => (
                 super::parts::views(None, Some(back(p)), p),
                 vec![Block::note("Opening the build…")],
@@ -62,7 +64,10 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
         Screen::Diff(reviewed, index) => {
             let review = match reviewed {
                 Reviewed::Build(_) => review.map(|review| &**review),
-                Reviewed::Saved => opened(state).map(|opened| &opened.review),
+                Reviewed::Saved => state
+                    .history
+                    .as_ref()
+                    .and_then(|history| history.review()),
             };
             match review {
                 Some(review) => diff(review, reviewed, index, p),

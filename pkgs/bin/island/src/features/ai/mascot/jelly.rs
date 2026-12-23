@@ -189,11 +189,14 @@ pub(in crate::features::ai) fn lead(
     p: &PanelCx<'_>,
 ) -> Option<HeaderLead> {
     let pose = view.pose()?;
+    let settings = ai.settings.get();
     Some(HeaderLead {
         mark: body::mark(pose),
         size: LARGE,
-        overline: overline(&ai.settings.sources).into(),
-        title: title(&ai.settings.sources, state, view.tab).into(),
+        overline: overline(&settings.sources).into(),
+        after: Vec::new(),
+        title: title(&settings.sources, state, view.tab).into(),
+        title_size: None,
         title_color: None,
         on_click: Some(p.on_local::<Ai>(|_, view| view.poke())),
         on_point: Some(p.on_point::<Ai>(|_, view, at| view.point(at))),

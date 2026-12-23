@@ -29,12 +29,13 @@ const CHAT_VIEW: &str = "chat";
 const TIP_ASKED: usize = 60;
 
 pub(super) fn tooltip(ai: &Ai, state: &State) -> String {
-    if ai.settings.sources.is_empty() {
+    let settings = ai.settings.get();
+    if settings.sources.is_empty() {
         return "AI usage · disabled".to_owned();
     }
     let now = time::now_ms();
-    let mut text = String::with_capacity(ai.settings.sources.len() * 96);
-    for &source in &ai.settings.sources {
+    let mut text = String::with_capacity(settings.sources.len() * 96);
+    for &source in &settings.sources {
         for provider in state
             .providers
             .iter()
@@ -207,8 +208,9 @@ pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
 /// One mark for usage and Claude Code alike: a session at work runs the moving border, and
 /// requests waiting on you show as a count on the mark.
 pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
+    let settings = ai.settings.get();
     let now = time::now_ms();
-    if let Some(after) = format::usage_next_change(&ai.settings.sources, state, now) {
+    if let Some(after) = format::usage_next_change(&settings.sources, state, now) {
         w.redraw_in(after);
     }
     let working = state
@@ -228,7 +230,7 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
         .map(|pose| waiting(Part::Drawing(mascot::drawing(&pose, JELLY)), state));
     let counted = jelly.is_none();
     base = base.parts(jelly);
-    if ai.settings.widget.display == Display::Providers && providers.peek().is_some() {
+    if settings.widget.display == Display::Providers && providers.peek().is_some() {
         base = base.parts(providers.enumerate().map(|(index, provider)| {
             provider_badge(provider, now, (counted && index == 0).then_some(state), w)
         }));
@@ -264,7 +266,7 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
             base = base.part(waiting(selected_icon, state));
         }
         base = base.color(tint);
-        if ai.settings.widget.show_badge {
+        if settings.widget.show_badge {
             if let Some((provider, limit)) = worst {
                 base = base.part(Part::plain(format::badge(
                     limit,

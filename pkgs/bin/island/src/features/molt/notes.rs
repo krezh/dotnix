@@ -11,7 +11,7 @@ use molt_core::report::{
 use super::{
     format::IslandUnits,
     inputs::body_h,
-    parts::{frame, hue, views},
+    parts::{frame, hue, lead, views},
     runtime::Molt,
     view::{Reviewed, View},
 };
@@ -22,31 +22,18 @@ use crate::{
     },
     features::PanelCx,
     panel::{
-        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, FrameView, HeaderLead, HeaderStatus,
-        Item, Mark, Table, TableRow, Text, TextStyle, Tone, Trail, Views, Width,
+        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, FrameView, HeaderStatus, Item,
+        Table, TableRow, Text, TextStyle, Tone, Trail, Views, Width,
     },
     theme::{CRITICAL, GREEN, MAUVE, OVERLAY2, SUBTEXT1, YELLOW},
     ui::{HEADING_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 const STEP_TIME_W: f32 = 64.0;
 
 fn header(title: String, subtitle: String, reviewed: Reviewed, p: &PanelCx<'_>) -> Views {
     views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-notes")
-                .map_or(Mark::Letter("N".into(), MAUVE), |path| {
-                    Mark::Glyph(path, MAUVE)
-                }),
-            size: LEAD,
-            overline: subtitle.into(),
-            title: title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(p, ("molt-notes", "N"), MAUVE, subtitle, title)),
         Some(p.on_local::<Molt>(move |_, view: &mut View| view.open(reviewed.screen()))),
         p,
     )
@@ -119,7 +106,7 @@ fn steps(steps: &[(String, String)]) -> Block {
 fn release_blocks(release: &notes::ReleaseView) -> Vec<Block> {
     let mut blocks = Vec::new();
     if !release.tag.is_empty() {
-        blocks.push(Block::Chip(Chip::new(release.tag.clone(), MAUVE)));
+        blocks.push(Block::Chips(vec![Chip::new(release.tag.clone(), MAUVE)]));
     }
     for block in &release.blocks {
         let tint = block.hue.map(hue);
@@ -216,6 +203,7 @@ pub(super) fn notes(notes: &Notes, reviewed: Reviewed, p: &PanelCx<'_>) -> (View
                 id: "molt-notes-error".into(),
                 look: Look::Washed(YELLOW),
                 on_click: None,
+                on_hover: None,
                 on_dismiss: None,
                 countdown: None,
                 selected: false,

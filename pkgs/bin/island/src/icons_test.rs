@@ -248,6 +248,21 @@ fn a_miss_is_kept_while_fresh_and_looked_for_again_after() {
 }
 
 #[test]
+fn another_theme_replaces_what_was_found_and_what_was_not() {
+    let fixture = Fixture::new();
+    let first = fixture.file("icons/first/scalable/apps/icon.svg", "first");
+    let second = fixture.file("icons/second/scalable/apps/icon.svg", "second");
+    let added = fixture.file("icons/second/scalable/apps/added.svg", "added");
+    let mut index = fixture.index(&["icons"], "first");
+    index.fresh = Duration::from_secs(3600);
+    assert_eq!(index.lookup("icon"), canonical(&first));
+    assert_eq!(index.lookup("added"), None);
+    index.set_theme("second");
+    assert_eq!(index.lookup("icon"), canonical(&second));
+    assert_eq!(index.lookup("added"), canonical(&added));
+}
+
+#[test]
 fn success_cache_has_a_fixed_upper_bound() {
     let fixture = Fixture::new();
     fixture.file("icons/custom/index.theme", "Directories=32x32/apps\n");

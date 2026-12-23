@@ -28,6 +28,14 @@ impl Feature for Launcher {
     fn check_settings(settings: &toml::Value) -> Result<(), String> {
         settings::check(settings)
     }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+    }
+
+    fn icons_changed(&self) {
+        self.refresh();
+    }
 }
 
 impl Surface for Launcher {

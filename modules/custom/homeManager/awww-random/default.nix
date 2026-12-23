@@ -109,8 +109,7 @@
             PartOf = [ "graphical-session.target" ];
           };
           Service = {
-            Type = "simple";
-            ExecStartPre = "${pkgs.bash}/bin/bash -c '${cfg.package}/bin/awww kill 2>/dev/null || true'";
+            Type = "notify";
             ExecStart = "${cfg.package}/bin/awww-daemon";
             ExecStop = "${cfg.package}/bin/awww kill";
             Restart = "on-failure";
@@ -124,6 +123,7 @@
           Unit = {
             Description = "Random wallpaper setter for awww";
             Requires = [ "awww-daemon.service" ];
+            After = [ "awww-daemon.service" ];
           };
           Service = {
             Environment = [
@@ -132,6 +132,7 @@
               "AWWW_TRANSITION=${cfg.settings.transition}"
               "AWWW_TRANSITION_POS=${cfg.settings.transitionPos}"
             ];
+            ExecStartPre = "${lib.getExe' pkgs.coreutils "sleep"} 5";
             ExecStart = "${lib.getExe awww-random} -d ${cfg.path} -i ${toString cfg.settings.interval}";
             Restart = "on-failure";
             RestartSec = 5;

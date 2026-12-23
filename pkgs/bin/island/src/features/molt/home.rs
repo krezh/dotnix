@@ -14,7 +14,7 @@ use molt_core::{
 use super::{
     browse,
     format::IslandUnits,
-    parts::{frame, tone},
+    parts::{frame, lead, tone},
     runtime::Molt,
     saved,
     state::Updates,
@@ -22,9 +22,7 @@ use super::{
 };
 use crate::{
     features::PanelCx,
-    panel::{
-        Block, ButtonRow, Chip, HeaderLead, IconButton, Item, Lead, Mark, RowLead, Tint, Views,
-    },
+    panel::{Block, ButtonRow, Chip, IconButton, Item, Lead, Mark, RowLead, Tint, Views},
     theme::{
         ACCENT, BLUE, CRITICAL, GREEN, LAVENDER, MAUVE, PEACH, PINK, SAPPHIRE, SUBTEXT1, TEAL,
         YELLOW,
@@ -33,7 +31,6 @@ use crate::{
     ui::{HEADING_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 /// A tool's card, as tall as molt's so their buttons line up.
 const CARD_H: f32 = 142.0;
 /// One whose status sits over its buttons.
@@ -225,19 +222,7 @@ pub(super) fn home(state: &Updates, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
         );
     };
     let view = present::view(home, SystemTime::now(), &IslandUnits);
-    let lead = HeaderLead {
-        mark: p
-            .glyph("molt")
-            .map_or(Mark::Letter("M".into(), ACCENT), |path| {
-                Mark::Glyph(path, ACCENT)
-            }),
-        size: LEAD,
-        overline: view.subtitle.clone().into(),
-        title: view.title.into(),
-        title_color: None,
-        on_click: None,
-        on_point: None,
-    };
+    let lead = lead(p, ("molt", "M"), ACCENT, view.subtitle.clone(), view.title);
     let mut blocks = Vec::new();
     if let Some(error) = &view.error {
         blocks.push(Block::note(error.clone()));
@@ -270,7 +255,7 @@ pub(super) fn home(state: &Updates, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
             .map(|(at, each)| card(each, height(at), p))
             .collect();
         cards.push(history(state, height(view.cards.len()), p));
-        blocks.push(Block::Grid(2, cards));
+        blocks.push(Block::grid(2, cards));
     }
     (super::parts::views(Some(lead), None, p), blocks)
 }

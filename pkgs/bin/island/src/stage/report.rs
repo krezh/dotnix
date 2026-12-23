@@ -36,3 +36,8 @@ pub fn opened(name: &str, view: Option<&str>, output: Option<String>, open: bool
         format!("Closed {name}{output}")
     }))
 }
+
+/// The config was read again.
+pub fn reloaded() -> Report {
+    Report::did(Row::said("Config reloaded"))
+}

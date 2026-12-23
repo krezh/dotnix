@@ -35,7 +35,7 @@ impl<'de> Deserialize<'de> for Widget {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bar {
     /// Left to right.
@@ -80,6 +80,13 @@ impl Bar {
     pub fn widgets(&self) -> impl Iterator<Item = Widget> + '_ {
         self.widgets.iter().copied()
     }
+
+    /// Whether `name` has a place on it, as a widget or along the rim.
+    pub fn shows(&self, name: &str) -> bool {
+        self.widgets()
+            .chain(self.rim)
+            .any(|Widget(widget)| widget == name)
+    }
 }
 
 pub fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
@@ -95,7 +102,7 @@ pub fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, 
     })
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
     #[serde(deserialize_with = "number")]
@@ -138,7 +145,7 @@ impl Default for Appearance {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Visualizer {
     /// Strength of the music glow behind the bar; 0 turns it off.
@@ -151,7 +158,7 @@ impl Default for Visualizer {
         Self { glow: 0.5 }
     }
 }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Battery {
     pub notify: bool,
@@ -236,7 +243,7 @@ impl Default for Disk {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     /// What is logged: a level such as `debug`, or per module or feature like `audio=debug,tray=trace`.
@@ -317,18 +324,42 @@ const DEFAULT_RADIUS: f32 = 28.0;
 const DEFAULT_POWER: f32 = 2.0;
 const DEFAULT_BORDER: f32 = 1.0;
 
-/// What every island starts with, from the config and the flags over it.
+/// What every island is made with, and changed to when the config is read again.
 #[derive(Clone)]
 pub struct Startup {
     pub layout: Rc<Bar>,
-    pub features: Rc<toml::Table>,
-    pub battery: Battery,
+    pub look: Look,
+}
+
+#[derive(Clone, Copy)]
+pub struct Look {
+    /// The gap above the island.
     pub top: f32,
     pub corner: (f32, f32),
     pub opacity: f32,
     pub shadow: f32,
     pub glow: f32,
-    /// How wide the line round its edge is; none at 0.
+    /// How wide the line round the island's edge is; none at 0.
     pub border: f32,
+    /// Which end of the bar the bubble splits off from.
     pub bubble: Side,
+}
+
+impl Startup {
+    /// `top` is the gap above the island.
+    pub fn new(config: &Config, top: f32) -> Self {
+        let appearance = &config.appearance;
+        Self {
+            layout: Rc::new(config.bar.clone()),
+            look: Look {
+                top,
+                corner: (appearance.radius, appearance.power),
+                opacity: appearance.opacity,
+                shadow: appearance.shadow.max(0.0),
+                glow: config.features.visualizer.glow.max(0.0),
+                border: appearance.border.max(0.0),
+                bubble: appearance.bubble,
+            },
+        }
+    }
 }

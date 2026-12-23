@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     control::{Command, Group, Report, Row, Takes, Value, form},
-    features::{Feature, Feed, parse_settings},
+    features::{Current, Feature, Feed, parse_settings},
     supervisor,
     sync::lock,
 };
@@ -22,7 +22,7 @@ const CONFIRM: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub struct Session {
-    pub(super) settings: Settings,
+    pub(super) settings: Current<Settings>,
     shared: Arc<Shared>,
     leaver: Arc<Mutex<Option<Leaver>>>,
     /// Which arming is the latest, so an old timeout leaves a newer one alone.
@@ -37,7 +37,7 @@ impl Session {
             self.leave(action, false);
             return;
         }
-        if !worker::command(action, &self.settings) {
+        if !worker::command(action, &self.settings.get()) {
             supervisor::spawn("island-session-logind", move || match logind(action) {
                 Ok(()) => info!(action = action.word(), "asked logind"),
                 Err(error) => warn!(action = action.word(), "logind refused: {error}"),
@@ -55,7 +55,7 @@ impl Session {
         let done = move || *lock(&held) = None;
         match worker::start(
             action,
-            self.settings.clone(),
+            Settings::clone(&self.settings.get()),
             self.shared.clone(),
             rehearsal,
             done,
@@ -83,7 +83,7 @@ impl Session {
 
     /// True when it ran rather than waiting for a second click.
     pub(super) fn press(&self, action: Action) -> bool {
-        if !(self.settings.confirm && action.ends_session()) {
+        if !(self.settings.get().confirm && action.ends_session()) {
             self.run(action);
             return true;
         }
@@ -152,11 +152,15 @@ impl Feature for Session {
 
     fn start(feed: Feed<State>) -> Self {
         Self {
-            settings: feed.settings(),
+            settings: feed.current(),
             shared: Arc::new(Shared::new(feed)),
             leaver: Arc::default(),
             armings: Arc::default(),
         }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
     }
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {

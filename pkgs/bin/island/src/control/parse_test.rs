@@ -82,3 +82,10 @@ fn mistakes_say_what_is_wrong_and_suggest_a_fix() {
     assert!(error.contains("No panel laucher"), "{error}");
     assert!(error.contains("Did you mean launcher?"), "{error}");
 }
+
+#[test]
+fn reload_takes_nothing() {
+    assert_eq!(parse(&args("reload")), Ok(Control::Reload));
+    let error = mistake("reload now");
+    assert!(error.contains("Nothing goes after"), "{error}");
+}

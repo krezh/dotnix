@@ -12,7 +12,9 @@ use std::{
 
 use tracing::{debug, info};
 
-use super::{Feature, Feed, GlyphSpec, Refreshed, Surface, Wake, WidgetCx, parse_settings};
+use super::{
+    Current, Feature, Feed, GlyphSpec, Refreshed, Surface, Wake, WidgetCx, parse_settings,
+};
 use crate::{
     bar_widget::{BarWidget, Emphasis, Part},
     config,
@@ -91,6 +93,7 @@ fn free_space(paths: &[String]) -> Vec<(String, u64)> {
 pub struct Disk {
     refresh: Sender<Wake>,
     snooze: Arc<Mutex<Snooze>>,
+    settings: Current<config::Disk>,
 }
 
 impl Disk {
@@ -112,12 +115,14 @@ impl Feature for Disk {
     type Event = ();
 
     fn start(feed: Feed<Refreshed<Option<Low>>>) -> Self {
-        let settings: config::Disk = feed.settings();
-        let low = (settings.low_gib.max(0.0) * GIB) as u64;
+        let settings: Current<config::Disk> = feed.current();
+        let latest = settings.clone();
         let (refresh, requests) = mpsc::channel();
         let snooze = Arc::new(Mutex::new(Snooze::default()));
         let shared = snooze.clone();
         let read = move || {
+            let settings = latest.get();
+            let low = (settings.low_gib.max(0.0) * GIB) as u64;
             let readings = free_space(&settings.paths);
             let mut snooze = lock(&shared);
             let (shown, kept) = judge(&readings, low, snooze.at);
@@ -130,7 +135,16 @@ impl Feature for Disk {
             None => debug!("no disk running low"),
         };
         feed.supervise(move |feed| feed.poll(&requests, || INTERVAL, &read, report));
-        Self { refresh, snooze }
+        Self {
+            refresh,
+            snooze,
+            settings,
+        }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        let _ = self.refresh.send(Wake::Retimed);
     }
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {

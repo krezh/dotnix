@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -37,7 +38,7 @@ use super::{
     },
 };
 use crate::{
-    features::Feed,
+    features::{Current, Feed},
     supervisor::{self, Ended},
     time,
 };
@@ -74,6 +75,8 @@ enum Message {
     Redeemed(Result<(), String>),
     /// Forget why the last spend was refused.
     Unfail,
+    /// The settings changed.
+    Reloaded,
 }
 
 enum ChatMessage {
@@ -93,14 +96,26 @@ enum ChatMessage {
 }
 
 pub struct Ai {
-    pub(super) settings: Arc<Settings>,
+    pub(super) settings: Current<Settings>,
+    feed: Feed<State, Event>,
     requests: Sender<Message>,
     pending: Arc<AtomicBool>,
     /// Closing it stops the hook server.
-    _hooks: Option<Sender<()>>,
+    hooks: RefCell<Option<Sender<()>>>,
 }
 
 impl Ai {
+    pub(super) fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        let mut hooks = self.hooks.borrow_mut();
+        if !self.settings.get().sessions.enable {
+            *hooks = None;
+        } else if hooks.is_none() {
+            *hooks = Some(serve_hooks(&self.feed, &self.requests));
+        }
+        let _ = self.requests.send(Message::Reloaded);
+    }
+
     pub(super) fn refresh(&self) {
         if !self.pending.swap(true, Ordering::Relaxed) {
             let _ = self.requests.send(Message::Refresh);
@@ -386,21 +401,37 @@ fn call(
     }
 }
 
+/// The model a new chat starts with, and how hard it thinks.
+fn starting(settings: &Settings) -> (usize, usize) {
+    let model = model_index(&settings.chat.model);
+    let effort = effort_index(&settings.chat.effort).min(MODELS[model].efforts - 1);
+    (model, effort)
+}
+
+/// Whether the settings ask for other usage, or for it to be read differently.
+fn usage_changed(before: &Settings, after: &Settings) -> bool {
+    before.sources != after.sources
+        || before.alerts != after.alerts
+        || before.claude != after.claude
+        || before.agy != after.agy
+        || before.omp != after.omp
+}
+
 fn work(
     feed: &Feed<State, Event>,
-    settings: &Settings,
+    latest: &Current<Settings>,
     requests: &Receiver<Message>,
     sender: &Sender<Message>,
     pending: &AtomicBool,
 ) -> Ended {
-    let interval = Duration::from_secs(settings.refresh_minutes * 60);
+    let mut settings = latest.get();
+    let mut interval = Duration::from_secs(settings.refresh_minutes * 60);
     let started = time::now_ms();
     let windows = cache::windows(started).unwrap_or_else(|error| {
         warn!("{error}");
         Vec::new()
     });
-    let initial_model = model_index(&settings.chat.model);
-    let initial_effort = effort_index(&settings.chat.effort).min(MODELS[initial_model].efforts - 1);
+    let (initial_model, initial_effort) = starting(&settings);
     let mut state = State {
         mascot: settings.mascot,
         windows: Arc::new(windows),
@@ -417,7 +448,7 @@ fn work(
     let mut posted = Posted::default();
     let mut conversation = Conversation::default();
     let mut chatted = Instant::now();
-    let mut in_flight = begin(&mut state, settings, &settings.sources, sender);
+    let mut in_flight = begin(&mut state, &settings, &settings.sources, sender);
     let mut next_poll = Instant::now() + interval;
     let mut queued = false;
     // Refresh asked for by hand, which asks the usage API whenever it allows.
@@ -484,8 +515,37 @@ fn work(
                     changed = true;
                 }
             }
+            Ok(Message::Reloaded) => {
+                let before = std::mem::replace(&mut settings, latest.get());
+                interval = Duration::from_secs(settings.refresh_minutes * 60);
+                next_poll = next_poll.min(Instant::now() + interval);
+                state.mascot = settings.mascot;
+                let start = starting(&settings);
+                if start != starting(&before) && state.chat.lines.is_empty() && !state.chat.busy {
+                    let chat = Arc::make_mut(&mut state.chat);
+                    (chat.model, chat.effort) = start;
+                }
+                if usage_changed(&before, &settings) {
+                    tracker.keep_wanted(&mut state, &settings);
+                    queued = true;
+                    by_hand = true;
+                }
+                if !settings.sessions.enable {
+                    asked = waiting.give_back(&mut state);
+                    Arc::make_mut(&mut state.sessions).clear();
+                }
+                changed = true;
+            }
+            // From a source or hooks turned off while they were still at it.
+            Ok(Message::Snapshot(..)) if !settings.sources.contains(&Source::Claude) => {}
+            Ok(Message::Read(source, _)) if !settings.sources.contains(&source) => {
+                in_flight = in_flight.saturating_sub(1);
+                state.refreshing = in_flight > 0;
+                changed = true;
+            }
+            Ok(Message::Call(_)) if !settings.sessions.enable => {}
             Ok(Message::Snapshot(identity, snapshot)) => {
-                tracker.restore_claude(&mut state, identity.as_deref(), snapshot, settings);
+                tracker.restore_claude(&mut state, identity.as_deref(), snapshot, &settings);
                 changed = true;
             }
             Ok(Message::Read(source, mut result)) => {
@@ -538,7 +598,7 @@ fn work(
                     &mut state,
                     source,
                     result.map_err(|failure| failure.message),
-                    settings,
+                    &settings,
                 );
                 if let Some(wait) = slowed {
                     let at = time::now_ms();
@@ -569,7 +629,7 @@ fn work(
                         claude_live.retain(|(_, kept)| kept.id != reading.id);
                         claude_live.push((claude_heard, reading.clone()));
                     }
-                    let notices = tracker.apply(&mut state, Source::Claude, Ok(report), settings);
+                    let notices = tracker.apply(&mut state, Source::Claude, Ok(report), &settings);
                     settle(&mut state, &mut posted, notices);
                     changed = true;
                 }
@@ -580,7 +640,7 @@ fn work(
                     &mut waiting,
                     &mut alerts,
                     &mut posted,
-                    settings,
+                    &settings,
                     hook_call,
                 );
                 changed = true;
@@ -594,7 +654,7 @@ fn work(
             }
             Ok(Message::Chat(message)) => {
                 chatted = Instant::now();
-                changed = chat(&mut state, &mut conversation, settings, sender, message);
+                changed = chat(&mut state, &mut conversation, &settings, sender, message);
             }
             Ok(Message::Redeem(provider)) => {
                 changed = redeem(&mut state, sender, &provider);
@@ -663,7 +723,7 @@ fn work(
                 claude_heard = instant;
                 claude_reset = reset.or(claude_reset);
             }
-            in_flight = begin(&mut state, settings, &asking, sender);
+            in_flight = begin(&mut state, &settings, &asking, sender);
             next_poll = instant + interval;
             queued = false;
             by_hand = false;
@@ -717,17 +777,25 @@ fn relay(sender: Sender<Message>) -> Sender<Call> {
     calls
 }
 
+/// Answers Claude Code's hooks until the result is dropped.
+fn serve_hooks(feed: &Feed<State, Event>, requests: &Sender<Message>) -> Sender<()> {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let calls = relay(requests.clone());
+    feed.clone()
+        .supervise(move |_| hook::server::serve(calls.clone(), &stopped));
+    stop
+}
+
 pub(super) fn start(feed: Feed<State, Event>) -> Ai {
-    let settings = Arc::new(feed.settings::<Settings>());
+    let settings: Current<Settings> = feed.current();
     let (requests, incoming) = mpsc::channel();
     let pending = Arc::new(AtomicBool::new(false));
-    let hooks = settings.sessions.enable.then(|| {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let calls = relay(requests.clone());
-        feed.clone()
-            .supervise(move |_| hook::server::serve(calls.clone(), &stopped));
-        stop
-    });
+    let hooks = settings
+        .get()
+        .sessions
+        .enable
+        .then(|| serve_hooks(&feed, &requests));
+    let kept = feed.clone();
     let worker_sender = requests.clone();
     let worker_settings = settings.clone();
     let worker_pending = pending.clone();
@@ -742,8 +810,9 @@ pub(super) fn start(feed: Feed<State, Event>) -> Ai {
     });
     Ai {
         settings,
+        feed: kept,
         requests,
         pending,
-        _hooks: hooks,
+        hooks: RefCell::new(hooks),
     }
 }

@@ -61,8 +61,9 @@ impl Chrome<'_> {
         self.pointer.is_some_and(|pointer| inside(rect, pointer))
     }
 
-    /// With the strip's left at `x` and top at `y`, and the close button ending at `right`.
-    pub fn draw(&mut self, x: f32, y: f32, right: f32, out: &mut Vec<Sprite>) -> Vec<Hit> {
+    /// With the strip's left at `x` and top at `y`, and the close button ending at `right.0`,
+    /// `right.1` from there while the panel changes size.
+    pub fn draw(&mut self, x: f32, y: f32, right: (f32, f32), out: &mut Vec<Sprite>) -> Vec<Hit> {
         let mut hits = Vec::new();
         self.glass.begin(self.pointer);
         let (places, width) = self.strip.places();
@@ -208,16 +209,18 @@ impl Chrome<'_> {
                 tip: tab.title,
             });
         }
-        let close = [right - HEADER_H, y, HEADER_H, HEADER_H];
+        let close = [right.0 + right.1 - HEADER_H, y, HEADER_H, HEADER_H];
+        let rest = right.0 - HEADER_H;
         let hovered = self.hovered(close);
         let shape = Sprite::shape(close, [0.0; 4], CONTROL_RADIUS, 2.0);
         out.extend(self.glass.lit(Pane::Close, None, shape, hovered, self.held));
+        let first = out.len();
         let line = self.painter.line("✕", 14.0, 500, self.scale);
         self.painter.text(
             self.gpu,
             &line,
             (
-                close[0] + (HEADER_H - line.width) / 2.0,
+                rest + (HEADER_H - line.width) / 2.0,
                 y + (HEADER_H - 14.0 * 1.2) / 2.0,
             ),
             color(if hovered {
@@ -228,6 +231,9 @@ impl Chrome<'_> {
             self.scale,
             out,
         );
+        for sprite in &mut out[first..] {
+            *sprite = sprite.glided((0.0, 0.0), (right.1, 0.0), self.scale);
+        }
         hits.push(Hit {
             rect: close,
             action: Action::Close,

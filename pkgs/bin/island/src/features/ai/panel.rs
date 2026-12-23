@@ -15,6 +15,7 @@ use crate::{
 };
 
 fn usage(ai: &Ai, state: &State, view: &View, p: &PanelCx<'_>) -> (Vec<Button>, Vec<Block>) {
+    let settings = ai.settings.get();
     let buttons = vec![
         Button::new(
             if state.refreshing {
@@ -27,10 +28,10 @@ fn usage(ai: &Ai, state: &State, view: &View, p: &PanelCx<'_>) -> (Vec<Button>, 
         .glyph(p.glyph("ai-refresh"))
         .bare()
         .active(state.refreshing)
-        .enabled(!ai.settings.sources.is_empty() && !state.refreshing),
+        .enabled(!settings.sources.is_empty() && !state.refreshing),
     ];
     let now = time::now_ms();
-    if let Some(after) = format::usage_next_change(&ai.settings.sources, state, now) {
+    if let Some(after) = format::usage_next_change(&settings.sources, state, now) {
         p.redraw_in(after);
     }
     (buttons, overview::blocks(ai, state, view, p, now))

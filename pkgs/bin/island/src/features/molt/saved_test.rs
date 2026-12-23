@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use chrono::NaiveDate;
 use molt_core::{
-    build::Target,
+    build::{BuildPhase, Target, failure::Failure},
     home::repository::Revision,
     protocol::ActivationMode,
     report::{Report, flow::Msg as ReviewMsg, present::Ink},
@@ -9,10 +11,10 @@ use molt_core::{
 use serde_json::json;
 
 use super::{
-    History, Msg, Shelf, Unread, card, compared, counts, day, delta, outcome, output, range,
+    History, Msg, Opened, OpenedBuild, Shelf, Side, Unread, card, compared, counts, day, delta, outcome, output, range,
     revision, view,
 };
-use crate::features::molt::history::{Fate, Saved};
+use crate::features::molt::history::{Entry, Failed, Fate, Saved};
 
 const NOW: i64 = 1_000_000_000;
 const DAY: i64 = 86_400;
@@ -52,9 +54,44 @@ fn saved(target: &str, output: &str, ago: i64, changes: &[(&str, &str)]) -> Save
     }
 }
 
+fn failed(target: Target, ago: i64) -> Entry {
+    Entry::Failed(Failed {
+        id: 7,
+        failed_at: NOW - ago,
+        failure: Arc::new(Failure {
+            target,
+            flake: "host".to_owned(),
+            revision: None,
+            phase: BuildPhase::Build,
+            error: "error: it broke".to_owned(),
+            derivations: vec!["/nix/store/aaa-island-0.1.0.drv".to_owned()],
+            log: None,
+            warnings: Vec::new(),
+            took: None,
+        }),
+    })
+}
+
+/// The shelf with a build that failed since.
+fn with_failure() -> History {
+    let mut history = shelf();
+    let mut entries = history.builds().to_vec();
+    entries.insert(0, failed(Target::NixOs, 5));
+    history.update(Msg::Read(Ok(entries)));
+    history
+}
+
+fn opened(history: &History) -> &OpenedBuild {
+    match &history.opened {
+        Some(Opened::Built(opened)) => opened,
+        _ => panic!("no finished build is open"),
+    }
+}
+
 fn history(builds: Vec<Saved>) -> History {
     let mut history = History::open("thor".to_owned());
-    history.update(Msg::Read(Ok(builds)));
+    let entries = builds.into_iter().map(Entry::Built).collect();
+    history.update(Msg::Read(Ok(entries)));
     history
 }
 
@@ -85,7 +122,10 @@ fn listed_outputs(history: &History) -> Vec<String> {
     history
         .listed()
         .into_iter()
-        .map(|index| output(&history.builds()[index].report))
+        .map(|index| match &history.builds()[index] {
+            Entry::Built(saved) => output(&saved.report),
+            Entry::Failed(_) => "failed".to_owned(),
+        })
         .collect()
 }
 
@@ -161,14 +201,13 @@ fn an_opened_build_reads_its_saved_report_and_never_activates() {
     let mut history = shelf();
     history.update(Msg::Pick(2));
     history.update(Msg::Open);
-    let opened = history.opened.as_ref().unwrap();
-    assert_eq!(opened.built_at, NOW - 20 * DAY);
-    assert_eq!(opened.review.report.changes[0].name, "molt");
+    assert_eq!(opened(&history).built_at, NOW - 20 * DAY);
+    assert_eq!(opened(&history).review.report.changes[0].name, "molt");
     history.update(Msg::Review(ReviewMsg::Activate(ActivationMode::Switch)));
-    assert!(history.opened.as_ref().unwrap().review.activation.is_none());
+    assert!(opened(&history).review.activation.is_none());
     history.update(Msg::Review(ReviewMsg::Query("mo".to_owned())));
-    assert_eq!(history.opened.as_ref().unwrap().review.query, "mo");
-    assert_eq!(history.opened.as_ref().unwrap().generation, Some(4985));
+    assert_eq!(opened(&history).review.query, "mo");
+    assert_eq!(opened(&history).generation, Some(4985));
     history.update(Msg::Pick(0));
     assert!(history.opened.is_none());
 }
@@ -176,7 +215,9 @@ fn an_opened_build_reads_its_saved_report_and_never_activates() {
 #[test]
 fn the_side_tells_the_picked_build() {
     let shown = view(&shelf(), NOW);
-    let side = shown.side.unwrap();
+    let Some(Side::Built(side)) = shown.side else {
+        panic!("a finished build is picked");
+    };
     assert_eq!(side.delta, ("+200 B".to_owned(), Ink::Grew));
     assert_eq!(side.range.as_deref(), Some("1000 B → 1.2 kB"));
     let facts: Vec<_> = side
@@ -206,11 +247,14 @@ fn a_build_tells_its_outcome_and_revision() {
         id: "0b09bd1d9ebf".to_owned(),
         changed: false,
     });
-    assert_eq!(revision(&report), "0b09bd1d");
+    assert_eq!(revision(report.revision.as_ref()), "0b09bd1d");
     if let Some(revision) = &mut report.revision {
         revision.changed = true;
     }
-    assert_eq!(revision(&report), "0b09bd1d · changed");
+    assert_eq!(
+        revision(report.revision.as_ref()),
+        "0b09bd1d · changed"
+    );
 }
 
 #[test]
@@ -265,4 +309,33 @@ fn homes_card_counts_saved_builds_and_the_last_save() {
         card(Some(&locked), NOW).1.as_deref(),
         Some("Keyring locked")
     );
+}
+
+#[test]
+fn a_failed_build_is_listed_and_counted_apart() {
+    let history = with_failure();
+    let shown = view(&history, NOW);
+    assert_eq!(shown.overline, "thor · 3 saved builds · 1 failed");
+    let row = &shown.groups[0].rows[0];
+    assert_eq!(row.changes, [("Build failed".to_owned(), Hue::Red)]);
+    assert_eq!(row.package.as_deref(), Some("island-0.1.0"));
+    assert_eq!(row.delta, ("—".to_owned(), Ink::Muted));
+    assert!(matches!(shown.side, Some(Side::Failed(_))));
+    assert_eq!(
+        card(Some(&history), NOW + 300),
+        (
+            "3 saved builds · 1 failed".to_owned(),
+            Some("Last build failed 5m ago".to_owned())
+        )
+    );
+}
+
+#[test]
+fn a_failed_build_is_found_by_its_package_and_opens_without_a_review() {
+    let mut history = with_failure();
+    history.update(Msg::Query("Island".to_owned()));
+    assert_eq!(history.listed(), [0]);
+    history.update(Msg::Open);
+    assert!(matches!(history.opened, Some(Opened::Failed(_))));
+    assert!(history.review().is_none());
 }

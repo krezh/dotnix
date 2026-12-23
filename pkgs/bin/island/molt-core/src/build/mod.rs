@@ -1,4 +1,5 @@
 pub mod evaluation;
+pub mod failure;
 pub mod flow;
 pub mod present;
 pub mod rows;
@@ -14,10 +15,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::activation;
 use crate::closure::query_diff;
 use crate::config::Config;
-use crate::home::repository;
+use crate::home::repository::{self, Revision};
 use crate::nix::{NixBuildProgress, run, run_nix_command, strip_ansi};
 use crate::report::config_diff;
 use crate::report::{Report, ReportMetadata, remove_config_files, report_from_diff};
@@ -45,7 +48,7 @@ impl Drop for GcRoot {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildPhase {
     Evaluate,
     Build,
@@ -71,6 +74,8 @@ pub enum BuildEvent {
 pub enum BuildUpdate {
     Phase(BuildPhase, &'static str),
     Nix(BuildPhase, Box<NixBuildProgress>),
+    /// What the flake is at, once read.
+    Revision(Revision),
 }
 
 pub fn build_report(
@@ -104,6 +109,9 @@ pub fn build_report(
         target.evaluation_message(),
     ));
     let revision = repository::revision(&config.flake_dir, cancellation).ok();
+    if let Some(revision) = &revision {
+        progress(BuildUpdate::Revision(revision.clone()));
+    }
     let derivation = run_nix_command(
         Command::new(NIX)
             .args(["eval", "--raw", "--log-format", "internal-json", "-v"])

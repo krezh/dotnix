@@ -16,6 +16,26 @@
         "type": "github"
       }
     },
+    "ardia": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798035042,
+        "narHash": "sha256-xf8nuURTjkAqa5saCXpya4WJrcuHgVEljCCV1Epke0k=",
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "rev": "7299780e04f6f825c080e4c9cbeb9e46e90ae9d4",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ardia-browser",
+        "repo": "ardia",
+        "type": "github"
+      }
+    },
     "bun2nix": {
       "inputs": {
         "flake-parts": [
@@ -196,7 +216,7 @@
           "xilo",
           "flake-parts"
         ],
-        "nixpkgs": "nixpkgs_5"
+        "nixpkgs": "nixpkgs_6"
       },
       "locked": {
         "lastModified": 1797851701,
@@ -356,7 +376,7 @@
     "flake-parts_2": {
       "inputs": {
         "nixpkgs-lib": [
-          "llm-agents-nix",
+          "ladybird",
           "nixpkgs"
         ]
       },
@@ -377,6 +397,27 @@
     "flake-parts_3": {
       "inputs": {
         "nixpkgs-lib": [
+          "llm-agents-nix",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796169493,
+        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_4": {
+      "inputs": {
+        "nixpkgs-lib": [
           "steam-config-nix",
           "nixpkgs"
         ]
@@ -395,7 +436,7 @@
         "type": "github"
       }
     },
-    "flake-parts_4": {
+    "flake-parts_5": {
       "inputs": {
         "nixpkgs-lib": [
           "xilo",
@@ -704,6 +745,43 @@
         "type": "github"
       }
     },
+    "ladybird": {
+      "inputs": {
+        "flake-parts": "flake-parts_2",
+        "ladybird": "ladybird_2",
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1798037819,
+        "narHash": "sha256-xCe25T98smMBQhrS2e+jSNQ/Gc3S1y1EB0D7YCTSgto=",
+        "owner": "Tokor0",
+        "repo": "ladybird-flake",
+        "rev": "61a84f4edfc37fb1160c7fea455afd5b398643ca",
+        "type": "github"
+      },
+      "original": {
+        "owner": "Tokor0",
+        "repo": "ladybird-flake",
+        "type": "github"
+      }
+    },
+    "ladybird_2": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797951243,
+        "narHash": "sha256-xs+kkL0tGsRSUFz1tdVlytdq0iuPBgpdmvKjC76+zXs=",
+        "owner": "LadybirdBrowser",
+        "repo": "ladybird",
+        "rev": "839165a3e293f736395ac4268ce3c5ea1f489e99",
+        "type": "github"
+      },
+      "original": {
+        "owner": "LadybirdBrowser",
+        "ref": "2026.52.0",
+        "repo": "ladybird",
+        "type": "github"
+      }
+    },
     "lanzaboote": {
       "inputs": {
         "crane": "crane_2",
@@ -731,7 +809,7 @@
     "llm-agents-nix": {
       "inputs": {
         "bun2nix": "bun2nix",
-        "flake-parts": "flake-parts_2",
+        "flake-parts": "flake-parts_3",
         "nixpkgs": [
           "nixpkgs"
         ],
@@ -788,7 +866,7 @@
     },
     "nix-cachyos-kernel": {
       "inputs": {
-        "nixpkgs": "nixpkgs_2"
+        "nixpkgs": "nixpkgs_3"
       },
       "locked": {
         "lastModified": 1797979087,
@@ -1013,6 +1091,22 @@
     },
     "nixpkgs_2": {
       "locked": {
+        "lastModified": 1795911899,
+        "narHash": "sha256-OKvZpNQnLc24N/vuklyiHDYmFT4ZQRb5b3Rovh1/Hkg=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e713fda5ec9fad59317d86214b1ee646a11896ea",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs_3": {
+      "locked": {
         "lastModified": 1794186219,
         "narHash": "sha256-S5TizZasJnR8NHp68tn1S2KY8/ReITIZj+LUbHxfsyM=",
         "owner": "NixOS",
@@ -1026,7 +1120,7 @@
         "type": "github"
       }
     },
-    "nixpkgs_3": {
+    "nixpkgs_4": {
       "locked": {
         "lastModified": 1797460341,
         "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
@@ -1042,7 +1136,7 @@
         "type": "github"
       }
     },
-    "nixpkgs_4": {
+    "nixpkgs_5": {
       "locked": {
         "lastModified": 1797460341,
         "narHash": "sha256-vaHcLEvJYSWZxA8JACbMyoInlrige/XJbC8mJBsitds=",
@@ -1055,7 +1149,7 @@
         "url": "https://channels.nixos.org/nixos-unstable/nixexprs.tar.xz"
       }
     },
-    "nixpkgs_5": {
+    "nixpkgs_6": {
       "locked": {
         "lastModified": 1797460341,
         "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
@@ -1118,6 +1212,7 @@
     "root": {
       "inputs": {
         "agent-skills": "agent-skills",
+        "ardia": "ardia",
         "catppuccin": "catppuccin",
         "catppuccin-palette": "catppuccin-palette",
         "chaotic": "chaotic",
@@ -1136,6 +1231,7 @@
         "impermanence": "impermanence",
         "jovian": "jovian",
         "kauth": "kauth",
+        "ladybird": "ladybird",
         "lanzaboote": "lanzaboote",
         "llm-agents-nix": "llm-agents-nix",
         "luciole": "luciole",
@@ -1144,7 +1240,7 @@
         "nix4vscode": "nix4vscode",
         "nixcord": "nixcord",
         "nixos-wsl": "nixos-wsl",
-        "nixpkgs": "nixpkgs_3",
+        "nixpkgs": "nixpkgs_4",
         "nixpkgs-mesa": "nixpkgs-mesa",
         "nvf": "nvf",
         "rust-overlay": "rust-overlay_2",
@@ -1241,7 +1337,7 @@
     },
     "steam-config-nix": {
       "inputs": {
-        "flake-parts": "flake-parts_3",
+        "flake-parts": "flake-parts_4",
         "nixpkgs": [
           "nixpkgs"
         ],
@@ -1400,7 +1496,7 @@
     },
     "umbriel": {
       "inputs": {
-        "nixpkgs": "nixpkgs_4",
+        "nixpkgs": "nixpkgs_5",
         "xdg-desktop-portal-umbriel": "xdg-desktop-portal-umbriel"
       },
       "locked": {
@@ -1441,7 +1537,7 @@
     "xilo": {
       "inputs": {
         "devtools": "devtools",
-        "flake-parts": "flake-parts_4",
+        "flake-parts": "flake-parts_5",
         "nixpkgs": [
           "nixpkgs"
         ]

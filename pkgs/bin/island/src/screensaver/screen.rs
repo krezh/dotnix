@@ -147,9 +147,7 @@ impl Screen {
                     if under { spot.shadow(face.k) } else { spot }
                 };
                 let (at, size) = (spot(face.time), (face.time_size, 400.0));
-                shared
-                    .clock
-                    .draw(size, 1.0, at, time, (face.k, now), &mut pen);
+                shared.clock.draw(size, 1.0, at, time, now, &mut pen);
                 let (at, size) = (spot(face.date), (face.date_size, 400.0));
                 shared.clock.draw_date(size, 1.0, at, date, &mut pen);
             }

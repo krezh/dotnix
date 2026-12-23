@@ -7,7 +7,7 @@ use crate::features::Feed;
 
 #[derive(Clone)]
 pub struct Tray {
-    client: Option<Client>,
+    pub(super) client: Option<Client>,
     pub(super) epoch: Instant,
 }
 

@@ -1,16 +1,18 @@
 //! Molt's History, as island keeps it: the saved builds by target and day on the left, filtered by
 //! a package they changed, the picked one's closure, services and warnings on the right, and
-//! opening it read-only in the review.
+//! opening it read-only in the review. A failed build is listed among them with its error.
 
 use molt_core::build::{Target, flow::AfterBuild};
 
 use super::{
+    failed::FailedSide,
+    failed_screen::lines,
     history::Unread,
     inputs::{FOOTER_H, body_h, row},
-    parts::{frame, hue, views},
+    parts::{frame, hue, lead, views},
     review::{ink, titled},
     runtime::Molt,
-    saved::{self, History, HistoryView, Msg, Shelf, Side},
+    saved::{self, BuiltSide, Fact, History, HistoryView, Msg, Shelf, Side},
     view::{Focus, Screen, View},
 };
 use crate::{
@@ -21,34 +23,29 @@ use crate::{
     },
     features::PanelCx,
     panel::{
-        Block, Cell, Chip, Column, EmptyView, Field, Filters, HeaderLead, HeaderStatus, IconButton,
-        Item, Mark, Split, TabLabel, Table, TableRow, Trail, Views, Width,
+        Block, Cell, Chip, Column, EmptyView, Field, Filters, HeaderStatus, IconButton, Item,
+        Split, TabLabel, Table, TableRow, Trail, Views, Width,
     },
-    theme::{ACCENT, LAVENDER, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
+    theme::{ACCENT, CRITICAL, LAVENDER, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
     time,
     ui::{BLOCK_GAP, DISPLAY_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 const SIDE_W: f32 = 380.0;
 const TOOLBAR_H: f32 = 36.0;
 const FILTER_W: f32 = 220.0;
+/// The most of a failed build's error shown beside the list.
+const ERROR_H: f32 = 270.0;
 
 fn header(overline: String, status: Option<(&str, String)>, p: &PanelCx<'_>) -> Views {
     let mut head = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-history")
-                .map_or(Mark::Letter("H".into(), LAVENDER), |path| {
-                    Mark::Glyph(path, LAVENDER)
-                }),
-            size: LEAD,
-            overline: overline.into(),
-            title: "History".into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(
+            p,
+            ("molt-history", "H"),
+            LAVENDER,
+            overline,
+            "History",
+        )),
         Some(p.on_local::<Molt>(|_, view: &mut View| view.open(Screen::Home))),
         p,
     );
@@ -128,17 +125,20 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
                 for each in &group.rows {
                     let index = each.index;
                     let (delta, part) = &each.delta;
+                    let mut changes: Vec<_> = each
+                        .changes
+                        .iter()
+                        .map(|(words, tint)| (words.clone().into(), hue(*tint)))
+                        .collect();
+                    if let Some(package) = &each.package {
+                        changes.push((" · ".into(), OVERLAY1));
+                        changes.push((package.clone().into(), SUBTEXT1));
+                    }
                     rows.push(TableRow::Line(Line {
                         cells: vec![
                             Cell::Stacked(each.ago.clone().into(), each.at.clone().into()),
                             Cell::text(each.target, TEXT),
-                            Cell::Parts(
-                                each.changes
-                                    .iter()
-                                    .map(|(words, tint)| (words.clone().into(), hue(*tint)))
-                                    .collect(),
-                                false,
-                            ),
+                            Cell::Parts(changes, false),
                             Cell::strong(delta.clone(), ink(*part)),
                         ],
                         selected: each.picked,
@@ -184,7 +184,71 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
     )
 }
 
+fn facts(facts: &[Fact]) -> impl Iterator<Item = Block> {
+    facts.iter().map(|(name, value, mono)| {
+        Block::Item(
+            Item {
+                id: format!("molt-history-closure-{name}").into(),
+                title: (*name).into(),
+                title_color: Some(SUBTEXT1),
+                trail: vec![if *mono {
+                    Trail::Faint(value.clone().into())
+                } else {
+                    Trail::Text(value.clone().into(), TEXT)
+                }],
+                ..Default::default()
+            },
+            Vec::new(),
+        )
+    })
+}
+
+fn warnings(warnings: Option<&(String, &'static str)>) -> Option<Block> {
+    warnings.map(|(title, words)| {
+        titled(
+            "molt-history-warnings",
+            title.clone(),
+            Some(YELLOW),
+            Vec::new(),
+            vec![Block::caption(*words, OVERLAY2)],
+        )
+    })
+}
+
 fn side(side: &Side) -> Vec<Block> {
+    match side {
+        Side::Built(side) => built(side),
+        Side::Failed(side) => failed(side),
+    }
+}
+
+fn failed(side: &FailedSide) -> Vec<Block> {
+    let mut cards = vec![
+        titled(
+            "molt-history-failed",
+            side.title.to_owned(),
+            Some(CRITICAL),
+            Vec::new(),
+            facts(&side.facts).collect(),
+        ),
+        titled(
+            "molt-history-error",
+            "Error".to_owned(),
+            None,
+            Vec::new(),
+            vec![lines(
+                "molt-history-error-text",
+                &side.error,
+                ERROR_H,
+                false,
+            )],
+        ),
+    ];
+    cards.extend(warnings(side.warnings.as_ref()));
+    cards
+}
+
+fn built(side: &BuiltSide) -> Vec<Block> {
     let (delta, part) = &side.delta;
     let mut closure = vec![Block::Item(
         Item {
@@ -199,22 +263,7 @@ fn side(side: &Side) -> Vec<Block> {
             .map(|range| Block::caption(range.clone(), SUBTEXT1))
             .collect(),
     )];
-    for (name, value, mono) in &side.facts {
-        closure.push(Block::Item(
-            Item {
-                id: format!("molt-history-closure-{name}").into(),
-                title: (*name).into(),
-                title_color: Some(SUBTEXT1),
-                trail: vec![if *mono {
-                    Trail::Faint(value.clone().into())
-                } else {
-                    Trail::Text(value.clone().into(), TEXT)
-                }],
-                ..Default::default()
-            },
-            Vec::new(),
-        ));
-    }
+    closure.extend(facts(&side.facts));
     if let Some(gone) = side.gone {
         closure.push(Block::caption(gone, YELLOW));
     }
@@ -252,15 +301,7 @@ fn side(side: &Side) -> Vec<Block> {
             services,
         ),
     ];
-    if let Some((title, words)) = &side.warnings {
-        cards.push(titled(
-            "molt-history-warnings",
-            title.clone(),
-            Some(YELLOW),
-            Vec::new(),
-            vec![Block::caption(*words, OVERLAY2)],
-        ));
-    }
+    cards.extend(warnings(side.warnings.as_ref()));
     cards
 }
 

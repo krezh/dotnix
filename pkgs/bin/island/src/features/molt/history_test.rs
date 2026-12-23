@@ -1,13 +1,13 @@
 use std::{fs, os::unix::fs::symlink};
 
 use molt_core::{
-    build::Target,
+    build::{BuildPhase, Target, failure::Failure},
     report::{ChangeStatus, Report, config_diff::ConfigContent},
 };
 use rusqlite::Connection;
 use serde_json::json;
 
-use super::{Fate, MIGRATIONS, generation, list, write, write_fate};
+use super::{Fate, MIGRATIONS, generation, list, list_failures, write, write_failure, write_fate};
 use crate::{db, testing};
 
 fn report(target: &str, output: &str) -> Report {
@@ -208,4 +208,43 @@ fn only_the_newest_of_each_target_are_kept() {
             ("nixos".to_owned(), "c".to_owned()),
         ]
     );
+}
+
+fn failure(target: Target, error: &str) -> Failure {
+    Failure {
+        target,
+        flake: "thor".to_owned(),
+        revision: None,
+        phase: BuildPhase::Build,
+        error: error.to_owned(),
+        derivations: vec!["/nix/store/a-molt.drv".to_owned()],
+        log: None,
+        warnings: Vec::new(),
+        took: None,
+    }
+}
+
+#[test]
+fn failures_are_pruned_by_target_and_leave_builds_alone() {
+    let db = db::memory(MIGRATIONS);
+    write(&db, &report("NixOs", "a"), 0, 50).unwrap();
+    for (at, error) in [(1, "first"), (2, "second"), (3, "third")] {
+        write_failure(&db, &failure(Target::NixOs, error), at, 2).unwrap();
+    }
+    let home = failure(Target::HomeManager, "home");
+    write_failure(&db, &home, 0, 2).unwrap();
+    let kept = list_failures(&db)
+        .unwrap()
+        .iter()
+        .map(|failed| (*failed.failure).clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            failure(Target::NixOs, "third"),
+            failure(Target::NixOs, "second"),
+            home,
+        ]
+    );
+    assert_eq!(saved(&db).len(), 1);
 }

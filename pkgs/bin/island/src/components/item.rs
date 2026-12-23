@@ -8,8 +8,8 @@ use crate::panel::SharedString;
 
 use crate::{
     components::{
-        badge::Mark, chip::Chip, dropdown::Dropdown, keycap::Keys, search::Filters,
-        stepper::Stepper,
+        badge::Mark, chip::Chip, dropdown::Dropdown, keycap::Keys, picks::Picks, search::Filters,
+        stepper::Stepper, tick::Tick,
     },
     panel::Handler,
     spring::SpringConfig,
@@ -41,6 +41,8 @@ pub struct Lead {
     /// Stands at the top, beside the first lines, rather than centred on the row, such as a large
     /// lead beside a tall card.
     pub top: bool,
+    /// Its glyph as large as its square, such as a small one leading a line of words.
+    pub whole: bool,
 }
 
 /// What sits at the end of the first line, in order.
@@ -62,6 +64,17 @@ pub enum Trail {
     Button(TrailButton),
     /// A tick box, such as whether the row is in a plan; `None` when it cannot change.
     Tick(bool, Option<Handler>),
+    /// A check box as rows opening in place have, such as a setting under them.
+    Check(Tick),
+    /// A few choices, as wide as their words, such as one of two languages.
+    Picks(Picks),
+    /// A quiet button taking away what the row is about, its words red under the pointer.
+    Remove(SharedString, Handler),
+    /// A quiet button beside another at the row's end, such as one changing what the row is about.
+    Quiet(SharedString, Handler),
+    /// The lit button ending what the row is in, such as saving a form; `None` while it has to
+    /// wait.
+    Main(SharedString, Option<Handler>),
     Stepper(Stepper),
     /// A short field this wide, such as a duration, its text typed where focus sends it.
     Field(Field),
@@ -106,6 +119,12 @@ pub struct Item {
     pub wrap: bool,
     /// Fainter, after the title.
     pub detail: SharedString,
+    /// The detail is cut short before the title is.
+    pub title_first: bool,
+    /// Fainter, on a line under the title, such as a place's address; `wrap` goes for it too.
+    pub note: SharedString,
+    /// The title as heavy as running text, such as one of a list of facts.
+    pub plain: bool,
     /// Words in a color of their own, after the line they belong to.
     pub tinted: Vec<Tint>,
     pub trail: Vec<Trail>,
@@ -120,6 +139,8 @@ pub struct Item {
     pub trail_beside: bool,
     /// After the label, before the title, such as tabs choosing which rows under it show.
     pub before: Vec<Trail>,
+    /// At least this tall, such as to keep a row the same with and without a button.
+    pub min_height: Option<f32>,
 }
 
 /// Words that stand out in their color, such as how urgent a message is or where it is from.

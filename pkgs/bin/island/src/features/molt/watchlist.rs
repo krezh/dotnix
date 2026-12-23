@@ -8,7 +8,7 @@ use molt_core::watchlist::{
 
 use super::{
     inputs::{body_h, row},
-    parts::{frame, views},
+    parts::{frame, lead, views},
     runtime::Molt,
     state::Updates,
     view::{Focus, Screen, View},
@@ -18,14 +18,13 @@ use crate::{
     features::PanelCx,
     launch,
     panel::{
-        Block, Chip, EmptyView, FrameView, HeaderLead, IconButton, InputView, Item, Lead, Mark,
-        RowIcon, RowLead, SearchRow, SearchView, Split, Tint, Trail, Views, on,
+        Block, Chip, EmptyView, FrameView, IconButton, InputView, Item, Lead, Mark, RowIcon,
+        RowLead, SearchRow, SearchView, Split, Tint, Trail, Views, on,
     },
     theme::{CRITICAL, GREEN, MAUVE, OVERLAY2, PEACH, SUBTEXT1, TEAL, YELLOW},
     ui::{HEADING_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 const LIST_W: f32 = 330.0;
 const FIELD_H: f32 = 34.0;
 const FIELD_GAP: f32 = 10.0;
@@ -50,6 +49,7 @@ fn opens(url: String, id: String) -> FrameView {
         id: id.into(),
         look: Look::Plain,
         on_click: Some(on(move |_| launch::open(&url, "GitHub"))),
+        on_hover: None,
         on_dismiss: None,
         countdown: None,
         selected: false,
@@ -118,19 +118,13 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
     };
     let shown = present::view(screen);
     let mut header = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-watchlist")
-                .map_or(Mark::Letter("W".into(), TEAL), |path| {
-                    Mark::Glyph(path, TEAL)
-                }),
-            size: LEAD,
-            overline: shown.subtitle.clone().into(),
-            title: shown.title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(
+            p,
+            ("molt-watchlist", "W"),
+            TEAL,
+            shown.subtitle.clone(),
+            shown.title,
+        )),
         Some(back),
         p,
     );
@@ -138,6 +132,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
         text: shown.track.clone().into(),
         placeholder: shown.track_placeholder.into(),
         max_lines: 1,
+        slim: false,
         send_glyph: p.glyph("molt-track"),
         on_send: shown
             .track_enabled
@@ -146,6 +141,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
         on_stop: None,
         focused: view.focus == Focus::Track,
         on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Track)),
+        ..Default::default()
     });
 
     let body = body_h();

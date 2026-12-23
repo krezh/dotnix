@@ -526,10 +526,13 @@ impl Bubble {
                 }
                 for (index, sprite) in out[first..].iter_mut().enumerate() {
                     if index < lead_end {
-                        *sprite = sprite.moved(at.0, at.1 + dy).faded(shown).within(clip);
+                        *sprite = sprite
+                            .glided(at, (0.0, dy), scale)
+                            .faded(shown)
+                            .within(clip);
                     } else {
                         *sprite = sprite
-                            .moved(at.0 + slide, at.1 + dy)
+                            .glided(at, (slide, dy), scale)
                             .faded(text_fade)
                             .within(text_clip);
                     }
@@ -540,7 +543,10 @@ impl Bubble {
                     panel::morph_sprites(morph, out);
                 }
                 for sprite in &mut out[first..] {
-                    *sprite = sprite.moved(at.0, at.1 + dy).faded(shown).within(clip);
+                    *sprite = sprite
+                        .glided(at, (0.0, dy), scale)
+                        .faded(shown)
+                        .within(clip);
                 }
             }
             drop.carried_at = Some(at);

@@ -1,404 +1,346 @@
-//! The Calendars view: each calendar with its color, whether it shows and how its last fetch
-//! went; a field to add one by its link; and the reminder. What the config sets carries a Config
-//! chip and cannot be changed here.
+//! The Calendars view, in two columns: the calendars, each opening in place to set its reminders
+//! and color, and beside them whose holidays show and the default reminders. What the config sets
+//! carries a Config chip and cannot be changed here.
 
 use super::{
-    panel::INNER_W,
+    editor::{self, EDIT},
+    holidays,
+    motion::Gone,
+    parts::{
+        HELD_W, SECTION_GAP, add_button, add_card, colors, config_chip, field, foot, group, hint,
+        labelled, rows, said, section, stack, with_leaving,
+    },
+    remind,
     runtime::{Clock, Request},
-    state::{Calendar, Source},
-    view::{Field as Typing, Open, View},
+    state::{Calendar, Own, Source},
+    view::{Add, Field, View},
 };
 use crate::{
-    components::card::{Look, Motion},
     features::PanelCx,
     palette,
     panel::{
-        Block, Choice, Dropdown, Field, FrameView, InputView, Item, Lead, Mark, Place, Placed,
-        Tint, Trail,
+        AccordionRow, Block, EmptyView, Handler, Heading, InputView, Item, Opens, RowKind, RowMark,
+        Tick, Trail, Unfolding,
     },
-    theme::{CRITICAL, OVERLAY1, SUBTEXT0, TEAL, YELLOW},
-    time, units,
+    theme::{CRITICAL, OVERLAY1},
+    time,
+    ui::BLOCK_GAP,
+    units,
 };
 
-const NAME_W: f32 = 180.0;
-/// Each calendar's row, so rows can fold away and others close up after them.
-const ROW_H: f32 = 56.0;
-const ROW_GAP: f32 = 8.0;
-/// How far a calendar added rises as it fades in.
-const RISE: f32 = 10.0;
-const REMINDERS: [Option<u32>; 5] = [None, Some(5), Some(10), Some(15), Some(30)];
+const EMPTY_H: f32 = 150.0;
 
-fn reminder_label(minutes: Option<u32>) -> String {
-    match minutes {
-        None => "Off".to_owned(),
-        Some(minutes) => format!("{}m before", minutes),
+/// How it stands, at the end of its row.
+fn state(source: &Source, offline: bool) -> (String, u32) {
+    if source.error.is_some() && !offline {
+        ("Sync failed".to_owned(), CRITICAL)
+    } else if source.synced.is_none() && source.error.is_none() {
+        ("Syncing…".to_owned(), OVERLAY1)
+    } else {
+        (remind::state(&source.reminders.value), OVERLAY1)
     }
 }
 
-fn frame(id: String) -> FrameView {
-    FrameView {
-        id: id.into(),
-        look: Look::Inset,
-        on_click: None,
-        on_dismiss: None,
-        countdown: None,
-        selected: false,
-        motion: Motion::Still,
-        shown_height: None,
-        min_height: None,
-    }
-}
-
-fn config_chip() -> Tint {
-    Tint::Chip("Config".into(), TEAL)
-}
-
-fn colors(
-    id: String,
-    current: &'static str,
-    open: bool,
-    p: &PanelCx<'_>,
-    toggle: Open,
-    pick: impl Fn(&Clock, &mut View, &'static str) + 'static,
-) -> Dropdown {
-    Dropdown {
-        id: id.into(),
-        choices: palette::NAMES
-            .iter()
-            .map(|name| Choice {
-                label: units::capitalise(name).into(),
-                glyph: None,
-                detail: None,
-                swatch: palette::color(name),
-            })
-            .collect(),
-        selected: palette::NAMES.iter().position(|name| *name == current),
-        open,
-        on_toggle: p.on_local::<Clock>(move |_, view: &mut View| {
-            view.open = (view.open.as_ref() != Some(&toggle)).then(|| toggle.clone());
-        }),
-        on_select: p.on_local_with::<Clock, usize>(move |clock, view: &mut View, index| {
-            view.open = None;
-            if let Some(name) = palette::NAMES.get(index) {
-                pick(clock, view, name);
-            }
-        }),
-        height: None,
-    }
-}
-
-/// Where it comes from and how its last fetch went.
-fn line(source: &Source, offline: bool) -> Block {
-    let now = time::now();
+/// Where it comes from and what it holds, or why its last fetch failed.
+fn about(source: &Source, offline: bool) -> (String, u32) {
     if let Some(error) = &source.error
         && !offline
     {
-        let synced = source
-            .synced
-            .map(|synced| format!(" · synced {}", units::ago(now - synced)))
-            .unwrap_or_default();
-        return Block::caption(format!("{error}{synced}"), CRITICAL);
+        let age = source.synced.map(|synced| {
+            let age = (time::now() - synced).max(0).unsigned_abs();
+            format!(" · {} old", units::span(age))
+        });
+        let error = units::capitalise(error);
+        return (format!("{error}{}", age.unwrap_or_default()), CRITICAL);
     }
-    let mut parts = Vec::new();
-    if !source.host.is_empty() {
-        parts.push(source.host.clone());
-    }
-    parts.push(match source.synced {
-        Some(synced) => format!("synced {}", units::ago(now - synced)),
-        None => "Syncing…".to_owned(),
-    });
-    if source.synced.is_some() {
-        parts.push(units::plural(source.events, "event", "events"));
-    }
-    Block::caption(parts.join(" · "), OVERLAY1)
+    let host = Some(source.host.clone()).filter(|host| !host.is_empty());
+    let holds = if source.synced.is_some() {
+        units::plural(source.events, "event", "events")
+    } else {
+        "syncing…".to_owned()
+    };
+    let words: Vec<String> = host.into_iter().chain([holds]).collect();
+    (words.join(" · "), OVERLAY1)
 }
 
-fn source(source: &Source, calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
-    let tint = palette::color(source.color.value).unwrap_or(OVERLAY1);
-    let id = format!("calendar-source-{}", source.key);
-    let mut trail = Vec::new();
-    if source.color.fixed {
-        trail.push(Trail::Status(
-            units::capitalise(source.color.value).into(),
-            tint,
-        ));
-    } else {
-        let key = source.key.clone();
-        let open = view.open == Some(Open::Color(source.key.clone()));
-        trail.push(Trail::Dropdown(colors(
-            format!("calendar-color-{}", source.key),
-            source.color.value,
-            open,
-            p,
-            Open::Color(source.key.clone()),
-            move |clock, _, name| clock.send(Request::Color(key.clone(), name)),
-        )));
-    }
-    let shown = source.shown.value;
-    let key = source.key.clone();
-    trail.push(Trail::Tick(
-        shown,
-        (!source.shown.fixed)
-            .then(|| p.call::<Clock>(move |clock| clock.send(Request::Shown(key.clone(), !shown)))),
-    ));
-    if !source.config {
-        let key = source.key.clone();
-        let index = calendar
-            .calendars
-            .iter()
-            .position(|each| each.key == source.key)
-            .unwrap_or(0);
-        let gone = source.clone();
-        trail.push(Trail::Close {
-            group: id.clone().into(),
-            on_click: p.on_local::<Clock>(move |clock, view: &mut View| {
-                view.motion.remove(index, gone.clone());
-                clock.send(Request::Remove(key.clone()));
-            }),
-        });
-    }
-    let item = Item {
-        id: format!("{id}-item").into(),
-        lead: Some(Lead {
-            mark: p.glyph("tab-calendar").map(|path| Mark::Glyph(path, tint)),
-            tint: Some(tint),
-            faded: !shown,
-            ..Default::default()
+fn remove(source: &Source, calendar: &Calendar, p: &PanelCx<'_>) -> Trail {
+    let index = calendar
+        .calendars
+        .iter()
+        .position(|each| each.key == source.key)
+        .unwrap_or(0);
+    let gone = source.clone();
+    Trail::Remove(
+        "Remove".into(),
+        p.on_local::<Clock>(move |clock, view: &mut View| {
+            view.motion.remove(index, Gone::Calendar(gone.clone()));
+            clock.send(Request::Remove(gone.key.clone()));
         }),
-        title: source.name.clone().into(),
-        tinted: if source.config {
-            vec![config_chip()]
-        } else {
-            Vec::new()
-        },
-        trail,
-        trail_beside: true,
-        ..Default::default()
-    };
-    Block::Frame(
-        FrameView {
-            min_height: Some(ROW_H),
-            ..frame(id)
-        },
-        vec![Block::Item(
-            item,
-            vec![line(source, calendar.offline.is_some())],
-        )],
     )
 }
 
-/// Every calendar, one rising in where it was added and one folding away where it was removed.
-fn sources(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
-    let leaving = &view.motion.leaving;
-    let mut rows: Vec<(f32, f32, f32, Block)> = calendar
-        .calendars
-        .iter()
-        .filter(|each| !leaving.iter().any(|gone| gone.source.key == each.key))
-        .map(|each| {
-            let rise = view.motion.rise(&each.key);
-            (
-                1.0,
-                rise,
-                RISE * (1.0 - rise),
-                source(each, calendar, view, p),
-            )
-        })
-        .collect();
-    for gone in leaving {
-        let fold = gone.fold.value().clamp(0.0, 1.0);
-        let at = gone.index.min(rows.len());
-        rows.insert(
-            at,
-            (fold, fold, 0.0, source(&gone.source, calendar, view, p)),
-        );
-    }
-    let mut y = 0.0;
-    let mut blocks = Vec::new();
-    for (share, opacity, drop, block) in rows {
-        let height = ROW_H * share;
-        blocks.push((
-            Place {
-                inset: 0.0,
-                offset: 0.0,
-                y: y + drop,
-                height,
-                opacity,
-                from_bottom: false,
-                drawn: Some(ROW_H),
-            },
-            block,
-        ));
-        y += height + ROW_GAP * share;
-    }
-    let height = (y - ROW_GAP).max(0.0);
-    Block::Placed(Placed {
-        width: INNER_W,
-        height,
-        visible: None,
-        still: height,
-        rewind: None,
-        blocks,
-    })
+/// Opens the form that changes it, in place of what is set.
+fn edit(source: &Source, own: &Own, p: &PanelCx<'_>) -> Trail {
+    let (source, own) = (source.clone(), own.clone());
+    Trail::Quiet(
+        "Edit".into(),
+        p.on_local::<Clock>(move |clock, view: &mut View| {
+            view.edit(&source, &own);
+            clock.send(Request::StopEditing);
+        }),
+    )
 }
 
-fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
+/// What an open calendar holds: what is set for it, or the form that changes it.
+fn held(source: &Source, calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
+    let (set, foot) = settings(source, calendar, p);
+    if source.own.is_none() {
+        return set.into_iter().chain([foot]).collect();
+    }
+    let form = view.form.as_ref().filter(|form| form.key == source.key);
+    let open = form.map_or(0.0, |_| view.motion.unfolded(EDIT, view.editing));
+    let (fields, ends) = form
+        .filter(|_| open > 0.0)
+        .map(|form| {
+            (
+                editor::blocks(form, calendar, HELD_W, view, p),
+                vec![editor::ends(form, calendar, p)],
+            )
+        })
+        .unwrap_or_default();
+    // The foot apart, so it stays at the bottom as what is over it grows.
+    [(set, fields), (vec![foot], ends)]
+        .into_iter()
+        .map(|(over, blocks)| {
+            Block::Unfolding(Unfolding {
+                width: HELD_W,
+                open,
+                over,
+                blocks,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+/// What is set for a calendar, and the last line under it.
+fn settings(source: &Source, calendar: &Calendar, p: &PanelCx<'_>) -> (Vec<Block>, Block) {
+    let color = if source.color.fixed {
+        said(
+            format!("calendar-color-{}", source.key),
+            format!(
+                "{}, set in your config",
+                units::capitalise(source.color.value)
+            ),
+        )
+    } else {
+        let key = source.key.clone();
+        colors(
+            &palette::NAMES,
+            palette::color,
+            source.color.value,
+            p,
+            move |clock, _, name| clock.send(Request::Color(key.clone(), name)),
+        )
+    };
+    let (words, tint) = about(source, calendar.offline.is_some());
+    let mut held = vec![
+        remind::calendar(source, calendar, p),
+        labelled("Color", vec![color]),
+    ];
+    if let Some(about) = &source.about {
+        held.push(hint(
+            format!("calendar-says-{}", source.key),
+            about.clone(),
+            OVERLAY1,
+        ));
+    }
+    let foot = foot(Item {
+        id: format!("calendar-about-{}", source.key).into(),
+        title: words.into(),
+        title_color: Some(tint),
+        plain: true,
+        wrap: tint == CRITICAL,
+        trail: source.own.as_ref().map_or_else(Vec::new, |own| {
+            vec![edit(source, own, p), remove(source, calendar, p)]
+        }),
+        ..Default::default()
+    });
+    (held, foot)
+}
+
+fn row(
+    source: &Source,
+    shown: f32,
+    calendar: &Calendar,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> AccordionRow {
+    let up = view.expanded.as_deref() == Some(&source.key);
+    let open = view.motion.unfolded(&source.key, up);
+    let on = source.shown.value;
+    let (key, toggled) = (source.key.clone(), source.key.clone());
+    let (words, tint) = state(source, calendar.offline.is_some());
+    AccordionRow {
+        id: format!("calendar-source-{}", source.key).into(),
+        shown,
+        kind: RowKind::Opens(Opens {
+            lead: Some(RowMark::Tick(Tick {
+                on,
+                color: Some(palette::color(source.color.value).unwrap_or(OVERLAY1)),
+                label: if on { "Hide" } else { "Show" }.into(),
+                on_click: (!source.shown.fixed).then(|| {
+                    p.call::<Clock>(move |clock| clock.send(Request::Shown(key.clone(), !on)))
+                }),
+            })),
+            title: source.name.clone().into(),
+            title_color: (!on).then_some(OVERLAY1),
+            chip: source.own.is_none().then(config_chip),
+            state: (words.into(), tint),
+            on_click: p.on_local::<Clock>(move |clock, view: &mut View| {
+                let editing = view.editing;
+                view.toggle_row(&toggled);
+                clock.edit_closed(editing, view);
+            }),
+            up,
+            open,
+            held: if open > 0.0 {
+                held(source, calendar, view, p)
+            } else {
+                Vec::new()
+            },
+        }),
+    }
+}
+
+/// Every calendar, those removed folding away where they were.
+fn sources(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<AccordionRow> {
+    fn gone(gone: &Gone) -> Option<&Source> {
+        match gone {
+            Gone::Calendar(source) => Some(source),
+            Gone::Country(_) => None,
+        }
+    }
+    with_leaving(
+        &calendar.calendars,
+        view,
+        gone,
+        |each| each.key.clone(),
+        |each, _, shown| row(each, shown, calendar, view, p),
+    )
+}
+
+/// Asks for the calendar typed in to be checked and kept.
+pub fn adding(view: &View, otherwise: &'static str) -> Request {
+    Request::Add {
+        link: view.link.clone(),
+        name: view.name.clone(),
+        color: view.color,
+        otherwise,
+    }
+}
+
+fn submit(view: &View, calendar: &Calendar, p: &PanelCx<'_>) -> Handler {
+    let otherwise = view.new_color(&calendar.calendars);
+    p.on_local::<Clock>(move |clock, view: &mut View| clock.send(adding(view, otherwise)))
+}
+
+fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
     let busy = calendar.adding.busy;
     let ready = !view.link.trim().is_empty() && !busy;
     let link = InputView {
-        text: view.link.clone().into(),
-        placeholder: "Paste an ICS link: https://… or webcal://…".into(),
-        max_lines: 1,
         send_glyph: p.glyph("calendar-add"),
         on_send: ready.then(|| submit(view, calendar, p)),
         busy,
-        on_stop: None,
-        focused: view.field == Typing::Link,
-        on_focus: Some(p.on_local::<Clock>(|_, view: &mut View| view.field = Typing::Link)),
+        ..field(&view.link, "https://… or webcal://…", Field::Link, view, p)
     };
-    let color = view.new_color(calendar.calendars.len());
-    let name = Item {
-        id: "calendar-add-name".into(),
-        title: "Name".into(),
-        trail: vec![
-            Trail::Field(Field {
-                text: view.name.clone().into(),
-                placeholder: "From the calendar".into(),
-                width: NAME_W,
-                focused: view.field == Typing::Name,
-                on_focus: Some(p.on_local::<Clock>(|_, view: &mut View| view.field = Typing::Name)),
-                folded: None,
-            }),
-            Trail::Dropdown(colors(
-                "calendar-color-new".to_owned(),
-                color,
-                view.open == Some(Open::NewColor),
-                p,
-                Open::NewColor,
-                |_, view, name| view.color = Some(name),
-            )),
-        ],
-        ..Default::default()
-    };
-    let mut held = vec![Block::Input(link), Block::Item(name, Vec::new())];
-    if let Some(error) = &calendar.adding.error {
-        held.push(Block::caption(error.clone(), CRITICAL));
-    }
-    held.push(Block::caption(
-        if busy {
-            "Checking the link…"
-        } else {
-            "Links added here are kept in island's encrypted database. Calendars marked Config come from your config."
-        },
-        OVERLAY1,
-    ));
-    vec![
-        Block::heading("Add calendar"),
-        Block::Frame(frame("calendar-add".to_owned()), held),
-    ]
-}
-
-/// Sends what is typed, to be checked and kept.
-pub fn submit(view: &View, calendar: &Calendar, p: &PanelCx<'_>) -> crate::panel::Handler {
-    let link = view.link.clone();
-    let name = view.name.clone();
-    let color = view.new_color(calendar.calendars.len());
-    p.call::<Clock>(move |clock| {
-        clock.send(Request::Add {
-            link: link.clone(),
-            name: name.clone(),
-            color,
-        });
-    })
-}
-
-fn reminder(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
-    let setting = calendar.reminder;
-    let trail = if setting.fixed {
-        Trail::Text(reminder_label(setting.value).into(), SUBTEXT0)
-    } else {
-        Trail::Dropdown(Dropdown {
-            id: "calendar-reminder".into(),
-            choices: REMINDERS
-                .iter()
-                .map(|minutes| Choice {
-                    label: reminder_label(*minutes).into(),
-                    glyph: None,
-                    detail: None,
-                    swatch: None,
-                })
-                .collect(),
-            selected: REMINDERS
-                .iter()
-                .position(|minutes| *minutes == setting.value),
-            open: view.open == Some(Open::Reminder),
-            on_toggle: p.on_local::<Clock>(|_, view: &mut View| {
-                view.open = (view.open != Some(Open::Reminder)).then_some(Open::Reminder);
-            }),
-            on_select: p.on_local_with::<Clock, usize>(|clock, view: &mut View, index| {
-                view.open = None;
-                if let Some(minutes) = REMINDERS.get(index) {
-                    clock.send(Request::Reminder(*minutes));
-                }
-            }),
-            height: None,
-        })
-    };
-    let item = Item {
-        id: "calendar-reminder-item".into(),
-        lead: p.glyph("calendar-remind").map(|path| Lead {
-            mark: Some(Mark::Glyph(path, YELLOW)),
-            tint: Some(YELLOW),
-            ..Default::default()
-        }),
-        title: "Remind me".into(),
-        tinted: if setting.fixed {
-            vec![config_chip()]
-        } else {
-            Vec::new()
-        },
-        trail: vec![trail],
-        trail_beside: true,
-        ..Default::default()
-    };
-    vec![
-        Block::heading("Reminders"),
-        Block::Frame(
-            frame("calendar-reminder".to_owned()),
-            vec![Block::Item(
-                item,
-                vec![Block::caption(
-                    "An event's own alarm is used when it has one",
-                    OVERLAY1,
-                )],
-            )],
+    let name = field(&view.name, "Name from the calendar", Field::Name, view, p);
+    let about = match &calendar.adding.error {
+        _ if busy => hint("calendar-add-about", "Checking the link…", OVERLAY1),
+        Some(error) => hint("calendar-add-about", units::capitalise(error), CRITICAL),
+        None => hint(
+            "calendar-add-about",
+            "Paste an ICS link, or the path of an .ics file or a folder of them. It is kept in island's encrypted database.",
+            OVERLAY1,
         ),
-    ]
+    };
+    add_card(
+        Add::Calendar,
+        "calendar-add",
+        view,
+        vec![
+            Block::Input(link),
+            Block::Input(name),
+            colors(
+                &palette::NAMES,
+                palette::color,
+                view.new_color(&calendar.calendars),
+                p,
+                |_, view, name| view.color = Some(name),
+            ),
+            about,
+        ],
+    )
 }
 
-pub fn blocks(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
-    let mut blocks = Vec::new();
-    if !calendar.calendars.is_empty() || !view.motion.leaving.is_empty() {
-        blocks.push(sources(calendar, view, p));
-    }
-    if calendar.calendars.is_empty() && view.motion.leaving.is_empty() {
-        blocks.push(Block::empty(
-            p.glyph("calendar-none"),
-            "No calendars yet",
-            if calendar.allow_adding {
-                "Add one below."
-            } else {
-                "Your config has none."
-            },
-        ));
-    }
+fn empty(calendar: &Calendar, p: &PanelCx<'_>) -> Block {
+    let view = EmptyView {
+        tint: None,
+        glyph: p.glyph("calendar-none"),
+        title: "No calendars yet".into(),
+        text: if calendar.allow_adding {
+            "Add one with the + above."
+        } else {
+            "Your config has none."
+        }
+        .into(),
+        action: None,
+        height: Some(EMPTY_H),
+    };
+    group("calendar-empty", 0.0, 0.0, vec![Block::Empty(view)])
+}
+
+fn calendars(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
+    let all = sources(calendar, view, p);
+    let mut card = Vec::new();
     if calendar.allow_adding {
-        blocks.extend(add(calendar, view, p));
+        card.push(add(calendar, view, p));
+    }
+    card.push(if all.is_empty() {
+        empty(calendar, p)
     } else {
-        blocks.push(Block::caption(
+        rows(all)
+    });
+    let heading = Heading {
+        add: calendar
+            .allow_adding
+            .then(|| add_button(Add::Calendar, "Add calendar", view, p)),
+        ..Heading::new("Calendars")
+    };
+    let mut blocks = vec![section(heading, card)];
+    if !calendar.allow_adding {
+        blocks.push(hint(
+            "calendar-no-adding",
             "Calendars come from your config. Adding them here is turned off there.",
             OVERLAY1,
         ));
     }
-    blocks.extend(reminder(calendar, view, p));
     blocks
+}
+
+pub fn blocks(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
+    vec![Block::Grid(
+        2,
+        [BLOCK_GAP, 0.0],
+        vec![
+            stack(SECTION_GAP, calendars(calendar, view, p)),
+            stack(
+                SECTION_GAP,
+                vec![
+                    holidays::section(&calendar.holidays, view, p),
+                    remind::defaults(calendar, p),
+                ],
+            ),
+        ],
+    )]
 }

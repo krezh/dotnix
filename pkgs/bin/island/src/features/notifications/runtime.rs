@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
     collections::HashMap,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, Sender},
+    },
 };
 
 use super::{
@@ -14,7 +17,7 @@ use super::{
 };
 use crate::{
     features::{
-        Feed,
+        Current, Feed,
         notice::{self, Origin, Post, Reply},
     },
     supervisor::Ended,
@@ -26,16 +29,14 @@ pub struct Notifications {
     pub(super) store: RefCell<State>,
     pub(super) signals: Sender<Signal>,
     pub(super) history: Sender<Write>,
-    pub(super) history_days: u32,
-    pub(super) private_apps: Vec<String>,
-    pub(super) hide_on_lock: bool,
+    pub(super) settings: Current<Settings>,
     /// Those features posted that island still has, by id.
     pub(super) posted: RefCell<HashMap<u32, Origin>>,
 }
 
 impl Notifications {
     pub(super) fn start(feed: Feed<State, Event>) -> Self {
-        let settings: Settings = feed.settings();
+        let settings: Current<Settings> = feed.current();
         let (signals, outgoing) = mpsc::channel();
         feed.clone()
             .supervise(move |feed| server::serve(feed, &outgoing));
@@ -44,26 +45,39 @@ impl Notifications {
             feed.clone().supervise(move |feed| deliver(feed, &posts));
         }
         let (history, writes) = mpsc::channel();
-        let days = settings.history_days;
+        let latest = settings.clone();
         feed.clone()
-            .supervise(move |feed| history::work(feed, &writes, days));
+            .supervise(move |feed| history::work(feed, &writes, latest.get().history_days));
+        let private = settings.get().privacy.private;
         let notifications = Self {
             feed,
             store: RefCell::default(),
             signals,
             history,
-            history_days: settings.history_days,
-            private_apps: settings
-                .privacy
-                .private_apps
-                .iter()
-                .map(|app| app.to_lowercase())
-                .collect(),
-            hide_on_lock: settings.privacy.hide_on_lock,
+            settings,
             posted: RefCell::default(),
         };
-        notifications.change(|store| store.private = settings.privacy.private);
+        notifications.change(|store| store.private = private);
         notifications
+    }
+
+    /// Whether they are private, as set since, stays unless the config changes that very setting.
+    pub(super) fn reload(&self, section: Option<&toml::Value>) {
+        let before = self.settings.get();
+        self.settings.set(section);
+        let settings = self.settings.get();
+        let days = settings.history_days;
+        if days != before.history_days {
+            let _ = self.history.send(Write::Age(days));
+        }
+        let private = settings.privacy.private;
+        self.change(|store| {
+            if private != before.privacy.private {
+                store.private = private;
+            }
+            Arc::make_mut(&mut store.history)
+                .retain(|kept| !history::aged(kept.notification.received, days));
+        });
     }
 
     pub(super) fn change(&self, change: impl FnOnce(&mut State)) {
@@ -108,9 +122,15 @@ impl Notifications {
     }
 
     pub(super) fn hidden(&self, state: &State, notification: &Notification) -> bool {
+        let settings = self.settings.get();
+        let app = notification.app.to_lowercase();
         state.private
-            || (self.hide_on_lock && state.locked)
-            || self.private_apps.contains(&notification.app.to_lowercase())
+            || (settings.privacy.hide_on_lock && state.locked)
+            || settings
+                .privacy
+                .private_apps
+                .iter()
+                .any(|private| private.to_lowercase() == app)
     }
 }
 

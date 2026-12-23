@@ -28,6 +28,8 @@ pub enum Request {
     MoveApp(u32, String),
     /// Only wakes the worker, so it starts measuring.
     Watch,
+    /// Asks the sound server for everything again, as the apps' icons changed.
+    Again,
 }
 
 /// The way in to the worker.
@@ -262,7 +264,7 @@ pub fn apply(
             }
             drop(introspect.move_sink_input_by_name(index, &sink, None));
         }
-        Request::Watch => {}
+        Request::Watch | Request::Again => {}
     }
 }
 

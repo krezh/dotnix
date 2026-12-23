@@ -12,7 +12,7 @@ use molt_core::cleanup::{
 use super::{
     format::IslandUnits,
     inputs::{body_h, row},
-    parts::{frame, hue, views},
+    parts::{frame, hue, lead, views},
     runtime::Molt,
     state::Updates,
     view::{Focus, Screen, View},
@@ -21,14 +21,13 @@ use crate::{
     components::card::{Look, Motion, RAISED_GAP, RAISED_PAD},
     features::PanelCx,
     panel::{
-        Block, Cell, Column, Field, FrameView, HeaderLead, HeaderStatus, IconButton, Item, Lead,
-        Mark, SearchView, Split, Stepper, Table, TableRow, Trail, Views, Width,
+        Block, Cell, Column, Field, FrameView, HeaderStatus, IconButton, Item, Lead, Mark,
+        SearchView, Split, Stepper, Table, TableRow, Trail, Views, Width,
     },
     theme::{ACCENT, CRITICAL, GREEN, OVERLAY0, OVERLAY2, PEACH, SUBTEXT1, TEXT, YELLOW},
     ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, HEADING_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 /// The removal plan, beside the items.
 const PLAN_W: f32 = 470.0;
 /// The figure to reclaim, beside the disks.
@@ -158,6 +157,7 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
                 id: "molt-cleanup-items-note".into(),
                 look: Look::Washed(YELLOW),
                 on_click: None,
+                on_hover: None,
                 on_dismiss: None,
                 countdown: None,
                 selected: false,
@@ -293,8 +293,9 @@ fn plan_row(entry: &PlanRow, p: &PanelCx<'_>) -> Block {
     Block::Frame(
         FrameView {
             id: format!("molt-cleanup-plan-row-{kind:?}").into(),
-            look: Look::Row,
+            look: Look::Row { pad: 8.0 },
             on_click: Some(p.call(move |molt: &Molt| molt.cleanup(Msg::Open(kind)))),
+            on_hover: None,
             on_dismiss: None,
             countdown: None,
             selected: entry.open,
@@ -337,6 +338,7 @@ fn retention(setting: &Retention, view: &View, p: &PanelCx<'_>) -> Block {
             id: format!("molt-cleanup-retention-{:?}", setting.setting).into(),
             look: Look::Inset,
             on_click: None,
+            on_hover: None,
             on_dismiss: None,
             countdown: None,
             selected: false,
@@ -432,19 +434,13 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
     };
     let shown = present::view(screen, LISTED, &IslandUnits);
     let mut header = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-cleanup")
-                .map_or(Mark::Letter("C".into(), PEACH), |path| {
-                    Mark::Glyph(path, PEACH)
-                }),
-            size: LEAD,
-            overline: shown.subtitle.into(),
-            title: shown.title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(
+            p,
+            ("molt-cleanup", "C"),
+            PEACH,
+            shown.subtitle,
+            shown.title,
+        )),
         shown.back_enabled.then_some(back),
         p,
     );

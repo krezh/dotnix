@@ -1,6 +1,12 @@
 //! The calendar's card on the dashboard: what is coming up over the next few days.
 
-use super::{agenda, runtime::Clock, state::State, view::View, words};
+use super::{
+    agenda::{self, Listing},
+    runtime::Clock,
+    state::State,
+    view::{PANEL, View, event_view},
+    words,
+};
 use crate::{
     components::card::{Size, Title},
     features::{PanelCx, Surface},
@@ -24,7 +30,7 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
         }
         let coming: Vec<_> = calendar
             .on(day)
-            .filter(|event| event.ends() > now)
+            .filter(|event| event.ends() > now && !event.declined())
             .take(left)
             .collect();
         if coming.is_empty() {
@@ -35,15 +41,14 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
             words::near(day, today).map_or_else(|| day.format("%A").to_string(), str::to_owned);
         blocks.push(Block::caption(label, SUBTEXT0));
         for event in coming {
-            let open = on(move |ui| ui.open(Clock::panel_handle()));
+            let view = event_view(day, &event.key);
+            let open = on(move |ui| ui.open_named(PANEL, Some(&view), false));
             blocks.push(agenda::row(
                 event,
                 calendar,
-                day,
-                now,
-                day == today,
+                &Listing::new(Some(day), now),
+                open,
                 None,
-                Some(open),
                 p,
             ));
         }

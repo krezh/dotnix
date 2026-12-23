@@ -114,6 +114,15 @@ pub struct Menu {
     pub hidden: Vec<String>,
 }
 
+/// Rows coming in or going out, `shown` of the way there.
+fn drift(sprites: &mut [Sprite], shown: f32, scale: f32) {
+    for sprite in sprites {
+        *sprite = sprite
+            .glided((0.0, 0.0), (0.0, -(1.0 - shown) * CONTENT_DRIFT), scale)
+            .faded(shown);
+    }
+}
+
 impl Menu {
     pub fn new(source: String, root: MenuNode, pick: Box<dyn Fn(i32)>, anchor: f32) -> Self {
         Self {
@@ -641,11 +650,7 @@ impl Menu {
                         2.0,
                     ));
                 }
-                for sprite in &mut out[from..] {
-                    *sprite = sprite
-                        .moved(0.0, -(1.0 - shown) * CONTENT_DRIFT)
-                        .faded(shown);
-                }
+                drift(&mut out[from..], shown, scale);
                 (x, bottom + STRIP_H + SEPARATOR_H)
             }
             None => (x, bottom),
@@ -667,11 +672,7 @@ impl Menu {
                     scale,
                     out,
                 );
-                for sprite in &mut out[from..] {
-                    *sprite = sprite
-                        .moved(0.0, -(1.0 - shown) * CONTENT_DRIFT)
-                        .faded(shown);
-                }
+                drift(&mut out[from..], shown, scale);
             }
         }
         let shown = self.content.value().clamp(0.0, 1.0);
@@ -691,11 +692,7 @@ impl Menu {
         glass.finish();
         self.glass = glass;
         self.rows.extend(icon_rows);
-        for sprite in &mut out[from..] {
-            *sprite = sprite
-                .moved(0.0, -(1.0 - shown) * CONTENT_DRIFT)
-                .faded(shown);
-        }
+        drift(&mut out[from..], shown, scale);
         for sprite in &mut out[first..] {
             *sprite = sprite.within(clip);
         }

@@ -1,14 +1,16 @@
 //! What the panel changes, kept in island's encrypted database: calendars added there with their
-//! links, colors and whether each shows, the reminder, and each feed as last fetched, so events
-//! show before the network is up.
+//! links and sign-ins, colors, reminders and whether each shows, whose holidays show, the default reminders, and
+//! each feed as last fetched, so events show before the network is up.
 
 use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
 
+use super::{login::Login, reminders::Remind};
 use crate::{db, time};
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE calendar_added (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
@@ -32,9 +34,31 @@ const MIGRATIONS: &[&str] = &["
         modified TEXT,
         synced INTEGER NOT NULL
     );
-"];
+",
+    "
+    CREATE TABLE holiday_country (
+        country TEXT PRIMARY KEY,
+        added INTEGER,
+        region TEXT,
+        categories TEXT,
+        color TEXT
+    );
+",
+    "ALTER TABLE calendar_choice ADD COLUMN reminders TEXT;",
+    "
+    CREATE TABLE calendar_snooze (
+        reminder TEXT PRIMARY KEY,
+        until INTEGER NOT NULL
+    );
+",
+    "
+    ALTER TABLE calendar_added ADD COLUMN sync INTEGER;
+    ALTER TABLE calendar_added ADD COLUMN username TEXT;
+    ALTER TABLE calendar_added ADD COLUMN secret TEXT;
+",
+];
 
-static DB: db::Owner = db::Owner::new("calendar", MIGRATIONS);
+pub(super) static DB: db::Owner = db::Owner::new("calendar", MIGRATIONS);
 
 pub const REMINDER: &str = "reminder_minutes";
 
@@ -44,12 +68,16 @@ pub struct Added {
     pub name: String,
     pub color: String,
     pub url: String,
+    /// How often it is fetched, in seconds, if picked.
+    pub every: Option<u32>,
+    pub login: Option<Login>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Choice {
     pub color: Option<String>,
     pub shown: Option<bool>,
+    pub reminders: Remind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,16 +89,20 @@ pub struct Cached {
     pub synced: i64,
 }
 
+const ADDED: &str =
+    "SELECT id, name, color, url, sync, username, secret FROM calendar_added ORDER BY added, id";
+
 pub fn added() -> Result<Vec<Added>, String> {
     DB.with("read the calendars", |db| {
-        let mut statement =
-            db.prepare("SELECT id, name, color, url FROM calendar_added ORDER BY added, id")?;
+        let mut statement = db.prepare(ADDED)?;
         let rows = statement.query_map([], |row| {
             Ok(Added {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 color: row.get(2)?,
                 url: row.get(3)?,
+                every: row.get(4)?,
+                login: Login::kept(row.get(5)?, row.get(6)?),
             })
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -85,6 +117,36 @@ pub fn add(name: &str, color: &str, url: &str) -> Result<i64, String> {
         )?;
         Ok::<_, rusqlite::Error>(db.last_insert_rowid())
     })
+}
+
+/// Its color stays as it is.
+pub fn edit(
+    id: i64,
+    name: &str,
+    url: &str,
+    every: Option<u32>,
+    login: Option<&Login>,
+) -> Result<(), String> {
+    let (username, secret) = login.map(Login::to_keep).unwrap_or_default();
+    DB.with("change the calendar", |db| {
+        db.execute(
+            "UPDATE calendar_added
+             SET name = ?2, url = ?3, sync = ?4, username = ?5, secret = ?6 WHERE id = ?1",
+            params![id, name, url, every, username, secret],
+        )
+    })
+    .map(drop)
+}
+
+/// What was fetched of a calendar that now comes from somewhere else.
+pub fn forget_feed(key: &str) -> Result<(), String> {
+    DB.with("forget the saved feed", |db| {
+        db.execute(
+            "DELETE FROM calendar_feed WHERE calendar = ?1",
+            params![key],
+        )
+    })
+    .map(drop)
 }
 
 pub fn remove(id: i64, key: &str) -> Result<(), String> {
@@ -114,13 +176,17 @@ pub fn set_added_color(id: i64, color: &str) -> Result<(), String> {
 
 pub fn choices() -> Result<HashMap<String, Choice>, String> {
     DB.with("read the calendar choices", |db| {
-        let mut statement = db.prepare("SELECT calendar, color, shown FROM calendar_choice")?;
+        let mut statement =
+            db.prepare("SELECT calendar, color, shown, reminders FROM calendar_choice")?;
         let rows = statement.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 Choice {
                     color: row.get(1)?,
                     shown: row.get::<_, Option<i64>>(2)?.map(|shown| shown != 0),
+                    reminders: row
+                        .get::<_, Option<String>>(3)?
+                        .map_or(Remind::Default, |text| Remind::read(&text)),
                 },
             ))
         })?;
@@ -145,6 +211,17 @@ pub fn set_shown(key: &str, shown: bool) -> Result<(), String> {
             "INSERT INTO calendar_choice (calendar, shown) VALUES (?1, ?2)
              ON CONFLICT (calendar) DO UPDATE SET shown = excluded.shown",
             params![key, i64::from(shown)],
+        )
+    })
+    .map(drop)
+}
+
+pub fn set_reminders(key: &str, reminders: &Remind) -> Result<(), String> {
+    DB.with("change the calendar's reminders", |db| {
+        db.execute(
+            "INSERT INTO calendar_choice (calendar, reminders) VALUES (?1, ?2)
+             ON CONFLICT (calendar) DO UPDATE SET reminders = excluded.reminders",
+            params![key, reminders.written()],
         )
     })
     .map(drop)
@@ -215,6 +292,37 @@ pub fn touch(key: &str, synced: i64) -> Result<(), String> {
         db.execute(
             "UPDATE calendar_feed SET synced = ?2 WHERE calendar = ?1",
             params![key, synced],
+        )
+    })
+    .map(drop)
+}
+
+/// Reminders put off, by key, with when each goes off again.
+pub fn snoozed() -> Result<Vec<(i64, String)>, String> {
+    DB.with("read the snoozed reminders", |db| {
+        let mut statement =
+            db.prepare("SELECT until, reminder FROM calendar_snooze ORDER BY until")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+    })
+}
+
+pub fn snooze(reminder: &str, until: i64) -> Result<(), String> {
+    DB.with("keep the snoozed reminder", |db| {
+        db.execute(
+            "INSERT INTO calendar_snooze (reminder, until) VALUES (?1, ?2)
+             ON CONFLICT (reminder) DO UPDATE SET until = excluded.until",
+            params![reminder, until],
+        )
+    })
+    .map(drop)
+}
+
+pub fn unsnooze(reminder: &str) -> Result<(), String> {
+    DB.with("forget the snoozed reminder", |db| {
+        db.execute(
+            "DELETE FROM calendar_snooze WHERE reminder = ?1",
+            params![reminder],
         )
     })
     .map(drop)

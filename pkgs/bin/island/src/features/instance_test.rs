@@ -137,9 +137,50 @@ fn an_event_reaches_the_island_the_feature_finds() {
 fn live_levels_are_kept_and_told() {
     let instance = Rc::new(Instance::new(Probe));
     let mut frontend = Fake::with_islands(1);
+    instance.want_live(true);
     instance.set_live(vec![0.5], &mut frontend);
     assert_eq!(*instance.live.borrow(), [0.5]);
     assert_eq!(frontend.told, ["live"]);
+}
+
+#[test]
+fn levels_no_longer_wanted_are_dropped() {
+    let instance = Rc::new(Instance::new(Probe));
+    let mut frontend = Fake::with_islands(1);
+    instance.want_live(true);
+    assert!(instance.live_wanted.watching());
+    instance.set_live(vec![0.5], &mut frontend);
+    instance.want_live(false);
+    assert!(!instance.live_wanted.watching());
+    instance.set_live(vec![0.7], &mut frontend);
+    assert!(instance.live.borrow().is_empty());
+}
+
+#[test]
+fn battery_alerts_go_on_as_other_features_run() {
+    let running = Features::new(vec![Rc::new(Rc::new(Instance::new(Probe)))]);
+    running.alert_batteries(BatterySettings::default());
+    let kept = running.shared("probe").into_iter().collect();
+    let replaced = running.replaced_by(kept);
+    assert!(replaced.get("probe").is_some());
+    assert!(replaced.alerts.borrow().is_some());
+    assert!(replaced.replaced_by(Vec::new()).get("probe").is_none());
+}
+
+#[test]
+fn a_feature_left_out_is_dropped_and_its_worker_hears_of_it() {
+    let instance = Rc::new(Instance::new(Probe));
+    let stopped = Rc::downgrade(&instance);
+    let (sender, states) = unbounded();
+    let mut arrivals = Arrivals::new();
+    arrivals.push(arriving(&instance, states, Instance::set_state));
+    let running = Features::new(vec![Rc::new(instance)]);
+    drop(running.replaced_by(Vec::new()));
+    drop(running);
+    assert!(stopped.upgrade().is_none());
+    sender.unbounded_send(1).unwrap();
+    assert!(zbus::block_on(arrivals.next()).is_none());
+    assert!(sender.unbounded_send(2).is_err());
 }
 
 #[test]

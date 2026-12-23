@@ -51,12 +51,20 @@
             mascot = "lively";
           };
           clipboard.persist = true;
-          calendar.calendars = [
-            {
-              name = "Proton";
-              urlFile = config.sops.secrets."proton/calendar".path;
-            }
-          ];
+          calendar = {
+            calendars = [
+              {
+                name = "Proton";
+                urlFile = config.sops.secrets."proton/calendar".path;
+              }
+            ];
+            holidays.countries = [ { country = "SE"; } ];
+            reminders.before = [
+              "1w"
+              "1d"
+              "1h"
+            ];
+          };
           gotify = {
             enable = true;
             tokenFile = config.sops.secrets."gotify/token".path;
