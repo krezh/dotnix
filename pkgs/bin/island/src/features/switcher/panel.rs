@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     features::PanelCx,
-    panel::{Block, GalleryCard, GalleryView, Header, Mark, PanelView},
+    panel::{Block, EmptyView, GalleryCard, GalleryView, Header, Mark, PanelView},
     theme::{CRITICAL, app_color},
 };
 
@@ -80,7 +80,11 @@ pub(super) fn panel(previews: &Previews, p: &PanelCx<'_>) -> Option<PanelView> {
         first_row: local.first_row,
         caption_lines: local.caption_lines(&caption),
         caption: caption.into(),
-        empty: "No open windows".into(),
+        empty: EmptyView::new(
+            p.glyph("switcher"),
+            "No open windows",
+            "Windows you open show here.",
+        ),
         on_rows: p.on_local_with::<Switcher, i32>(|_, local, rows| local.scroll(rows)),
         keys: if places > 0 {
             KEYS.iter()

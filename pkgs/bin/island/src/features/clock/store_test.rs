@@ -9,6 +9,7 @@ fn migrations_make_every_table() {
         "calendar_pref",
         "calendar_feed",
         "calendar_snooze",
+        "calendar_reminded",
         "holiday_country",
     ] {
         let found: i64 = db

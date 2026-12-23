@@ -21,6 +21,7 @@ use super::{
 use crate::components::{
     card,
     chart::Phase,
+    empty,
     ledger::Ledger,
     list::ROWS,
     table::{Cell as TableCell, Row as TableRow, Table},
@@ -260,6 +261,9 @@ pub struct Place {
     pub inset: f32,
     /// Moved this far right, such as a card sliding out.
     pub offset: f32,
+    /// Cut off its left and right, what it holds staying where it is, such as a card another is
+    /// sliding off.
+    pub cut: (f32, f32),
     pub y: f32,
     pub height: f32,
     pub opacity: f32,
@@ -295,6 +299,11 @@ pub struct Placed {
     /// While set, it scrolls no further than this, so as this comes down to nothing it eases back
     /// to the top.
     pub rewind: Option<f32>,
+    /// How far past its sides what it scrolls still shows, such as cards sliding off to the
+    /// island's edges.
+    pub aside: f32,
+    /// How far past its edges the shadows of what it scrolls still show.
+    pub spill: f32,
     /// Set for the rows of one list, the hover then gliding from one to the next.
     pub list: Option<Listed>,
     /// Back to front.
@@ -502,13 +511,18 @@ impl Block {
         title: impl Into<SharedString>,
         text: impl Into<SharedString>,
     ) -> Self {
+        Block::Empty(EmptyView::new(glyph, title, text))
+    }
+
+    /// What a panel shows in place of everything it is for, in the room each such panel keeps.
+    pub fn empty_panel(
+        glyph: Option<PathBuf>,
+        title: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+    ) -> Self {
         Block::Empty(EmptyView {
-            tint: None,
-            glyph,
-            title: title.into(),
-            text: text.into(),
-            action: None,
-            height: None,
+            min_width: Some(empty::PANEL_W),
+            ..EmptyView::new(glyph, title, text).high(empty::PANEL_H)
         })
     }
 
@@ -836,6 +850,7 @@ impl Block {
             // Its words wrap, so they decide how many lines it takes.
             Block::Empty(view) => (
                 view.height.map(f32::to_bits),
+                view.min_width.map(f32::to_bits),
                 &view.text,
                 view.action.is_some(),
                 view.glyph.is_some(),

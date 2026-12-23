@@ -205,7 +205,6 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
                 width: FILTER_W,
                 focused: view.focus == Focus::Filter,
                 on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
-                folded: None,
             })],
             ..Default::default()
         },
@@ -217,6 +216,7 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
     }
     let listed = match list.empty {
         Some(empty) => vec![Block::Empty(EmptyView {
+            min_width: None,
             tint: None,
             glyph: None,
             title: empty.into(),

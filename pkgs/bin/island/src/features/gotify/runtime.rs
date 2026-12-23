@@ -17,11 +17,14 @@ use crate::{
         Current, Feature, Feed,
         notice::{self, Post, Reply, Trouble},
     },
-    launch,
+    launch, online, resume,
     supervisor::{self, Ended, Reconnect},
 };
 
 const MOST_POSTED: usize = 50;
+const MOST_CAUGHT_UP: usize = 3;
+const WOKE: Duration = Duration::from_secs(5);
+const OFFLINE: Duration = Duration::from_secs(60);
 /// Opening the notifications asks the server again only this long after it was last asked.
 const LOOKED_AGAIN: Duration = Duration::from_secs(15);
 
@@ -38,6 +41,8 @@ enum WorkerEvent {
     StreamEnded(u64, String),
     /// The settings changed.
     Reloaded,
+    Woke,
+    Online,
 }
 
 #[derive(Clone)]
@@ -66,6 +71,14 @@ pub(super) fn start(feed: Feed<State>) -> Gotify {
         sender.clone(),
         WorkerEvent::Reply,
     );
+    let woke = sender.clone();
+    resume::listen(move || {
+        let _ = woke.send(WorkerEvent::Woke);
+    });
+    let online = sender.clone();
+    online::listen(move || {
+        let _ = online.send(WorkerEvent::Online);
+    });
     let worker_tx = sender.clone();
     let latest = settings.clone();
     feed.supervise(move |feed| run(feed, &latest, &worker_tx, &receiver));
@@ -136,9 +149,17 @@ impl Stream {
             agent.shutdown();
         }
     }
+
+    fn leave(&mut self) {
+        self.stop();
+        self.generation += 1;
+    }
 }
 
 fn trouble(trouble: Option<(&str, String)>) {
+    if trouble.is_some() && !online::now() {
+        return;
+    }
     notice::post(Post::Trouble {
         feature: Gotify::NAME.to_owned(),
         trouble: trouble.map(|(title, detail)| Trouble {
@@ -148,15 +169,22 @@ fn trouble(trouble: Option<(&str, String)>) {
     });
 }
 
-/// The server lists its newest first.
+/// The oldest first, though the server lists its newest first.
 fn newest_unknown<'a>(
     entries: &'a [Entry],
     known: &HashMap<u64, Option<String>>,
-) -> impl Iterator<Item = &'a Entry> {
-    entries
+) -> Vec<&'a Entry> {
+    let mut unknown: Vec<&Entry> = entries
         .iter()
         .filter(|entry| !known.contains_key(&entry.id))
         .take(MOST_POSTED)
+        .collect();
+    unknown.reverse();
+    unknown
+}
+
+const fn quiet(first: bool, critical: bool, unknown: usize) -> bool {
+    first || (!critical && unknown > MOST_CAUGHT_UP)
 }
 
 /// What the worker knows of the server.
@@ -169,6 +197,7 @@ struct Server {
     /// Each message on the server, by id, with where clicking it goes.
     messages: HashMap<u64, Option<String>>,
     synced: Option<Instant>,
+    heard: bool,
 }
 
 impl Server {
@@ -232,8 +261,11 @@ impl Server {
         let known = std::mem::replace(&mut self.messages, messages);
         state.messages = self.messages.len();
         let gone = known.keys().any(|id| !self.messages.contains_key(id));
-        for entry in newest_unknown(&entries, &known) {
-            notice::post(Post::Show(entry.notice(true)));
+        let first = !std::mem::replace(&mut self.heard, true);
+        let unknown = newest_unknown(&entries, &known);
+        for entry in &unknown {
+            let quiet = quiet(first, entry.critical(), unknown.len());
+            notice::post(Post::Show(entry.notice(quiet)));
         }
         if gone {
             notice::post(Post::Keep {
@@ -244,6 +276,9 @@ impl Server {
     }
 
     fn arrived(&mut self, raw: RawMessage, state: &mut State) {
+        if self.messages.contains_key(&raw.id) {
+            return;
+        }
         if raw.priority < self.settings.min_priority {
             debug!(
                 id = raw.id,
@@ -393,6 +428,7 @@ fn run(
             apps,
             messages,
             synced: None,
+            heard: false,
         };
         let ended = follow(feed, &mut server, &mut stream, sender, receiver);
         stream.stop();
@@ -458,6 +494,19 @@ fn follow(
         };
         match event {
             WorkerEvent::Reloaded => return None,
+            WorkerEvent::Woke => {
+                if !stream.connecting {
+                    stream.leave();
+                    reconnect_at = Some(Instant::now() + WOKE);
+                }
+                continue;
+            }
+            WorkerEvent::Online => {
+                if reconnect_at.is_some() {
+                    reconnect_at = Some(Instant::now());
+                }
+                continue;
+            }
             WorkerEvent::Request(Request::Refresh) => {
                 server.sync(&mut state, true);
                 if !state.connected && !stream.connecting {
@@ -479,12 +528,22 @@ fn follow(
                 state.connected = true;
                 state.error = None;
                 trouble(None);
+                server.sync(&mut state, false);
             }
             WorkerEvent::Arrived(epoch, raw) if epoch == stream.generation => {
                 server.arrived(raw, &mut state);
             }
             WorkerEvent::StreamEnded(epoch, reason) if epoch == stream.generation => {
-                warn!(cause = reason, "Gotify stream ended, reconnecting");
+                let wait = if online::now() {
+                    warn!(cause = reason, "Gotify stream ended, reconnecting");
+                    pace.delay(stream.started)
+                } else {
+                    debug!(
+                        cause = reason,
+                        "Gotify stream ended, waiting for the network"
+                    );
+                    OFFLINE
+                };
                 trouble(Some((
                     "disconnected",
                     format!("{} · reconnecting", endpoint.authority),
@@ -493,7 +552,7 @@ fn follow(
                 stream.agent = None;
                 state.connected = false;
                 state.error = Some(reason);
-                reconnect_at = Some(Instant::now() + pace.delay(stream.started));
+                reconnect_at = Some(Instant::now() + wait);
             }
             // One given up on while it was still connecting.
             WorkerEvent::Connected(_, agent) => {

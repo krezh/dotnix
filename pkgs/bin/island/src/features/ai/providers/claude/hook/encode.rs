@@ -10,7 +10,15 @@ use crate::features::ai::sessions::{
 pub fn answer(request: &Request, answer: &Answer) -> String {
     let output = match (&request.ask, answer) {
         (_, Answer::Terminal) => return String::new(),
-        (Ask::Permission { suggestion, .. }, Answer::Allow | Answer::Always | Answer::Deny) => {
+        (
+            Ask::Permission {
+                tool,
+                input,
+                suggestion,
+                ..
+            },
+            Answer::Allow | Answer::Always | Answer::Deny,
+        ) => {
             let mut decision = Map::new();
             let behavior = if *answer == Answer::Deny {
                 "deny"
@@ -18,6 +26,9 @@ pub fn answer(request: &Request, answer: &Answer) -> String {
                 "allow"
             };
             decision.insert("behavior".to_owned(), behavior.into());
+            if *answer != Answer::Deny && tool == "ExitPlanMode" {
+                decision.insert("updatedInput".to_owned(), input.clone());
+            }
             match answer {
                 Answer::Always => {
                     if let Some(rule) = suggestion.as_ref().filter(|rule| always(rule).is_some()) {

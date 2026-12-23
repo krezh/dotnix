@@ -13,7 +13,7 @@ use super::{
     motion::Motion,
     search::{self, Found},
     soon,
-    state::{Calendar, Own, Source, State},
+    state::{Calendar, Check, Fault, Own, Source, State},
 };
 use crate::{
     features, palette, time,
@@ -109,6 +109,8 @@ pub struct View {
     pub country: String,
     pub color: Option<&'static str>,
     pub field: Field,
+    /// Typed in since they were last sent.
+    pub retyped: Vec<Field>,
     /// What is typed to change a calendar, kept until its form has folded away.
     pub form: Option<Form>,
     pub editing: bool,
@@ -140,6 +142,7 @@ impl Default for View {
             country: String::new(),
             color: None,
             field: Field::None,
+            retyped: Vec::new(),
             form: None,
             editing: false,
             pasted: 0,
@@ -181,7 +184,7 @@ pub fn cell(day: NaiveDate, offset: i32, week_start: Weekday) -> Option<(f32, f3
     let index = (day - start).num_days();
     (0..42)
         .contains(&index)
-        .then(|| ((index % 7) as f32, (index / 7) as f32))
+        .then_some(((index % 7) as f32, (index / 7) as f32))
 }
 
 impl View {
@@ -526,6 +529,18 @@ impl View {
         }
     }
 
+    /// What is typed in changed, so what was wrong with it no longer is.
+    pub fn retype(&mut self) {
+        if !self.retyped.contains(&self.field) {
+            self.retyped.push(self.field);
+        }
+    }
+
+    /// Whether `field` still holds what `check` turned down for `fault`.
+    pub fn wrong(&self, field: Field, fault: Fault, check: &Check) -> bool {
+        check.fault == Some(fault) && !self.retyped.contains(&field)
+    }
+
     pub fn country_added(&mut self, code: &str) {
         self.country.clear();
         self.close_add();
@@ -559,6 +574,7 @@ impl View {
             return;
         }
         self.pasted = *number;
+        self.retype();
         let text = text.trim();
         let line = text.replace('\n', " ");
         match self.field {

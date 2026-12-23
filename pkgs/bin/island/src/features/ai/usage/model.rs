@@ -2,14 +2,17 @@ use std::{collections::HashMap, sync::Arc};
 
 use chrono::{Local, TimeZone, Timelike};
 
-use super::{forecast, format};
+use super::{forecast, format, history::SAME_WINDOW_MS};
 use crate::features::ai::{
     mascot::Feeling,
     providers::claude::hook::Reading,
     settings::Settings,
     state::{Freshness, Issue, Limit, Provider, Severity, Source, SourceReport, State},
 };
-use crate::units::plural;
+use crate::{time, units::plural};
+
+const LIVE_FOR_MS: i64 = 30 * 60 * 1000;
+const MOST_SESSIONS: usize = 64;
 
 /// A status line reading as its bar shows it: rounded, so a window it shows as full is used up
 /// here as well.
@@ -18,11 +21,16 @@ fn live_used(reading: &Reading) -> f64 {
     if used.round() >= 100.0 { 100.0 } else { used }
 }
 
+fn same_window(heard: Option<i64>, known: Option<i64>) -> Option<bool> {
+    Some((heard? - known?).abs() < SAME_WINDOW_MS)
+}
+
 /// Claude's numbers as Claude Code's status line reads them, laid over the usage API's last
 /// reading, which names the account and its other limits. Nothing while there is no such reading
 /// yet, or more than one Claude account to choose between. A reading whose reset has passed is
 /// from before it, as the status line repeats its last one until Claude Code asks again, so it is
-/// left out.
+/// left out; so is one lower than what is known of the same window, as only an idle session still
+/// has it.
 pub(in crate::features::ai) fn status_line(
     state: &State,
     readings: &[Reading],
@@ -41,6 +49,7 @@ pub(in crate::features::ai) fn status_line(
         return None;
     }
     let mut provider = known.clone();
+    let mut moved = false;
     for reading in readings {
         let Some(limit) = provider
             .limits
@@ -49,7 +58,14 @@ pub(in crate::features::ai) fn status_line(
         else {
             continue;
         };
-        limit.used = live_used(reading);
+        let used = live_used(reading);
+        if same_window(reading.resets_at, limit.resets_at) == Some(true) && limit.used - used > 1.0
+        {
+            continue;
+        }
+        moved = true;
+        limit.live_at = Some(now);
+        limit.used = used;
         limit.remaining = 100.0 - limit.used;
         if reading.resets_at.is_some() {
             limit.resets_at = reading.resets_at;
@@ -61,12 +77,38 @@ pub(in crate::features::ai) fn status_line(
         };
         limit.exhausts_at = None;
     }
-    provider.fetched_at = now;
-    provider.freshness = Freshness::Fresh;
+    if !moved {
+        return None;
+    }
+    let verified = provider
+        .limits
+        .iter()
+        .all(|limit| provider.freshness_of(limit).is_fresh());
+    let issues = state
+        .issues
+        .iter()
+        .filter(|issue| !verified && issue.source == Source::Claude)
+        .cloned()
+        .collect();
     Some(SourceReport {
         providers: vec![provider],
-        issues: Vec::new(),
+        issues,
     })
+}
+
+pub(in crate::features::ai) fn news(
+    said: &mut HashMap<String, Vec<Reading>>,
+    session: String,
+    readings: Vec<Reading>,
+) -> Vec<Reading> {
+    if said.len() >= MOST_SESSIONS && !said.contains_key(&session) {
+        said.clear();
+    }
+    let before = said.insert(session, readings.clone()).unwrap_or_default();
+    readings
+        .into_iter()
+        .filter(|reading| !before.contains(reading))
+        .collect()
 }
 
 /// Keeps the status line's reading of a window over the usage API's when both are of the same
@@ -80,10 +122,7 @@ pub(in crate::features::ai) fn keep_live(report: &mut SourceReport, live: &[Read
         let Some(reading) = live.iter().find(|reading| reading.id == limit.id) else {
             continue;
         };
-        let same_window = match (reading.resets_at, limit.resets_at) {
-            (Some(heard), Some(fetched)) => (heard - fetched).abs() < 60_000,
-            _ => true,
-        };
+        let same_window = same_window(reading.resets_at, limit.resets_at).unwrap_or(true);
         let used = live_used(reading);
         if same_window && limit.used > used && limit.used - used <= 1.0 {
             limit.used = used;
@@ -280,6 +319,7 @@ impl Tracker {
         result: Result<SourceReport, String>,
         settings: &Settings,
     ) -> Vec<Notice> {
+        let now = time::now_ms();
         let issues = Arc::make_mut(&mut state.issues);
         issues.retain(|issue| issue.source != source);
         let mut report = match result {
@@ -290,6 +330,9 @@ impl Tracker {
                     .filter(|provider| provider.source == source)
                 {
                     provider.freshness = Freshness::Stale;
+                    for limit in &mut provider.limits {
+                        limit.live_at = limit.live_at.filter(|at| now - at < LIVE_FOR_MS);
+                    }
                 }
                 issues.push(Issue {
                     source,
@@ -326,43 +369,46 @@ impl Tracker {
             provider.limits.retain(|limit| {
                 !settings.is_limit_disabled(source, &provider.provider_id, &limit.id)
             });
-            if provider.freshness.is_fresh() {
-                for limit in &mut provider.limits {
-                    let readings = state
-                        .windows
-                        .iter()
-                        .find(|window| window.provider == provider.id && window.limit == limit.id)
-                        .map_or(&[][..], |window| &window.samples[..]);
-                    project(limit, provider.fetched_at, readings, settings);
+            let (freshness, fetched_at) = (provider.freshness, provider.fetched_at);
+            for limit in &mut provider.limits {
+                if limit.live_at.is_none() && !freshness.is_fresh() {
+                    continue;
                 }
+                let readings = state
+                    .windows
+                    .iter()
+                    .find(|window| window.provider == provider.id && window.limit == limit.id)
+                    .map_or(&[][..], |window| &window.samples[..]);
+                let read_at = limit.live_at.unwrap_or(fetched_at);
+                project(limit, read_at, readings, settings);
             }
             for limit in &provider.limits {
                 let key = (source, provider.id.clone(), limit.id.clone());
-                if settings.alerts.notifications && provider.freshness.is_fresh() {
-                    if let Some(before) = self
+                let freshness = provider.freshness_of(limit);
+                if settings.alerts.notifications
+                    && freshness.is_fresh()
+                    && let Some(before) = self
                         .previous
                         .get(&key)
                         .filter(|before| **before != limit.severity)
-                    {
-                        if let Some(notice) = notice(provider, limit, *before) {
-                            notices.push(notice);
-                        }
-                    }
+                    && let Some(notice) = notice(provider, limit, *before)
+                {
+                    notices.push(notice);
                 }
-                if provider.freshness != Freshness::Cached {
+                if freshness != Freshness::Cached {
                     next.insert(key, limit.severity);
                 }
             }
             let credit_key = (source, provider.id.clone());
             let count = provider.credits.as_ref().map_or(0, |credits| credits.count);
-            if settings.alerts.notifications && provider.freshness.is_fresh() {
-                if let Some(notice) = self
+            if settings.alerts.notifications
+                && provider.freshness.is_fresh()
+                && let Some(notice) = self
                     .previous_credits
                     .get(&credit_key)
                     .and_then(|&before| credit_notice(provider, count, before))
-                {
-                    notices.push(notice);
-                }
+            {
+                notices.push(notice);
             }
             if provider.freshness != Freshness::Cached {
                 next_credits.insert(credit_key, count);

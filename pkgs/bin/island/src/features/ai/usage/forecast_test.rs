@@ -20,6 +20,7 @@ fn limit(used: f64, start: i64, duration: i64) -> Limit {
         severity: Severity::Ok,
         exhausts_at: None,
         expected: None,
+        live_at: None,
     }
 }
 
@@ -68,6 +69,20 @@ fn a_recent_burst_raises_the_forecast() {
     )
     .unwrap();
     assert!(burst.expected > quiet.expected);
+}
+
+#[test]
+fn a_percent_soon_after_a_pause_is_no_rush() {
+    let window = 5 * HOUR_MS;
+    let now = MONDAY + 3 * HOUR_MS;
+    let quiet = forecast(&limit(30.0, MONDAY, window), &[], now, hour);
+    let resumed = forecast(
+        &limit(30.0, MONDAY, window),
+        &[(now - 20_000, 29.0)],
+        now,
+        hour,
+    );
+    assert_eq!(resumed, quiet);
 }
 
 #[test]

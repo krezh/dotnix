@@ -42,6 +42,8 @@ in
         wireless.enable = lib.mkForce false;
       };
 
+      catppuccin.plymouth.enable = false;
+
       # Boot configuration
       boot = {
         plymouth.enable = true;

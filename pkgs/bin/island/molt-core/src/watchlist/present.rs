@@ -23,6 +23,7 @@ pub struct WatchlistView {
     pub track_placeholder: &'static str,
     pub track: String,
     pub track_enabled: bool,
+    pub track_wrong: bool,
     pub detail: Option<Detail>,
     /// In place of the detail when nothing is picked.
     pub nothing: &'static str,
@@ -226,6 +227,7 @@ pub fn view(screen: &Watchlist) -> WatchlistView {
         track_placeholder: "Paste PR URL or #number…",
         track: screen.track.clone(),
         track_enabled: !screen.tracking && !screen.track.trim().is_empty(),
+        track_wrong: screen.track_wrong,
         detail: screen.current().map(detail),
         nothing: "Select a pull request from the list, or track a new PR using the input above.",
         status: screen.status.clone(),

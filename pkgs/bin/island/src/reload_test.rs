@@ -63,6 +63,24 @@ fn a_config_that_is_wrong_names_its_file() {
 }
 
 #[test]
+fn starting_goes_without_what_is_wrong_and_keeps_the_flags() {
+    let file = File::new(
+        "salvaged",
+        "[appearance]\nradius = 10\nopacity = 0.5\n[features.battery]\nlow = 5\ncritical = 10",
+    );
+    let source = Source {
+        radius: Some(20.0),
+        ..file.source()
+    };
+    let (config, mistakes) = source.salvage();
+    assert_eq!(config.appearance.radius, 20.0);
+    assert_eq!(config.appearance.opacity, 0.5);
+    assert_eq!(mistakes.len(), 1);
+    fs::write(&file.0, "[appearance]\nopacity = 0.7").unwrap();
+    assert!(source.salvage().1.is_empty());
+}
+
+#[test]
 fn only_features_whose_settings_changed_are_named() {
     let loaded = loaded(
         "[bar]\nspacing = 4\n[features.disk]\nlow_gib = 5\n[features.clock]\n[features.idle]",

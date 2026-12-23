@@ -1,4 +1,4 @@
-//! The bar, a menu hanging from it and a chain of droplets splitting off one of its ends, as one
+//! The bar, a menu hanging from it and droplets splitting off its ends, as one
 //! surface, blended like liquid where they meet.
 
 use crate::stage::COLLAPSED_H;
@@ -12,7 +12,7 @@ const WAIST_RADIUS: f32 = 30.0;
 const WAIST_BLEND: f32 = 7.0;
 const THREAD_BLEND: f32 = 6.0;
 /// The most droplets out at once; the shader takes this many.
-pub const MAX_DROPS: usize = 4;
+pub const MAX_DROPS: usize = 6;
 
 /// What hangs from the bar, and how softly the two blend.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

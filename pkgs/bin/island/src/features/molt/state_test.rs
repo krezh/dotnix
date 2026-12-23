@@ -1,4 +1,11 @@
-use super::{Report, Updates};
+use std::sync::Arc;
+
+use molt_core::{
+    protocol::ActivationMode,
+    report::flow::{Msg, Review},
+};
+
+use super::{Report, Updates, changing};
 
 /// A report as island's cache keeps it, in the shape `molt check --json` printed, trimmed to one
 /// commit.
@@ -28,4 +35,46 @@ fn sums_up_incoming_changes_and_ready_prs() {
     );
     report.incoming = 0;
     assert_eq!(updates(&report).summary(), "1 watched PR ready");
+}
+
+fn reviewed() -> Updates {
+    let report = serde_json::from_value(serde_json::json!({
+        "target": "NixOs",
+        "flake": "host",
+        "flake_dir": "/home/user/flake",
+        "baseline": "/run/current-system",
+        "profile": "/nix/var/nix/profiles/system-1-link",
+        "output": "/nix/store/new-system",
+        "changes": [],
+        "paths": null,
+        "sizes": null,
+        "operational_impact": { "Ok": [] },
+        "config": { "Ok": { "changes": [], "store_path_only": [] } },
+        "built_in": null,
+        "warnings": []
+    }))
+    .unwrap();
+    Updates {
+        review: Some(Arc::new(Review::open(report, Vec::new()))),
+        ..Updates::default()
+    }
+}
+
+#[test]
+fn a_reviewed_build_is_forgotten_unless_it_is_being_switched_to() {
+    let mut state = reviewed();
+    state.forget_review();
+    assert!(state.review.is_none());
+
+    let mut state = reviewed();
+    if let Some(review) = changing(&mut state.review) {
+        review.cross_host = false;
+        assert!(
+            review
+                .update(Msg::Activate(ActivationMode::Switch))
+                .is_some()
+        );
+    }
+    state.forget_review();
+    assert!(state.review.is_some());
 }

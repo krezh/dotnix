@@ -112,6 +112,8 @@ pub struct Drawn {
     pub icons: Option<(String, Vec<MenuIcon>)>,
     /// A drop below it, with its middle across the widget.
     pub drip: Option<(f32, Drip)>,
+    /// The line round its droplet's edge.
+    pub rim: Option<(u32, f32)>,
     /// Its icons and texts, for the lock screen to take them along.
     pub pieces: Vec<Piece>,
     /// Where the first flowing part ends (sprite count, right edge) when there are several.
@@ -261,6 +263,7 @@ impl Layout<'_> {
         };
         let mut drawn = Drawn {
             width: self.widget_width(widget, style),
+            rim: widget.rim,
             ..Drawn::default()
         };
         self.place(widget, 0.0, style, &mut drawn);

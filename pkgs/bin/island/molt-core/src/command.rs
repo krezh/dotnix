@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,16 +34,9 @@ pub struct OutputLimits {
 }
 
 #[derive(Clone, Copy)]
-pub struct CommandInput<'a> {
-    pub bytes: &'a [u8],
-    pub limits: OutputLimits,
-}
-
-#[derive(Clone, Copy)]
-struct RunOptions<'a> {
+struct RunOptions {
     timeout: Duration,
     limits: OutputLimits,
-    input: Option<&'a [u8]>,
 }
 
 pub fn run(
@@ -55,63 +48,67 @@ pub fn run(
     stderr_line: impl FnMut(&str),
     error_detail: impl FnOnce(&[u8]) -> String,
 ) -> Result<Output, String> {
-    run_inner(
+    let ended = run_inner(
         command,
         name,
         cancellation,
-        RunOptions {
-            timeout,
-            limits,
-            input: None,
-        },
+        RunOptions { timeout, limits },
         stderr_line,
-        error_detail,
-    )
+    )?;
+    succeeded(ended, name, limits, error_detail)
 }
 
-pub fn run_with_input(
+pub fn run_to_exit(
     command: &mut Command,
     name: &str,
     cancellation: &AtomicBool,
     timeout: Duration,
-    input: CommandInput<'_>,
-    stderr_line: impl FnMut(&str),
-    error_detail: impl FnOnce(&[u8]) -> String,
+    limits: OutputLimits,
 ) -> Result<Output, String> {
     run_inner(
         command,
         name,
         cancellation,
-        RunOptions {
-            timeout,
-            limits: input.limits,
-            input: Some(input.bytes),
-        },
-        stderr_line,
-        error_detail,
+        RunOptions { timeout, limits },
+        |_| {},
     )
+    .map(|(output, _)| output)
+}
+
+fn succeeded(
+    (output, exceeded): (Output, bool),
+    name: &str,
+    limits: OutputLimits,
+    error_detail: impl FnOnce(&[u8]) -> String,
+) -> Result<Output, String> {
+    if !output.status.success() {
+        let detail = if output.stderr.is_empty() {
+            &output.stdout
+        } else {
+            &output.stderr
+        };
+        Err(format!("{name} failed:\n{}", error_detail(detail)))
+    } else if exceeded {
+        Err(format!(
+            "{name} stdout exceeded the {}-byte limit",
+            limits.stdout
+        ))
+    } else {
+        Ok(output)
+    }
 }
 
 fn run_inner(
     command: &mut Command,
     name: &str,
     cancellation: &AtomicBool,
-    options: RunOptions<'_>,
+    options: RunOptions,
     mut stderr_line: impl FnMut(&str),
-    error_detail: impl FnOnce(&[u8]) -> String,
-) -> Result<Output, String> {
-    let RunOptions {
-        timeout,
-        limits,
-        input,
-    } = options;
+) -> Result<(Output, bool), String> {
+    let RunOptions { timeout, limits } = options;
     command
         .process_group(0)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command
@@ -130,13 +127,6 @@ fn run_inner(
     let (line_sender, line_receiver) = mpsc::channel();
     let stderr_limit = limits.stderr;
     let stderr_reader = thread::spawn(move || read_stderr(stderr, line_sender, stderr_limit));
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().ok_or("failed to open command stdin")?;
-        if let Err(error) = stdin.write_all(input) {
-            terminate_and_discard(child, stdout_reader, stderr_reader);
-            return Err(format!("failed to write {name} stdin: {error}"));
-        }
-    }
 
     let started = Instant::now();
     let mut leader_exited = false;
@@ -203,21 +193,7 @@ fn run_inner(
         stdout,
         stderr,
     };
-    if !output.status.success() {
-        let detail = if output.stderr.is_empty() {
-            &output.stdout
-        } else {
-            &output.stderr
-        };
-        Err(format!("{name} failed:\n{}", error_detail(detail)))
-    } else if exceeded {
-        Err(format!(
-            "{name} stdout exceeded the {}-byte limit",
-            limits.stdout
-        ))
-    } else {
-        Ok(output)
-    }
+    Ok((output, exceeded))
 }
 
 /// Output as a terminal would have shown it: each `\r` returns to the start of its line, so what

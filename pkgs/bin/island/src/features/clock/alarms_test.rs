@@ -66,14 +66,14 @@ fn reads_instants() {
 }
 
 #[test]
-fn leaves_out_none_and_unreadable_ones() {
-    assert!(
+fn leaves_out_unreadable_ones_and_knows_none() {
+    assert_eq!(
         triggers(&[
             "ACTION:NONE\nTRIGGER;VALUE=DATE-TIME:19760401T005545Z",
             "ACTION:DISPLAY\nTRIGGER:soon",
             "ACTION:DISPLAY",
-        ])
-        .is_empty()
+        ]),
+        [Trigger::Never]
     );
 }
 

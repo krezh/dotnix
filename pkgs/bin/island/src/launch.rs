@@ -122,7 +122,7 @@ fn transient_unit(launch: &Launch, program: &Path) -> zbus::Result<String> {
     let exec_start = vec![(
         program.to_string_lossy().into_owned(),
         launch.argv.clone(),
-        false,
+        vec!["no-env-expand"],
     )];
     let directory = launch.directory.as_ref().map_or_else(
         || "~".to_owned(),
@@ -137,7 +137,7 @@ fn transient_unit(launch: &Launch, program: &Path) -> zbus::Result<String> {
         ("CollectMode", Variant::from("inactive-or-failed")),
         ("WorkingDirectory", Variant::from(directory)),
         ("Environment", Variant::from(environment)),
-        ("ExecStart", Variant::from(exec_start)),
+        ("ExecStartEx", Variant::from(exec_start)),
     ];
     let auxiliary: Vec<(&str, Vec<(&str, Variant)>)> = Vec::new();
     let unit = unit_name(&launch.id);

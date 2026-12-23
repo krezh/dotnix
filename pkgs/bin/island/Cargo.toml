@@ -21,7 +21,6 @@ wayland-backend = { version = "0.3", features = ["client_system", "dlopen", "rwh
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
-wayland-sys = { version = "0.31", features = ["client", "dlopen"] }
 zbus = "6"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 libc = "0.2"
@@ -76,3 +75,13 @@ strip = true
 
 [dev-dependencies]
 naga = { version = "31.0.0", features = ["wgsl-in"] }
+
+[workspace.lints.clippy]
+large_enum_variant = "allow"
+mod_module_files = "warn"
+too_many_arguments = "allow"
+type_complexity = "allow"
+wrong_self_convention = "allow"
+
+[lints]
+workspace = true

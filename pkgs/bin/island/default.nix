@@ -124,5 +124,15 @@ let
       '';
     }
   );
+
+  clippy = pkgs.craneLib.cargoClippy (
+    removeAttrs args [
+      "postInstall"
+      "postFixup"
+    ]
+    // {
+      cargoClippyExtraArgs = "--workspace --all-targets -- --deny warnings";
+    }
+  );
 in
-pkgs.craneLib.buildPackage (args // { passthru = { inherit tracy; }; })
+pkgs.craneLib.buildPackage (args // { passthru = { inherit clippy tracy; }; })

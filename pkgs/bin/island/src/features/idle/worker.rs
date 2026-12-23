@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::{
     bus::{self, Served},
@@ -40,21 +40,21 @@ fn screens(on: bool) {
     }
 }
 
-fn take(step: Step, grace: Duration) {
+fn take(step: Step, grace: Duration, heard: &Sender<Heard>) {
     info!(step = step.label(), "nothing was touched");
     match step {
         Step::Screensaver => reap("screensaver", screensaver::start()),
         Step::Lock => reap("lock", lock::start_idle(grace)),
         Step::ScreensOff => screens(false),
-        Step::Suspend => system::suspend(),
+        Step::Suspend => system::suspend(heard.clone()),
     }
 }
 
-fn act(done: Do, watcher: &Watcher, grace: Duration) {
+fn act(done: Do, watcher: &Watcher, grace: Duration, heard: &Sender<Heard>) {
     match done {
         Do::Arm(steps) => watcher.order(Order::Arm(steps)),
         Do::Disarm => watcher.order(Order::Disarm),
-        Do::Take(step) => take(step, grace),
+        Do::Take(step) => take(step, grace, heard),
         Do::Lock => reap("lock", lock::start_idle(Duration::ZERO)),
         Do::ScreensOn => {
             watcher.order(Order::StopTouch);
@@ -84,6 +84,7 @@ pub fn start(feed: Feed<State>, mut settings: Settings) -> Result<Sender<Heard>,
     let mut served = bus::serve(heard.clone())?;
     system::listen(&heard);
     held::listen(heard.clone());
+    let asker = heard.clone();
     supervisor::spawn("island-idle", move || {
         let mut plan = Plan::new(settings.steps());
         let mut shown = state(&plan, &settings, &served);
@@ -91,7 +92,7 @@ pub fn start(feed: Feed<State>, mut settings: Settings) -> Result<Sender<Heard>,
             return;
         }
         for done in plan.start() {
-            act(done, &watcher, settings.grace());
+            act(done, &watcher, settings.grace(), &asker);
         }
         for heard in hearing {
             if let Heard::Settings(new) = &heard {
@@ -102,20 +103,23 @@ pub fn start(feed: Feed<State>, mut settings: Settings) -> Result<Sender<Heard>,
                 }
                 settings = new.clone();
             }
+            if matches!(heard, Heard::Answering) {
+                served.unheard = None;
+            }
             for done in plan.hear(heard) {
-                act(done, &watcher, settings.grace());
+                act(done, &watcher, settings.grace(), &asker);
             }
             let now = state(&plan, &settings, &served);
             if now != shown {
                 if now.awake.is_empty() && !shown.awake.is_empty() {
-                    info!("nothing keeps the screen awake any more");
+                    debug!("nothing keeps the screen awake any more");
                 }
                 for awake in now
                     .awake
                     .iter()
                     .filter(|awake| !shown.awake.contains(awake))
                 {
-                    info!(who = awake.who, why = awake.why, "kept awake");
+                    debug!(who = awake.who, why = awake.why, "kept awake");
                 }
                 shown = now;
                 if !feed.publish(shown.clone()) {

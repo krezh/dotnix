@@ -164,6 +164,13 @@ fn push(found: &mut Session, verb: String, target: String, state: StepState, liv
     trim(found);
 }
 
+const INTERRUPTED: &str = "Interrupted";
+const FAILED: &str = "Stopped by an error";
+
+pub fn halted(session: &Session) -> bool {
+    session.activity == Activity::Idle && [INTERRUPTED, FAILED].contains(&session.doing.as_str())
+}
+
 /// Applies one hook to what is known of the sessions.
 pub fn apply(sessions: &mut Vec<Session>, hook: &Hook, now: i64) {
     match hook {
@@ -172,16 +179,23 @@ pub fn apply(sessions: &mut Vec<Session>, hook: &Hook, now: i64) {
             return;
         }
         Hook::Usage { .. } => return,
+        Hook::Stop { from, .. }
+        | Hook::Tool {
+            from, done: true, ..
+        } if !sessions.iter().any(|known| known.id == from.session) => {
+            return;
+        }
         _ => {}
     }
     let found = session(sessions, hook.from(), now);
     // The hooks name the model only on a fresh start; the transcript names it on every reply,
     // including after a switch of model.
     let transcript = &hook.from().transcript;
-    if (found.model.is_empty() || matches!(hook, Hook::Stop { .. })) && !transcript.is_empty() {
-        if let Some(model) = super::transcript::model(transcript) {
-            found.model = model;
-        }
+    if (found.model.is_empty() || matches!(hook, Hook::Stop { .. }))
+        && !transcript.is_empty()
+        && let Some(model) = super::transcript::model(transcript)
+    {
+        found.model = model;
     }
     match hook {
         Hook::Start { model, .. } => {
@@ -257,6 +271,24 @@ pub fn apply(sessions: &mut Vec<Session>, hook: &Hook, now: i64) {
             let exchange = current(found);
             exchange.reply.clone_from(reply);
             exchange.reply_seq = seq;
+            for step in &mut exchange.steps {
+                step.state = StepState::Done;
+            }
+        }
+        Hook::Halt { error, .. } => {
+            found.activity = Activity::Idle;
+            found.doing = if error.is_empty() {
+                INTERRUPTED
+            } else {
+                FAILED
+            }
+            .to_owned();
+            let seq = next_seq(found);
+            let exchange = current(found);
+            if !error.is_empty() {
+                exchange.reply.clone_from(error);
+                exchange.reply_seq = seq;
+            }
             for step in &mut exchange.steps {
                 step.state = StepState::Done;
             }

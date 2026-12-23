@@ -340,3 +340,20 @@ fn the_fields_for_signing_in_follow_the_choice() {
     view.next_field(false);
     assert_eq!(view.field, Field::EditName);
 }
+
+#[test]
+fn a_link_turned_down_is_wrong_until_it_is_typed_in() {
+    let mut view = View {
+        field: Field::Link,
+        ..View::default()
+    };
+    let mut adding = Check::default();
+    adding.fail(Some(Fault::Link), "it is not a calendar".to_owned());
+    assert!(view.wrong(Field::Link, Fault::Link, &adding));
+    assert!(!view.wrong(Field::Secret, Fault::Secret, &adding));
+    view.retype();
+    assert!(!view.wrong(Field::Link, Fault::Link, &adding));
+    view.retyped.clear();
+    adding.start();
+    assert!(!view.wrong(Field::Link, Fault::Link, &adding));
+}

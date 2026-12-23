@@ -6,7 +6,10 @@ use std::{
 };
 
 pub use super::converse::Backend;
-use super::converse::{self, Running, Streamed};
+use super::{
+    converse::{self, Running, Streamed, Which},
+    kept::Kept,
+};
 use crate::{
     features::ai::settings::{AgySettings, ClaudeSettings},
     launch::{self, Launch},
@@ -171,6 +174,7 @@ pub struct Chat {
 #[derive(Default)]
 pub struct Conversation {
     session: Option<(Backend, String)>,
+    kept: Kept,
     /// Counts each process started, so what a stopped one still sends is ignored.
     run: u64,
     running: Option<Running>,
@@ -270,52 +274,29 @@ pub fn effort_index(level: &str) -> usize {
 }
 
 impl Conversation {
+    pub fn open(path: Option<PathBuf>, programs: Programs<'_>) -> Self {
+        let mut conversation = Self {
+            kept: Kept::open(path),
+            ..Self::default()
+        };
+        conversation.forget(programs);
+        conversation
+    }
+
+    fn forget(&mut self, programs: Programs<'_>) {
+        self.session = None;
+        for (backend, session) in self.kept.take() {
+            converse::forget(backend, programs.for_backend(backend), &folder(), &session);
+        }
+    }
+
     /// `each` gets what streams back, with the run it belongs to.
     pub fn send(
         &mut self,
         chat: &mut Chat,
         programs: Programs<'_>,
         text: String,
-        each: impl Fn(u64, Streamed) + Send + 'static,
-    ) {
-        let asked = text.clone();
-        self.send_as(chat, programs, text, &asked, each);
-    }
-
-    /// Asks your question at `index` again as `text`, dropping it and everything after it.
-    /// Neither backend can truncate a saved session, so this starts a new one with earlier turns
-    /// written into the question.
-    pub fn edit(
-        &mut self,
-        chat: &mut Chat,
-        programs: Programs<'_>,
-        index: usize,
-        text: String,
-        each: impl Fn(u64, Streamed) + Send + 'static,
-    ) {
-        if chat.busy
-            || text.trim().is_empty()
-            || !chat.lines.get(index).is_some_and(|line| line.mine)
-        {
-            return;
-        }
-        chat.lines.truncate(index);
-        self.end();
-        if let Some((backend, session)) = self.session.take() {
-            converse::forget(backend, programs.for_backend(backend), &folder(), &session);
-        }
-        let asked = carried(&chat.lines, &text);
-        self.send_as(chat, programs, text, &asked, each);
-    }
-
-    /// Shows `text` as your question and sends `asked` to the selected model's backend.
-    fn send_as(
-        &mut self,
-        chat: &mut Chat,
-        programs: Programs<'_>,
-        text: String,
-        asked: &str,
-        each: impl Fn(u64, Streamed) + Send + 'static,
+        each: impl Fn(u64, Streamed) + Send + Sync + 'static,
     ) {
         if chat.busy || text.trim().is_empty() {
             return;
@@ -323,21 +304,19 @@ impl Conversation {
         let model_idx = chat.model.min(MODELS.len() - 1);
         let chosen = MODELS[model_idx];
         let effort = chat.effort.min(chosen.efforts - 1);
-        let backend = chosen.backend;
-        let switched = self
+        if self
             .session
             .as_ref()
-            .is_some_and(|(prev, _)| *prev != backend);
-        let carried_text = if switched {
-            if let Some((prev, session)) = self.session.take() {
-                converse::forget(prev, programs.for_backend(prev), &folder(), &session);
-            }
+            .is_some_and(|(backend, _)| *backend != chosen.backend)
+        {
             self.end();
-            Some(carried(&chat.lines, &text))
+            self.forget(programs);
+        }
+        let asked = if self.session.is_none() {
+            carried(&chat.lines, &text)
         } else {
-            None
+            text.clone()
         };
-        let asked = carried_text.as_deref().unwrap_or(asked);
         chat.error = None;
         chat.steps = Steps::default();
         chat.lines.push(Arc::new(Line {
@@ -352,11 +331,34 @@ impl Conversation {
         }));
         let result = self
             .answering(programs, (model_idx, effort), each)
-            .and_then(|running| running.ask(asked));
+            .and_then(|running| running.ask(&asked));
         match result {
             Ok(()) => chat.busy = true,
             Err(error) => chat.error = Some(error),
         }
+    }
+
+    /// Asks your question at `index` again as `text`, dropping it and everything after it.
+    /// Neither backend can truncate a saved session, so this starts a new one with earlier turns
+    /// written into the question.
+    pub fn edit(
+        &mut self,
+        chat: &mut Chat,
+        programs: Programs<'_>,
+        index: usize,
+        text: String,
+        each: impl Fn(u64, Streamed) + Send + Sync + 'static,
+    ) {
+        if chat.busy
+            || text.trim().is_empty()
+            || !chat.lines.get(index).is_some_and(|line| line.mine)
+        {
+            return;
+        }
+        chat.lines.truncate(index);
+        self.end();
+        self.forget(programs);
+        self.send(chat, programs, text, each);
     }
 
     /// The process to ask: the running one, or a new one following up the conversation when
@@ -365,7 +367,7 @@ impl Conversation {
         &mut self,
         programs: Programs<'_>,
         with: (usize, usize),
-        each: impl Fn(u64, Streamed) + Send + 'static,
+        each: impl Fn(u64, Streamed) + Send + Sync + 'static,
     ) -> Result<&Running, String> {
         let backend = MODELS[with.0].backend;
         let usable = self
@@ -380,13 +382,25 @@ impl Conversation {
                 .as_ref()
                 .filter(|(prev, _)| *prev == backend)
                 .map(|(_, id)| id.as_str());
+            let named = resume
+                .is_none()
+                .then(|| converse::new_id(backend))
+                .flatten();
+            if let Some(id) = &named {
+                self.kept.add(backend, id);
+            }
+            let which = match (resume, &named) {
+                (Some(id), _) => Which::Resume(id),
+                (None, Some(id)) => Which::Named(id),
+                (None, None) => Which::New,
+            };
             let running = converse::start(
                 backend,
                 programs.claude,
                 programs.agy,
                 MODELS[with.0].slug,
                 EFFORTS[with.1].1,
-                resume,
+                which,
                 &folder(),
                 move |streamed| each(run, streamed),
             )?;
@@ -410,12 +424,20 @@ impl Conversation {
         }
     }
 
+    pub fn can_rest(&self) -> bool {
+        self.running.is_some() && self.session.is_some()
+    }
+
+    pub fn rest(&mut self) {
+        self.end();
+    }
+
     /// Asks the last question again, after its reply failed.
     pub fn retry(
         &mut self,
         chat: &mut Chat,
         programs: Programs<'_>,
-        each: impl Fn(u64, Streamed) + Send + 'static,
+        each: impl Fn(u64, Streamed) + Send + Sync + 'static,
     ) {
         if chat.busy || chat.error.is_none() {
             return;
@@ -455,7 +477,9 @@ impl Conversation {
         }
         match streamed {
             Streamed::Session(id) => {
-                self.session = Some((model_backend(self.running_with.0), id));
+                let backend = model_backend(self.running_with.0);
+                self.kept.add(backend, &id);
+                self.session = Some((backend, id));
             }
             Streamed::Tool(tool) => chat.activity = Some(activity(&tool)),
             Streamed::Used(tool, on) => match chat.lines.last_mut() {
@@ -549,11 +573,29 @@ impl Conversation {
         if chat.busy {
             return;
         }
-        let Some((backend, session)) = self.session.take() else {
+        let Some((backend, _)) = &self.session else {
             chat.error = Some("cannot continue in the terminal: nothing was asked yet".to_owned());
             return;
         };
+        let program = programs.for_backend(*backend);
+        let missing = terminal
+            .first()
+            .map(String::as_str)
+            .into_iter()
+            .chain([program])
+            .find(|program| launch::resolve(program).is_none());
+        if let Some(missing) = missing {
+            chat.error = Some(format!(
+                "cannot continue in the terminal: {missing} is not installed"
+            ));
+            return;
+        }
+        let Some((backend, session)) = self.session.take() else {
+            return;
+        };
         self.end();
+        self.kept.remove(&session);
+        self.forget(programs);
         let mut argv = terminal.to_vec();
         let (id, name) = match backend {
             Backend::Claude => {
@@ -590,9 +632,7 @@ impl Conversation {
     /// Stops any reply and forgets the conversation, here and in the backend's own files.
     pub fn clear(&mut self, chat: &mut Chat, programs: Programs<'_>) {
         self.end();
-        if let Some((backend, session)) = self.session.take() {
-            converse::forget(backend, programs.for_backend(backend), &folder(), &session);
-        }
+        self.forget(programs);
         *chat = Chat {
             model: chat.model,
             effort: chat.effort,

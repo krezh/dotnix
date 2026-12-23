@@ -394,12 +394,13 @@ impl ProvidesRegistryState for Plain {
 
 smithay_client_toolkit::delegate_dispatch2!(Plain);
 
-/// Locks the screen and runs until it is unlocked.
+/// Locks the screen and runs until it is unlocked, as a login screen where it `greets`.
 pub fn run(
     locked: Box<dyn FnOnce()>,
     unlocked: Box<dyn FnOnce()>,
     checker: Checker,
     mut watchdog: Watchdog,
+    greets: bool,
 ) -> Result<(), Stopped> {
     let conn =
         Connection::connect_to_env().map_err(|error| format!("no Wayland display: {error}"))?;
@@ -445,7 +446,7 @@ pub fn run(
         watchdog.confirm()?;
     }
     app.cover(&qh);
-    if !profile::preview() {
+    if !greets && !profile::preview() {
         session::listen(news);
     }
 

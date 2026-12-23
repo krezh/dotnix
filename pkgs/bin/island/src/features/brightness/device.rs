@@ -112,7 +112,7 @@ pub(super) struct Connector {
 }
 
 /// Each connected connector.
-fn connectors() -> Vec<Connector> {
+pub(super) fn connectors() -> Vec<Connector> {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
         return Vec::new();
     };
@@ -132,6 +132,14 @@ fn connectors() -> Vec<Connector> {
             })
         })
         .collect()
+}
+
+pub(super) fn is_plugged(connectors: &[Connector], name: &str, model: &str) -> bool {
+    connectors.iter().any(|connector| {
+        connector.name == name
+            && (connector.edid.is_empty()
+                || model_name(&connector.edid).unwrap_or_default() == model)
+    })
 }
 
 /// `card1-DP-1` is `DP-1`; `card1` itself is no connector.
@@ -342,8 +350,10 @@ impl DdcDevice {
     fn get_brightness(&mut self) -> Option<(u16, u16)> {
         self.wait_before_command();
         let mut cmd = [0x51, 0x82, 0x01, BRIGHTNESS, 0xAC];
+        self.last_command = Some(Instant::now());
         self.transfer([I2cMsg::write(I2C_ADDR_DDC, &mut cmd)?])?;
         thread::sleep(Duration::from_millis(40));
+        self.last_command = Some(Instant::now());
         let mut resp = [0u8; 11];
         self.transfer([I2cMsg::read(I2C_ADDR_DDC, &mut resp)?])?;
         self.last_command = Some(Instant::now());
@@ -373,7 +383,9 @@ impl DdcDevice {
 /// The model name an EDID's base block gives, such as `DELL U2723QE`.
 pub(super) fn model_name(edid: &[u8]) -> Option<String> {
     edid.get(DESCRIPTORS..EDID_BLOCK - 2)?
-        .chunks_exact(DESCRIPTOR)
+        .as_chunks::<DESCRIPTOR>()
+        .0
+        .iter()
         .find(|descriptor| descriptor[..2] == [0, 0] && descriptor[3] == PRODUCT_NAME)
         .map(|descriptor| {
             descriptor[5..]

@@ -87,14 +87,38 @@ pub fn list_prs(conn: &Connection) -> rusqlite::Result<Vec<WatchedPr>> {
     Ok(result)
 }
 
-pub fn save_pr(conn: &Connection, pr: &WatchedPr) -> rusqlite::Result<i64> {
-    let pr_state_str = match pr.pr_state {
+fn written(state: &PrState) -> &'static str {
+    match state {
         PrState::Open => "open",
         PrState::Merged => "merged",
         PrState::Closed => "closed",
-    };
+    }
+}
+
+pub fn update_pr(conn: &Connection, id: i64, pr: &WatchedPr) -> rusqlite::Result<()> {
     let channels_json = serde_json::to_string(&pr.channels).unwrap_or_else(|_| "[]".to_owned());
     conn.execute(
+        "UPDATE watched_prs SET title = ?2, html_url = ?3, pr_state = ?4, merge_commit = ?5,
+            merged_at = ?6, channels_json = ?7, last_checked = ?8
+         WHERE id = ?1",
+        params![
+            id,
+            pr.title,
+            pr.html_url,
+            written(&pr.pr_state),
+            pr.merge_commit,
+            pr.merged_at,
+            channels_json,
+            pr.last_checked,
+        ],
+    )
+    .map(drop)
+}
+
+pub fn save_pr(conn: &Connection, pr: &WatchedPr) -> rusqlite::Result<i64> {
+    let pr_state_str = written(&pr.pr_state);
+    let channels_json = serde_json::to_string(&pr.channels).unwrap_or_else(|_| "[]".to_owned());
+    conn.query_row(
         "INSERT INTO watched_prs (owner, repo, pr_number, title, html_url, pr_state, merge_commit, merged_at, channels_json, added_at, last_checked)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(owner, repo, pr_number) DO UPDATE SET
@@ -104,7 +128,8 @@ pub fn save_pr(conn: &Connection, pr: &WatchedPr) -> rusqlite::Result<i64> {
             merge_commit = excluded.merge_commit,
             merged_at = excluded.merged_at,
             channels_json = excluded.channels_json,
-            last_checked = excluded.last_checked",
+            last_checked = excluded.last_checked
+         RETURNING id",
         params![
             pr.owner,
             pr.repo,
@@ -118,8 +143,8 @@ pub fn save_pr(conn: &Connection, pr: &WatchedPr) -> rusqlite::Result<i64> {
             pr.added_at,
             pr.last_checked,
         ],
-    )?;
-    Ok(conn.last_insert_rowid())
+        |row| row.get(0),
+    )
 }
 
 pub fn delete_pr(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
@@ -144,64 +169,5 @@ pub struct WatchlistSummary {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::watchlist::{ChannelStep, PrState, StepState, WatchedPr};
-
-    #[test]
-    fn sqlite_watchlist_crud_and_summary() {
-        let conn = Connection::open_in_memory().unwrap();
-        init_db(&conn).unwrap();
-
-        assert_eq!(list_prs(&conn).unwrap(), vec![]);
-        assert_eq!(summary(&conn).unwrap(), WatchlistSummary::default());
-
-        let pr1 = WatchedPr {
-            id: 0,
-            owner: "NixOS".to_owned(),
-            repo: "nixpkgs".to_owned(),
-            pr_number: 573942,
-            title: "lix fix".to_owned(),
-            html_url: "https://github.com/NixOS/nixpkgs/pull/573942".to_owned(),
-            pr_state: PrState::Merged,
-            merge_commit: Some("982cb88".to_owned()),
-            merged_at: Some("2026-10-14T09:09:52Z".to_owned()),
-            channels: vec![
-                ChannelStep {
-                    name: "master".to_owned(),
-                    state: StepState::Reached,
-                },
-                ChannelStep {
-                    name: "nixos-unstable".to_owned(),
-                    state: StepState::Pending { ahead_by: 63 },
-                },
-            ],
-            added_at: 1000,
-            last_checked: 1000,
-        };
-        let row_id = save_pr(&conn, &pr1).unwrap();
-        assert!(row_id > 0);
-
-        let prs = list_prs(&conn).unwrap();
-        assert_eq!(prs.len(), 1);
-        assert_eq!(prs[0].pr_number, 573942);
-        assert_eq!(prs[0].channels.len(), 2);
-        assert_eq!(summary(&conn).unwrap().total, 1);
-        assert_eq!(summary(&conn).unwrap().ready_in_unstable, 0);
-
-        // Update pr to reached
-        let mut pr1_updated = pr1.clone();
-        pr1_updated.channels[1].state = StepState::Reached;
-        save_pr(&conn, &pr1_updated).unwrap();
-
-        let prs = list_prs(&conn).unwrap();
-        assert_eq!(prs.len(), 1);
-        assert_eq!(prs[0].channels[1].state, StepState::Reached);
-        assert_eq!(summary(&conn).unwrap().ready_in_unstable, 1);
-
-        // Delete
-        assert!(delete_pr(&conn, prs[0].id).unwrap());
-        assert_eq!(list_prs(&conn).unwrap(), vec![]);
-        assert_eq!(summary(&conn).unwrap().total, 0);
-    }
-}
+#[path = "db_test.rs"]
+mod tests;

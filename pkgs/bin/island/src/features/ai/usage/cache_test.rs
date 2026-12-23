@@ -45,6 +45,25 @@ fn a_new_window_lets_go_of_the_last_and_ended_ones_are_not_loaded() {
     assert_eq!(windows_from(&db, 12_000).unwrap(), Vec::new());
 }
 
+#[test]
+fn the_same_window_read_twice_keeps_its_samples() {
+    use crate::features::ai::{state::State, usage::history::record};
+    use std::sync::Arc;
+
+    let mut state = State::default();
+    for (at, off) in [(1_000, 0), (301_000, 155), (302_000, 0), (601_000, 0)] {
+        let mut seen = provider("account");
+        seen.freshness = Freshness::Fresh;
+        seen.fetched_at = at;
+        seen.limits.truncate(1);
+        seen.limits[0].duration_ms = Some(18_000_000);
+        seen.limits[0].resets_at = Some(20_000_000 + off);
+        state.providers = Arc::new(vec![seen]);
+        record(&mut state);
+    }
+    assert_eq!(state.windows[0].samples.len(), 3);
+}
+
 fn provider(identity: &str) -> Provider {
     Provider {
         source: Source::Claude,
@@ -63,6 +82,7 @@ fn provider(identity: &str) -> Provider {
             severity: Severity::Ok,
             exhausts_at: None,
             expected: None,
+            live_at: None,
         }],
         credits: Some(Credits {
             count: 20,

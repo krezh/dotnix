@@ -1,12 +1,24 @@
 { inputs, ... }:
+let
+  package =
+    pkgs:
+    inputs.umbriel.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./live-picture.patch ];
+    });
+in
 {
-  flake.modules.nixos.umbriel = {
-    imports = [ inputs.umbriel.nixosModules.default ];
-    programs.umbriel.enable = true;
-  };
+  flake.modules.nixos.umbriel =
+    { pkgs, ... }:
+    {
+      imports = [ inputs.umbriel.nixosModules.default ];
+      programs.umbriel = {
+        enable = true;
+        package = package pkgs;
+      };
+    };
 
   flake.modules.homeManager.umbriel =
-    { config, ... }:
+    { config, pkgs, ... }:
     {
       imports = [ inputs.umbriel.homeModules.default ];
 
@@ -14,6 +26,7 @@
 
       programs.umbriel = {
         enable = true;
+        package = package pkgs;
         settings = {
           general.show_cheatsheet = false;
 

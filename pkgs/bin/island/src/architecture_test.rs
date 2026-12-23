@@ -11,6 +11,18 @@ fn sources(dir: &Path, found: &mut Vec<String>) {
     }
 }
 
+const TOOLKIT: [&str; 9] = [
+    "crate::gpu",
+    "\n    gpu::",
+    "\n    gpu,",
+    "wgpu::",
+    "taffy::",
+    "cosmic_text",
+    "resvg",
+    "smithay_client_toolkit",
+    "gpui",
+];
+
 #[test]
 fn features_never_reach_the_toolkit() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/features");
@@ -23,12 +35,7 @@ fn features_never_reach_the_toolkit() {
         .filter(|path| {
             let relative = path.trim_start_matches(&prefix);
             let source = fs::read_to_string(path).unwrap();
-            !relative.ends_with("_test.rs")
-                && (source.contains("gpui")
-                    || source.contains("Context<")
-                    || source.contains("island::{")
-                    || source.contains("\n    island,\n")
-                    || source.contains("crate::island"))
+            !relative.ends_with("_test.rs") && TOOLKIT.iter().any(|name| source.contains(name))
         })
         .cloned()
         .collect();

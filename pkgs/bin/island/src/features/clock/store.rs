@@ -2,7 +2,7 @@
 //! links and sign-ins, colors, reminders and whether each shows, whose holidays show, the default reminders, and
 //! each feed as last fetched, so events show before the network is up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 
@@ -56,7 +56,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE calendar_added ADD COLUMN username TEXT;
     ALTER TABLE calendar_added ADD COLUMN secret TEXT;
 ",
+    "
+    CREATE TABLE calendar_reminded (
+        reminder TEXT PRIMARY KEY,
+        given INTEGER NOT NULL
+    );
+",
 ];
+
+const KEEP_REMINDED: i64 = 366 * 24 * 60 * 60;
 
 pub(super) static DB: db::Owner = db::Owner::new("calendar", MIGRATIONS);
 
@@ -323,6 +331,29 @@ pub fn unsnooze(reminder: &str) -> Result<(), String> {
         db.execute(
             "DELETE FROM calendar_snooze WHERE reminder = ?1",
             params![reminder],
+        )
+    })
+    .map(drop)
+}
+
+pub fn reminded() -> Result<HashSet<String>, String> {
+    DB.with("read the reminders given", |db| {
+        db.execute(
+            "DELETE FROM calendar_reminded WHERE given < ?1",
+            params![time::now() - KEEP_REMINDED],
+        )?;
+        let mut statement = db.prepare("SELECT reminder FROM calendar_reminded")?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<HashSet<_>>>()
+    })
+}
+
+pub fn remind(reminder: &str) -> Result<(), String> {
+    DB.with("keep the reminder given", |db| {
+        db.execute(
+            "INSERT INTO calendar_reminded (reminder, given) VALUES (?1, ?2)
+             ON CONFLICT (reminder) DO UPDATE SET given = excluded.given",
+            params![reminder, time::now()],
         )
     })
     .map(drop)

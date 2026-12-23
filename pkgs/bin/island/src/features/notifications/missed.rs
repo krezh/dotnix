@@ -14,7 +14,13 @@ impl Notifications {
             let missed = Arc::make_mut(&mut store.missed);
             match missed.iter().position(|item| item.id == notification.id) {
                 Some(index) => missed[index] = notification,
-                None => missed.insert(0, notification),
+                None => {
+                    let at = missed
+                        .iter()
+                        .position(|item| item.received <= notification.received)
+                        .unwrap_or(missed.len());
+                    missed.insert(at, notification);
+                }
             }
             dropped = missed.split_off(missed.len().min(KEEP));
         });
@@ -48,9 +54,16 @@ impl Notifications {
     }
 
     pub(super) fn invoke_missed(&self, id: u32, key: &str) {
-        if self.take_missed(id).is_some() {
-            self.signal(Signal::Action(id, key.to_owned()));
-            self.signal(Signal::Closed(id, Reason::Dismissed));
+        let resident = {
+            let store = self.store.borrow();
+            let Some(item) = store.missed.iter().find(|item| item.id == id) else {
+                return;
+            };
+            item.resident
+        };
+        self.signal(Signal::Action(id, key.to_owned()));
+        if !resident {
+            self.dismiss_missed(id);
         }
     }
 

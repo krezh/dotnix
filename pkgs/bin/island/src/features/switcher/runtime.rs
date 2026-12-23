@@ -137,6 +137,7 @@ fn run(feed: &Feed<Previews>, incoming: &Receiver<Request>, wake: &Woken, waker:
     };
     let mut found: Arc<HashMap<String, App>> = Arc::default();
     let mut icons: Arc<HashMap<PathBuf, Picture>> = Arc::default();
+    let mut revision = apps::revision();
     let mut previews = Previews::default();
     let mut watchers = 0;
     loop {
@@ -150,6 +151,12 @@ fn run(feed: &Feed<Previews>, incoming: &Receiver<Request>, wake: &Woken, waker:
         match capturer.turn() {
             Err(error) => return Ended::Failed(error),
             Ok(News::Changed) => {
+                let now = apps::revision();
+                if now != revision {
+                    revision = now;
+                    found = Arc::default();
+                    icons = Arc::default();
+                }
                 for app in capturer.apps() {
                     if found.contains_key(app) {
                         continue;

@@ -92,9 +92,7 @@ fn place(which: i32) -> Option<&'static str> {
 }
 
 fn workdays(days: &[Day]) -> bool {
-    days.iter()
-        .map(|(_, index)| *index)
-        .eq([0, 1, 2, 3, 4].into_iter())
+    days.iter().map(|(_, index)| *index).eq([0, 1, 2, 3, 4])
 }
 
 fn day_names(days: &[Day]) -> String {

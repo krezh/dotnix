@@ -80,10 +80,7 @@
 
       # Boot configuration
       boot = {
-        plymouth = {
-          enable = true;
-          theme = "bgrt";
-        };
+        plymouth.enable = true;
         kernelPackages = pkgs.linuxPackagesFor (
           pkgs.cachyosKernels.linux-cachyos.override {
             cpusched = "eevdf";

@@ -15,7 +15,7 @@ use crate::{
         timeline::{Pin, Side, Span, Timeline},
     },
     features::PanelCx,
-    panel::{Block, Change, PromptView, SharedString},
+    panel::{Block, Change, PromptView, SharedString, Text, Tone},
     theme::{
         BLUE, GREEN, MAUVE, OVERLAY1, OVERLAY2, PEACH, RED, SUBTEXT1, TEXT, YELLOW, app_color,
     },
@@ -102,11 +102,10 @@ fn summarize_fleet(seen: &[Seen<'_>]) -> FleetCounts {
             if has_limits {
                 counts.ready_with_limits += 1;
             }
-            if provider.freshness.is_fresh()
-                && provider
-                    .limits
-                    .iter()
-                    .any(|limit| limit.exhausts_at.is_some())
+            if provider
+                .limits
+                .iter()
+                .any(|limit| provider.freshness_of(limit).is_fresh() && limit.exhausts_at.is_some())
             {
                 counts.hot += 1;
             }
@@ -283,6 +282,15 @@ fn weekday_axis(now: i64) -> Vec<SharedString> {
         .collect()
 }
 
+fn scope(limit: &Limit) -> Option<&str> {
+    let (first, second) = limit.label.split_once(" · ")?;
+    let window = |part: &str| {
+        part.starts_with(|char: char| char.is_ascii_digit())
+            || ["Weekly", "Daily", "Monthly"].contains(&part)
+    };
+    Some(if window(first) { second } else { first })
+}
+
 fn ceiling_blocker(limit: &Limit, limits: &[Limit]) -> Option<String> {
     if limit.used > 0.0 || limit.severity == Severity::Exhausted {
         return None;
@@ -291,9 +299,11 @@ fn ceiling_blocker(limit: &Limit, limits: &[Limit]) -> Option<String> {
     let blocker = limits
         .iter()
         .filter(|other| {
-            other.severity == Severity::Exhausted && other.duration_ms.unwrap_or(i64::MAX) > my_dur
+            other.severity == Severity::Exhausted
+                && other.duration_ms.is_some_and(|other| other > my_dur)
+                && scope(other).is_none_or(|scoped| scope(limit) == Some(scoped))
         })
-        .min_by_key(|other| other.duration_ms.unwrap_or(i64::MAX))?;
+        .min_by_key(|other| other.duration_ms)?;
     let label = short_label(&blocker.label, limits).to_lowercase();
     let tag = if label.contains('7') || label.contains("day") {
         "blocked by 7-day"
@@ -413,6 +423,7 @@ fn ledger_entry(
 ) -> Entry {
     let provider = seen.provider;
     let fresh = provider.freshness.is_fresh();
+    let fresh_of = |limit: &Limit| provider.freshness_of(limit).is_fresh();
     let named_twice = all
         .iter()
         .filter(|other| other.provider.name == provider.name)
@@ -497,7 +508,7 @@ fn ledger_entry(
         if expanded {
             let bars = ordered
                 .iter()
-                .map(|limit| build_bar(limit, &provider.limits, fresh, toggled, now))
+                .map(|limit| build_bar(limit, &provider.limits, fresh_of(limit), toggled, now))
                 .collect();
             (false, bars, None)
         } else {
@@ -521,7 +532,7 @@ fn ledger_entry(
                     build_bar(
                         limit,
                         &provider.limits,
-                        fresh,
+                        fresh_of(limit),
                         toggled && idx >= active_len,
                         now,
                     )
@@ -539,7 +550,7 @@ fn ledger_entry(
         } else {
             let bars = ordered[..active_len]
                 .iter()
-                .map(|limit| build_bar(limit, &provider.limits, fresh, false, now))
+                .map(|limit| build_bar(limit, &provider.limits, fresh_of(limit), false, now))
                 .collect();
             (
                 false,
@@ -554,7 +565,7 @@ fn ledger_entry(
     } else {
         let bars = ordered
             .iter()
-            .map(|limit| build_bar(limit, &provider.limits, fresh, false, now))
+            .map(|limit| build_bar(limit, &provider.limits, fresh_of(limit), false, now))
             .collect();
         (false, bars, None)
     };
@@ -720,11 +731,12 @@ fn horizon(seen: &[Seen<'_>], now: i64) -> Option<Timeline> {
 
     for account in seen {
         let provider = account.provider;
-        if !provider.freshness.is_fresh() {
-            continue;
-        }
         let short_prov = short_provider(&provider.name);
-        for limit in &provider.limits {
+        for limit in provider
+            .limits
+            .iter()
+            .filter(|limit| provider.freshness_of(limit).is_fresh())
+        {
             let pool = short_label(&limit.label, &provider.limits);
             if limit.severity == Severity::Exhausted {
                 let Some(reset) = limit.resets_at.filter(|at| *at > now) else {
@@ -946,14 +958,10 @@ pub(in crate::features::ai) fn blocks(
     let providers = view.ordered(state);
     let mut blocks = Vec::new();
     if ai.settings.get().sources.is_empty() {
-        blocks.push(Block::Card(
-            None,
-            card::Size::Full,
-            vec![Block::empty(
-                p.glyph("ai-usage"),
-                "Usage sources are off",
-                "Enable omp, Claude Code or agy in features.ai settings to show quotas.",
-            )],
+        blocks.push(Block::empty_panel(
+            p.glyph("ai-usage"),
+            "Usage sources are off",
+            "Enable omp, Claude Code or agy in features.ai settings to show quotas.",
         ));
         return blocks;
     }
@@ -965,11 +973,7 @@ pub(in crate::features::ai) fn blocks(
         } else {
             ("No usage data", "None of the sources reported any.")
         };
-        blocks.push(Block::Card(
-            None,
-            card::Size::Full,
-            vec![Block::empty(p.glyph("ai-usage"), title, text)],
-        ));
+        blocks.push(Block::empty_panel(p.glyph("ai-usage"), title, text));
     } else {
         let seen = accounts(&providers);
         let heading = entry_heading(ai, state, &providers, seen.len(), now);
@@ -1005,16 +1009,23 @@ pub(in crate::features::ai) fn blocks(
     }
 
     if !state.issues.is_empty() {
-        let mut issue_blocks = vec![Block::caption("Refresh issues", YELLOW)];
+        let mut issue_blocks = Vec::new();
         for issue in state.issues.iter() {
             let account = if issue.account.is_empty() {
                 issue.source.name().to_owned()
             } else {
                 format!("{} · {}", issue.source.name(), issue.account)
             };
-            issue_blocks.push(Block::note(format!("{account}: {}", issue.message)));
+            issue_blocks.push(Block::Text(Text::new(
+                Tone::Body,
+                format!("{account}: {}", issue.message),
+            )));
         }
-        blocks.push(Block::Card(None, card::Size::Full, issue_blocks));
+        blocks.push(Block::Card(
+            Some("Refresh issues".into()),
+            card::Size::Full,
+            issue_blocks,
+        ));
     }
     blocks.extend(reset_prompt(state, view, p));
     blocks

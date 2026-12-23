@@ -24,6 +24,18 @@ pub async fn hold_sleep(connection: &Connection, why: &str) -> zbus::Result<Owne
     Ok(held.into())
 }
 
+pub async fn falling_asleep(connection: &Connection) -> zbus::Result<bool> {
+    uncached(
+        connection,
+        logind::NAME,
+        logind::MANAGER_PATH,
+        logind::MANAGER,
+    )
+    .await?
+    .get_property("PreparingForSleep")
+    .await
+}
+
 /// Says `true` as the machine is about to sleep and `false` once it has woken.
 pub async fn sleeps(connection: &Connection) -> zbus::Result<impl Stream<Item = bool>> {
     let rule = MatchRule::builder()

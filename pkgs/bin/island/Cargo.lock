@@ -1171,7 +1171,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
- "wayland-sys",
  "wgpu",
  "zbus",
  "zeroize",

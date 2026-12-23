@@ -151,10 +151,11 @@ pub fn times(event: &Event, leads: &Leads) -> Vec<i64> {
         event
             .alarms
             .iter()
-            .map(|alarm| match alarm.trigger {
-                Trigger::Start(offset) => event.starts() + offset,
-                Trigger::End(offset) => event.ends() + offset,
-                Trigger::At(at) => at,
+            .filter_map(|alarm| match alarm.trigger {
+                Trigger::Start(offset) => Some(event.starts() + offset),
+                Trigger::End(offset) => Some(event.ends() + offset),
+                Trigger::At(at) => Some(at),
+                Trigger::Never => None,
             })
             .collect()
     } else if let When::Days(first, _) = event.when {
@@ -183,6 +184,19 @@ pub fn due<'a>(events: &'a [Event], leads: &[Leads], after: i64, upto: i64) -> V
             let at = times(event, leads.get(event.calendar)?)
                 .into_iter()
                 .rfind(|at| *at > after && *at <= upto)?;
+            Some(Reminder { event, at })
+        })
+        .collect()
+}
+
+pub fn late<'a>(events: &'a [Event], leads: &[Leads], upto: i64) -> Vec<Reminder<'a>> {
+    events
+        .iter()
+        .filter(|event| event.starts() > upto)
+        .filter_map(|event| {
+            let at = times(event, leads.get(event.calendar)?)
+                .into_iter()
+                .rfind(|at| *at <= upto)?;
             Some(Reminder { event, at })
         })
         .collect()

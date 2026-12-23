@@ -9,15 +9,13 @@ use std::{
         Arc, Mutex,
         mpsc::{self, Receiver},
     },
+    time::Instant,
 };
 
 use libpulse_binding::{
     context::{State, subscribe::InterestMaskSet},
-    mainloop::{
-        api::Mainloop as _,
-        events::io::FlagSet as IoFlags,
-        standard::{IterateResult, Mainloop},
-    },
+    mainloop::{api::Mainloop as _, events::io::FlagSet as IoFlags, standard::Mainloop},
+    time::MicroSeconds,
 };
 use tracing::{debug, error, info, trace, warn};
 
@@ -105,6 +103,9 @@ fn run(
         if changed && !feed.publish(state.clone()) {
             return Some(());
         }
+        if intents.lapse(Instant::now()) {
+            dirty.set(true);
+        }
         if pending.is_none() && dirty.replace(false) {
             pending = Some(Query::start(&context));
         }
@@ -122,9 +123,15 @@ fn run(
         if meters.update(&mut context, &state, levels) {
             feed.panel_moved();
         }
-        if let IterateResult::Quit(_) | IterateResult::Err(_) = mainloop.iterate(true) {
-            return None;
-        }
+        let wait = intents.next_lapse().map(|at| {
+            let left = at.saturating_duration_since(Instant::now());
+            MicroSeconds(u64::try_from(left.as_micros()).unwrap_or(0) + 1000)
+        });
+        mainloop
+            .prepare(wait)
+            .and_then(|()| mainloop.poll())
+            .and_then(|_| mainloop.dispatch())
+            .ok()?;
     }
 }
 

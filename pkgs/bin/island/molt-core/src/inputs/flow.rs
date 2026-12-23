@@ -130,11 +130,13 @@ pub fn input_matches(input: &FlakeInput, query: &str) -> bool {
 }
 
 impl Inputs {
-    /// Reads flake.lock and picks the first input, asking for its history.
+    /// Reads flake.lock and picks the first input, asking for its history, counted on from
+    /// `history_generation`.
     pub fn open(
         directory: PathBuf,
         home_manager: bool,
         undo: Option<LockUpdate>,
+        history_generation: u64,
     ) -> (Self, Option<Effect>) {
         let mut screen = Self {
             directory,
@@ -145,7 +147,7 @@ impl Inputs {
             oldest_first: false,
             selected: None,
             history: History::None,
-            history_generation: 0,
+            history_generation,
             pin: None,
             busy: None,
             status: None,
@@ -405,7 +407,7 @@ impl Inputs {
                         };
                         let undoable = pending.changed();
                         self.undo = undoable.then_some(pending);
-                        outcome.forget_reports = true;
+                        outcome.forget_reports = changed;
                         match reloaded {
                             Ok(loaded) => {
                                 self.pin = self.pin.as_ref().map(|_| String::new());

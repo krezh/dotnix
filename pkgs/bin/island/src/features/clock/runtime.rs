@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     features::{Current, Feature, Feed, notice},
-    resume, supervisor,
+    online, resume, supervisor,
 };
 
 pub enum Request {
@@ -86,6 +86,10 @@ pub(super) fn start(feed: Feed<State>) -> Clock {
     let woke = sender.clone();
     resume::listen(move || {
         let _ = woke.send(worker::Message::Woke);
+    });
+    let online = sender.clone();
+    online::listen(move || {
+        let _ = online.send(worker::Message::Online);
     });
     supervisor::forward(
         "island-calendar-replies",

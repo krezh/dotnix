@@ -269,14 +269,40 @@ fn app_item(
     Block::Frame(frame, vec![Block::Item(item, vec![slider])])
 }
 
+/// What stands in for a side with no device.
+fn missing(target: Target, p: &PanelCx<'_>) -> Block {
+    match target {
+        Target::Output => Block::empty(
+            p.glyph("volume-muted"),
+            "No speakers",
+            "They show here once they are plugged in.",
+        ),
+        Target::Input => Block::empty(
+            p.glyph("mic-muted"),
+            "No microphone",
+            "One shows here once it is plugged in.",
+        ),
+    }
+}
+
 pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelView {
     let peaks = audio.mixer.peaks();
     let battery = headset::latest();
     let headset = battery.as_ref().map(|battery| battery.name.as_str());
+    let found = [Target::Output, Target::Input]
+        .into_iter()
+        .any(|target| state.default_device(target).is_some());
     let sides: Vec<Block> = [(Target::Output, "Output"), (Target::Input, "Input")]
         .into_iter()
-        .filter_map(|(target, title)| {
-            let mut blocks = vec![volume(state, target, &peaks, p)?];
+        .map(|(target, title)| {
+            let Some(volume) = volume(state, target, &peaks, p) else {
+                return Block::Card(
+                    Some(title.into()),
+                    card::Size::Medium,
+                    vec![missing(target, p)],
+                );
+            };
+            let mut blocks = vec![volume];
             blocks.extend(devices(state, target, headset, p));
             if target == Target::Input {
                 blocks.extend(recording(state));
@@ -285,33 +311,26 @@ pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelVie
                 .default_device(target)
                 .map(|device| device.format.clone())
                 .unwrap_or_default();
-            Some(Block::Card(
+            Block::Card(
                 Some(Title::with_detail(title, format)),
                 card::Size::Medium,
                 blocks,
-            ))
+            )
         })
         .collect();
-    if sides.is_empty() {
+    if !found {
         let (title, text) = if state.connected {
             (
                 "No audio devices",
                 "Speakers and microphones show here once one is plugged in.",
             )
         } else {
-            (
-                "No sound server",
-                "Devices show here once the sound server is running.",
-            )
+            ("No sound server", "Devices show here once it is running.")
         };
         return PanelView {
             scroll: false,
             header: Header::Tabs,
-            blocks: vec![Block::Card(
-                None,
-                card::Size::Medium,
-                vec![Block::empty(p.glyph("volume-muted"), title, text)],
-            )],
+            blocks: vec![Block::empty_panel(p.glyph("volume-muted"), title, text)],
         };
     }
     let mut blocks = Vec::new();

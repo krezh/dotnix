@@ -82,7 +82,7 @@ fn keystroke_of(event: &mut KeyEvent, modifiers: &Modifiers) -> Option<Keystroke
             && event
                 .keysym
                 .key_char()
-                .is_some_and(|letter| letter.to_ascii_lowercase() == 'u') =>
+                .is_some_and(|letter| letter.eq_ignore_ascii_case(&'u')) =>
         {
             Some(Keystroke::Clear)
         }

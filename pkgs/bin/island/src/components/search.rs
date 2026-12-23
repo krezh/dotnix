@@ -10,6 +10,7 @@ use crate::panel::SharedString;
 use crate::{
     components::{
         chip::Chip,
+        empty::EmptyView,
         item::Trail,
         keycap::Keys,
         table::Table,
@@ -125,8 +126,10 @@ pub struct SearchView {
     pub glyph: Option<PathBuf>,
     pub query: SharedString,
     pub placeholder: SharedString,
-    /// Shown when there are no rows and nothing is typed.
-    pub empty: SharedString,
+    /// In place of the rows and the preview when there are none and nothing is typed.
+    pub empty: EmptyView,
+    /// What to try when what is typed matches nothing.
+    pub unmatched: SharedString,
     pub filters: Option<Filters>,
     pub rows: Vec<SearchRow>,
     /// Rows may show pictures, so every row's icon slot is made wide enough for one and names

@@ -83,6 +83,7 @@ fn signature(sub: &Sub) -> Line {
     match sub.takes {
         Takes::Ctl => line.plain(" ").push(Tone::Value, "<command>"),
         Takes::Options(_) => line.push(Tone::Faint, " [options]"),
+        Takes::Words(words) => line.push(Tone::Faint, format!(" {}", words.usage)),
         Takes::One(value, _) => line.plain(" ").push(Tone::Value, format!("<{value}>")),
     }
 }
@@ -155,6 +156,25 @@ pub fn command(sub: &Sub) -> Vec<Line> {
     ];
     match sub.takes {
         Takes::Options(opts) => lines.extend(options(opts)),
+        Takes::Words(words) => {
+            lines.push(heading(words.title));
+            lines.extend(
+                words
+                    .rows
+                    .iter()
+                    .map(|(word, about)| row(Line::new().push(Tone::Command, *word), about)),
+            );
+            lines.push(Line::new());
+            lines.extend(options(words.options));
+            lines.push(Line::new());
+            lines.push(heading("Examples"));
+            lines.extend(
+                words
+                    .examples
+                    .iter()
+                    .map(|example| Line::new().plain("  ").push(Tone::Command, *example)),
+            );
+        }
         Takes::One(value, values) => {
             let mut title = value.to_owned();
             if let Some(first) = title.get_mut(..1) {

@@ -26,7 +26,7 @@ impl Notifications {
                     let shown: Vec<u64> =
                         cards.toasts.cards().iter().map(|shown| shown.id).collect();
                     for card in shown {
-                        if let Some(notification) = cards.toasts.dismiss(card) {
+                        if let Some(notification) = cards.toasts.send_off(card) {
                             dismissed.insert(notification.id);
                         }
                     }
@@ -68,7 +68,10 @@ impl Notifications {
                 store.dnd,
             )
         };
-        if missed || (dnd && shown.is_none() && !notification.critical) {
+        let held_back = dnd && shown.is_none() && !notification.critical;
+        if held_back && !missed && notification.transient && notification.posted.is_none() {
+            self.signal(Signal::Closed(notification.id, Reason::Expired));
+        } else if missed || held_back {
             self.add_missed(notification);
         } else {
             islands.update_all(|cards| cards.toasts.show(notification.clone()));

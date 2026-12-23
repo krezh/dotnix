@@ -7,6 +7,7 @@ use std::{
 };
 
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use tracing::warn;
 
 use crate::{paths, uri};
 
@@ -96,13 +97,21 @@ pub fn read(path: &Path) -> Result<Found, String> {
     collect(path, 0, &mut files).map_err(|error| failed(path, error))?;
     files.sort();
     let mut read = Vec::with_capacity(files.len());
+    let mut unread = None;
     for file in files {
         match fs::read_to_string(&file) {
             Ok(body) => read.push((file, body)),
             // Taken away since the folder was listed.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(failed(&file, error)),
+            Err(error) => {
+                let error = failed(&file, error);
+                warn!("{error}");
+                unread = Some(error);
+            }
         }
+    }
+    if let Some(error) = unread.filter(|_| read.is_empty()) {
+        return Err(error);
     }
     Ok(Found {
         files: read,

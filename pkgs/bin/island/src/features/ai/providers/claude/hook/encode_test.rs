@@ -18,7 +18,7 @@ fn request(ask: Ask) -> Request {
 fn permission() -> Request {
     request(Ask::Permission {
         tool: "Bash".to_owned(),
-        subject: "nix build".to_owned(),
+        subject: Vec::new(),
         reason: String::new(),
         suggestion: Some(
             json!({"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "nix build:*"}], "behavior": "allow", "destination": "localSettings"}),
@@ -41,6 +41,29 @@ fn allow_and_deny_follow_the_permission_request_shape() {
     let deny = parsed(&answer(&permission(), &Answer::Deny));
     assert_eq!(deny["hookSpecificOutput"]["decision"]["behavior"], "deny");
     assert!(deny["hookSpecificOutput"]["decision"]["message"].is_string());
+}
+
+#[test]
+fn allowing_a_plan_hands_it_back() {
+    let plan = json!({"plan": "First", "planFilePath": "/p.md"});
+    let ask = request(Ask::Permission {
+        tool: "ExitPlanMode".to_owned(),
+        subject: Vec::new(),
+        reason: String::new(),
+        suggestion: None,
+        input: plan.clone(),
+    });
+    let allow = parsed(&answer(&ask, &Answer::Allow));
+    assert_eq!(
+        allow["hookSpecificOutput"]["decision"]["updatedInput"],
+        plan
+    );
+    let deny = parsed(&answer(&ask, &Answer::Deny));
+    assert!(
+        deny["hookSpecificOutput"]["decision"]
+            .get("updatedInput")
+            .is_none()
+    );
 }
 
 #[test]

@@ -27,7 +27,7 @@ use smithay_client_toolkit::{
         },
     },
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wayland_client::{
     Connection, QueueHandle,
     globals::registry_queue_init,
@@ -82,7 +82,7 @@ struct App {
     painter: Painter,
     shared: Shared,
     playing: Playing,
-    ends: bool,
+    ends: Option<&'static str>,
 }
 
 impl App {
@@ -124,6 +124,13 @@ impl App {
         }
         layer.commit();
         let rate = info.as_ref().and_then(refresh_rate).unwrap_or(0);
+        debug!(
+            output = info
+                .as_ref()
+                .and_then(|info| info.name.as_deref())
+                .unwrap_or_default(),
+            scale, rate, "playing on a screen"
+        );
         self.screens.push(Screen::new(
             output,
             layer,
@@ -288,12 +295,14 @@ impl OutputHandler for App {
         _: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        debug!("a screen went away");
         self.screens.retain(|screen| screen.output != output);
     }
 }
 
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        debug!("the compositor closed the screensaver on a screen");
         self.screens.retain(|screen| screen.layer() != layer);
     }
 
@@ -384,9 +393,12 @@ impl PointerHandler for App {
                     }
                     let from = *self.pointer_from.get_or_insert(event.position);
                     let moved = (event.position.0 - from.0).hypot(event.position.1 - from.1);
-                    self.ends |= moved > f64::from(self.shared.settings.motion_threshold);
+                    if moved > f64::from(self.shared.settings.motion_threshold) {
+                        self.ends = Some("the pointer moved");
+                    }
                 }
-                PointerEventKind::Press { .. } | PointerEventKind::Axis { .. } => self.ends = true,
+                PointerEventKind::Press { .. } => self.ends = Some("a button was pressed"),
+                PointerEventKind::Axis { .. } => self.ends = Some("the pointer scrolled"),
                 _ => {}
             }
         }
@@ -424,7 +436,7 @@ impl KeyboardHandler for App {
         _: u32,
         _: KeyEvent,
     ) {
-        self.ends = true;
+        self.ends = Some("a key was pressed");
     }
 
     fn repeat_key(
@@ -527,7 +539,7 @@ pub fn run(
             clock: Clock::new(),
         },
         playing,
-        ends: false,
+        ends: None,
     };
     info!("the screensaver plays");
     loop {
@@ -552,8 +564,11 @@ pub fn run(
         for screen in &mut app.screens {
             screen.beat.clock = scales.clock;
         }
-        drain(&mut locked, &mut cx, |()| app.ends = true);
-        if app.ends {
+        drain(&mut locked, &mut cx, |()| {
+            app.ends = Some("the session was locked")
+        });
+        if let Some(because) = app.ends {
+            info!(because, "the screensaver ends");
             break;
         }
         for (surface, scale) in scales.scales.drain(..) {
@@ -594,6 +609,5 @@ pub fn run(
             until,
         )?;
     }
-    info!("the screensaver ends");
     Ok(())
 }

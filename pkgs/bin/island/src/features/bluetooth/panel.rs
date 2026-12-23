@@ -377,14 +377,10 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
     let subsec = Duration::from_millis(1000 - u64::from(utc.timestamp_subsec_millis()).min(999));
     let mut blocks = Vec::new();
     if !state.available {
-        blocks.push(Block::Card(
-            None,
-            card::Size::Wide,
-            vec![Block::empty(
-                p.glyph("bt-off"),
-                "No Bluetooth adapter",
-                "Plug one in, or start BlueZ if it is not running.",
-            )],
+        blocks.push(Block::empty_panel(
+            p.glyph("bt-off"),
+            "No Bluetooth adapter",
+            "Plug one in, or start BlueZ if it is not running.",
         ));
         return PanelView {
             scroll: false,
@@ -404,17 +400,13 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
     }));
     if !state.powered {
         let paired = state.devices.iter().filter(|device| device.paired).count();
-        blocks.push(Block::Card(
-            None,
-            card::Size::Wide,
-            vec![Block::empty(
-                p.glyph("bt-off"),
-                "Bluetooth is off",
-                format!(
-                    "{} will reconnect when it is on.",
-                    plural(paired, "paired device", "paired devices")
-                ),
-            )],
+        blocks.push(Block::empty_panel(
+            p.glyph("bt-off"),
+            "Bluetooth is off",
+            format!(
+                "{} will reconnect when it is on.",
+                plural(paired, "paired device", "paired devices")
+            ),
         ));
     } else {
         let menu = p.local::<View>().and_then(|view| view.menu.clone());

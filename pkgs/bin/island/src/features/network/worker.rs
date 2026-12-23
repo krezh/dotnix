@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    fs,
     net::Ipv4Addr,
     sync::Mutex,
     thread,
@@ -25,10 +26,10 @@ use super::{
     nm::{self, ETHERNET, Saved, Seen, Snapshot, WIFI},
     runtime::{Probes, Request, Settings},
     state::{
-        AccessPoint, Activity, Interface, Internet, Joining, Link, LinkKind, Signal, State, Vpn,
-        Wifi, Wired,
+        AccessPoint, Activity, Interface, Internet, Joining, Link, LinkKind, Security, Signal,
+        State, Vpn, Wifi, Wired,
     },
-    usage,
+    usage::{self, Counted},
 };
 use crate::{
     components::card::SLOTS,
@@ -45,6 +46,7 @@ const USAGE_EVERY: Duration = Duration::from_secs(60);
 /// NetworkManager's changes come in bursts; one read follows each burst.
 const SETTLE: Duration = Duration::from_millis(150);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(45);
+const WPA2_SHORTEST: usize = 8;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
 /// A scan this old is redone when the panel opens.
 const SCAN_STALE_MS: i64 = 30_000;
@@ -132,6 +134,12 @@ fn push(history: &mut Vec<f32>, value: f32) {
     }
 }
 
+fn boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .map(|id| id.trim().to_owned())
+        .unwrap_or_default()
+}
+
 fn today() -> String {
     Local::now().format("%Y-%m-%d").to_string()
 }
@@ -215,7 +223,25 @@ impl World {
             self.counters.insert(name.clone(), (counters, now));
             all.insert(name, counters);
         }
+        self.counters.retain(|name, _| all.contains_key(name));
+        self.rates.retain(|name, _| all.contains_key(name));
         all
+    }
+
+    fn counted(&self) -> Vec<Counted> {
+        self.snapshot
+            .devices
+            .iter()
+            .filter(|device| matches!(device.kind, WIFI | ETHERNET))
+            .filter_map(|device| {
+                let (counters, _) = self.counters.get(&device.interface)?;
+                Some(Counted {
+                    interface: device.interface.clone(),
+                    rx: counters.rx_bytes,
+                    tx: counters.tx_bytes,
+                })
+            })
+            .collect()
     }
 
     fn rate(&self, interface: &str) -> (f64, f64) {
@@ -441,7 +467,7 @@ impl World {
 
     fn probes(&mut self, probes: &Mutex<Probes>, settings: &Settings) {
         let link = self.state.link.as_ref();
-        let mut probes = lock(&probes);
+        let mut probes = lock(probes);
         probes.gateway_address = ipv4(link.and_then(|link| link.gateway.as_ref()));
         probes.dns_address = ipv4(link.and_then(|link| link.dns.first()));
         let latency = &mut self.state.latency;
@@ -482,7 +508,7 @@ impl World {
         latency.internet = None;
         latency.internet_history.fill(0.0);
         latency.loss = 0.0;
-        lock(&probes).answered.clear();
+        lock(probes).answered.clear();
     }
 
     /// Writes the day's data used now and then, and keeps a week of it in view.
@@ -497,12 +523,12 @@ impl World {
             } else {
                 self.day.clone()
             };
-            let (rx, tx) = std::mem::take(&mut self.pending);
-            if (rx > 0 || tx > 0)
-                && let Err(error) = usage::add(&at, rx, tx)
-            {
-                warn!("{error}");
-                self.pending = (rx, tx);
+            let counted = self.counted();
+            if !counted.is_empty() {
+                match usage::add(&at, &boot_id(), &counted) {
+                    Ok(()) => self.pending = (0, 0),
+                    Err(error) => warn!("{error}"),
+                }
             }
             let since = Local::now()
                 .date_naive()
@@ -597,6 +623,13 @@ impl World {
         debug!(?request, "network request");
         let device = self.wifi_device().map(|device| device.path.clone());
         if matches!(request, Request::Connect(_) | Request::Join(..)) {
+            self.follow_join(connection);
+            if let Some(unfinished) = self.joining.take()
+                && let Some(saved) = unfinished.saved
+                && let Err(error) = block_on(nm::forget(connection, &saved))
+            {
+                warn!("cannot remove the unfinished connection: {error}");
+            }
             // A join that never ends gets one more look once it has had its time.
             let sender = sender.clone();
             supervisor::after(
@@ -607,6 +640,16 @@ impl World {
                 },
             );
         }
+        let joining = match &request {
+            Request::Connect(ssid) => Some((ssid.clone(), false)),
+            Request::Join(ssid, password) => {
+                let short = self.access_point(ssid).is_some_and(|(_, found)| {
+                    found.security == Security::Wpa2 && password.as_str().len() < WPA2_SHORTEST
+                });
+                Some((ssid.clone(), short))
+            }
+            _ => None,
+        };
         let result: zbus::Result<()> = block_on(async {
             match request {
                 Request::Wifi(on) => {
@@ -652,7 +695,7 @@ impl World {
                 Request::Join(ssid, password) => {
                     let Some(device) = device else { return Ok(()) };
                     let Some((ap, found)) = self.access_point(&ssid) else {
-                        return Ok(());
+                        return Err(zbus::Error::Failure("the network is gone".to_owned()));
                     };
                     self.state.joining = Some(Joining {
                         ssid: ssid.clone(),
@@ -708,13 +751,25 @@ impl World {
                 }
                 Request::Watch
                 | Request::Sample
-                | Request::Midnight
+                | Request::Count
                 | Request::Refresh
                 | Request::Reloaded => Ok(()),
             }
         });
         if let Err(error) = result {
             warn!("NetworkManager refused: {error}");
+            if let Some((ssid, short)) = joining {
+                let failed = if short {
+                    "Cannot connect: the password has at least 8 characters."
+                } else {
+                    "Cannot connect."
+                };
+                self.joining = None;
+                self.state.joining = Some(Joining {
+                    ssid,
+                    failed: Some(failed.to_owned()),
+                });
+            }
         }
         self.dirty = true;
     }
@@ -844,18 +899,20 @@ pub(super) fn run(
     probes: &Mutex<Probes>,
     settings: &Current<Settings>,
 ) -> Ended {
-    let mut requests = lock(&requests);
-    let connection = match block_on(Connection::system()) {
-        Ok(connection) => connection,
+    let mut requests = lock(requests);
+    let (connection, listening) = match block_on(Connection::system())
+        .and_then(|connection| Ok((connection, block_on(Connection::system())?)))
+    {
+        Ok(connections) => connections,
         Err(error) => return Ended::Failed(format!("cannot connect to the system bus: {error}")),
     };
     let (signals, owner) = match (
         listen(
-            &connection,
+            &listening,
             "type='signal',sender='org.freedesktop.NetworkManager'",
         ),
         listen(
-            &connection,
+            &listening,
             "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.NetworkManager'",
         ),
     ) {
@@ -912,7 +969,7 @@ pub(super) fn run(
                     world.opened(&connection, sender);
                     (changed, sample) = (true, true);
                 }
-                Event::Request(Request::Midnight) => {
+                Event::Request(Request::Count) => {
                     world.sample();
                     world.usage(true);
                 }

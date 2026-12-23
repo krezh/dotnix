@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// What every hook says about where it comes from.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,6 +53,10 @@ pub enum Hook {
     Stop {
         from: Origin,
         reply: String,
+    },
+    Halt {
+        from: Origin,
+        error: String,
     },
     /// Blocks until answered.
     Permission {
@@ -115,6 +119,7 @@ impl Hook {
             | Hook::Tool { from, .. }
             | Hook::Notice { from, .. }
             | Hook::Stop { from, .. }
+            | Hook::Halt { from, .. }
             | Hook::Permission { from, .. }
             | Hook::Questions { from, .. }
             | Hook::Usage { from, .. } => from,
@@ -142,8 +147,11 @@ pub const EVENTS: &[&str] = &[
     "PreToolUse",
     "ToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
     "Notification",
     "Stop",
+    "StopFailure",
+    "Interrupt",
     "PermissionRequest",
     "StatusLine",
 ];
@@ -190,6 +198,13 @@ pub fn parse(event: &str, json: &str) -> Result<Hook, String> {
             done: event == "PostToolUse",
             response: value.get("tool_response").cloned().unwrap_or(Value::Null),
         },
+        "PostToolUseFailure" => Hook::Tool {
+            from,
+            name: tool,
+            input,
+            done: true,
+            response: json!({ "stderr": text(&value, "error") }),
+        },
         "Notification" => Hook::Notice {
             from,
             kind: text(&value, "notification_type"),
@@ -198,6 +213,14 @@ pub fn parse(event: &str, json: &str) -> Result<Hook, String> {
         "Stop" => Hook::Stop {
             from,
             reply: text(&value, "last_assistant_message"),
+        },
+        "StopFailure" => Hook::Halt {
+            from,
+            error: text(&value, "last_assistant_message"),
+        },
+        "Interrupt" => Hook::Halt {
+            from,
+            error: String::new(),
         },
         "PermissionRequest" => Hook::Permission {
             from,

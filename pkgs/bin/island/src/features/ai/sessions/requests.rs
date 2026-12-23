@@ -176,7 +176,7 @@ pub(in crate::features::ai) fn settle(
         .iter()
         .filter(|request| request.session == *session && request.received_at < told_at);
     let ids: Vec<u64> = match hook {
-        Hook::End { .. } | Hook::Stop { .. } | Hook::Prompt { .. } => {
+        Hook::End { .. } | Hook::Stop { .. } | Hook::Halt { .. } | Hook::Prompt { .. } => {
             before.map(|request| request.id).collect()
         }
         Hook::Tool {

@@ -53,6 +53,19 @@ pub fn frame_anchor(id: &str) -> SharedString {
 pub fn opener_anchor(id: &str) -> SharedString {
     format!("opens:{id}").into()
 }
+
+/// What stands next before a collapsed field, which it opens in place up to.
+pub fn beside_anchor(id: &str) -> SharedString {
+    format!("beside:{id}").into()
+}
+
+/// Whether a collapsed field at `chip` has no room to open `width` wide without covering what is
+/// `beside` it. Without knowing what is, it has none.
+pub fn is_cramped(chip: [f32; 4], beside: Option<[f32; 4]>, width: f32) -> bool {
+    const CLEAR: f32 = 8.0;
+    beside.is_none_or(|beside| chip[0] + chip[2] - width < beside[0] + beside[2] + CLEAR)
+}
+
 /// The height of a table row with a second line; a beam round anything taller is drawn as thick
 /// as round it.
 const BEAM_TALLEST: f32 = 46.0;
@@ -90,7 +103,7 @@ fn intersection(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
         (a[0] + a[2]).min(b[0] + b[2]),
         (a[1] + a[3]).min(b[1] + b[3]),
     );
-    (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
 /// `sprite` moved and scaled by `by` so what was at `from`'s top left is at `to`'s.
@@ -677,6 +690,39 @@ pub struct Rise {
     pub delay: Duration,
 }
 
+/// How what opens a surface moves with it as it grows, rather than giving way at once.
+#[derive(Clone, Copy)]
+pub struct Glide {
+    /// How far across it comes.
+    pub by: f32,
+    /// It shows on the grown surface as well; otherwise it gives way to the rows.
+    pub stays: bool,
+    /// Its color at rest.
+    pub tint: [f32; 4],
+    /// How far in from the surface's edges the field on it is, which grows with it.
+    pub inset: f32,
+    /// How far into the field its glyph reaches, which what the field holds only shows after.
+    pub lead: f32,
+}
+
+/// `sprite` of a field that is to reach `wide` from `left`, now reaching from `now`: what is as wide
+/// as the field is drawn from there, and the rest of what it holds is uncovered from `lead` past it.
+fn fielded(
+    mut sprite: Sprite,
+    (left, wide): (f32, f32),
+    (now, lead): (f32, f32),
+    bounds: [f32; 4],
+) -> Sprite {
+    let by = now - left;
+    if sprite.rect[2] >= wide - 1.0 {
+        sprite.rect[0] += by;
+        sprite.rect[2] = (sprite.rect[2] - by).max(0.0);
+        sprite
+    } else {
+        sprite.within([now + lead, bounds[1], bounds[2], bounds[3]])
+    }
+}
+
 /// A list growing out of what opens it, with what it needs to morph from that to itself.
 pub struct Surface {
     pub key: SharedString,
@@ -691,6 +737,9 @@ pub struct Surface {
     pub rest_radius: f32,
     /// What opens it stands off the panel like this at rest, fading as the list grows.
     pub rest_depth: Option<Depth>,
+    /// Its corners once grown.
+    pub radius: f32,
+    pub glide: Option<Glide>,
     pub rows: (usize, usize),
     pub label: (usize, usize),
     /// What opens it, which gives way to it while it is out.
@@ -735,8 +784,8 @@ pub fn surface_sprites(
         (
             (middle - w / 2.0 + pushed * look).round(),
             (middle + w / 2.0 + pushed * look).round(),
-            ay.round(),
-            mix(surface.rest_radius, CONTROL_RADIUS, look),
+            mix(ay, open_y, look).round(),
+            mix(surface.rest_radius, surface.radius, look),
         )
     };
     let rect = [left, top, right - left, h];
@@ -808,21 +857,47 @@ pub fn surface_sprites(
             .carded(faded(color(TINT), glass), true)
             .grown(look),
     );
-    let opener = opener_shown(look);
+    let rows = rows_shown(look).min(revealed.clamp(0.0, 1.0));
+    let opener = match surface.glide {
+        Some(glide) if glide.stays => 1.0,
+        Some(_) => 1.0 - rows,
+        None => opener_shown(look),
+    };
+    if rows > 0.0 {
+        let down = if surface.drops { top - open_y } else { 0.0 };
+        out.extend(
+            sprites[surface.rows.0 - above..surface.rows.1 - above]
+                .iter()
+                .map(|sprite| {
+                    let sprite = sprite.moved(along, down).faded(rows);
+                    match surface.glide {
+                        Some(glide) => {
+                            let field = (open_x + along + glide.inset, open_w - 2.0 * glide.inset);
+                            fielded(
+                                sprite,
+                                field,
+                                (left + glide.inset * look, glide.lead),
+                                bounds,
+                            )
+                        }
+                        None => sprite.within(bounds),
+                    }
+                }),
+        );
+    }
     if opener > 0.0 {
         out.extend(
             sprites[surface.label.0 - above..surface.label.1 - above]
                 .iter()
-                .map(|sprite| sprite.moved(along, 0.0).faded(opener)),
-        );
-    }
-    let rows = rows_shown(look).min(revealed.clamp(0.0, 1.0));
-    if rows > 0.0 {
-        let down = top - open_y;
-        out.extend(
-            sprites[surface.rows.0 - above..surface.rows.1 - above]
-                .iter()
-                .map(|sprite| sprite.moved(along, down).faded(rows).within(bounds)),
+                .map(|sprite| {
+                    let mut sprite = sprite.moved(along, 0.0);
+                    if let Some(glide) = surface.glide {
+                        sprite = sprite.moved(glide.by * grown, 0.0);
+                        sprite.color =
+                            std::array::from_fn(|at| mix(glide.tint[at], sprite.color[at], look));
+                    }
+                    sprite.faded(opener)
+                }),
         );
     }
 }
@@ -1001,6 +1076,10 @@ pub struct Scrolling {
     pub clip: [f32; 4],
     /// How far its edges fade, if they do.
     pub soft: Option<f32>,
+    /// How far past its edges what it holds is drawn.
+    pub spill: f32,
+    /// How far it scrolls from where it was laid out before it has to be laid out again.
+    pub redraws_after: f32,
     /// Holds something drawn apart from its sprites, so a scroll lays it out again.
     pub rebuilds: bool,
     /// How far what it holds has moved since laid out.
@@ -1012,6 +1091,18 @@ pub struct Scrolling {
 }
 
 impl Scrolling {
+    /// What it holds is drawn within this, `above` and `below` being how strongly its top and
+    /// bottom edges fade.
+    fn drawn_within(&self, above: f32, below: f32) -> [f32; 4] {
+        let [left, top, right, bottom] = self.seen;
+        [
+            left - self.spill,
+            top - self.spill * (1.0 - above),
+            right + self.spill,
+            bottom + self.spill * (1.0 - below),
+        ]
+    }
+
     /// How far down it is scrolled now.
     pub fn now(&self, offsets: &HashMap<SharedString, f32>) -> f32 {
         if self.fixed {
@@ -1233,6 +1324,14 @@ pub fn countdown_sprites(countdown: &Countdown, gone: f32, out: &mut Vec<Sprite>
 }
 
 impl Built {
+    /// Whether what scrolls in `key` has to be laid out again to show it where `offsets` say.
+    pub fn outscrolled(&self, key: &SharedString, offsets: &HashMap<SharedString, f32>) -> bool {
+        self.scrolling.iter().any(|area| {
+            &area.key == key
+                && (area.rebuilds || (area.now(offsets) - area.painted).abs() > area.redraws_after)
+        })
+    }
+
     /// Moves what scrolls to where `offsets` say, and what answers the pointer with it.
     pub fn rescroll(&mut self, offsets: &HashMap<SharedString, f32>) {
         for index in 0..self.scrolling.len() {
@@ -1341,8 +1440,12 @@ impl Built {
                 let edges = [top, shown(above), top + area.rect[3], shown(reach - above)];
                 (edges[1] > 0.0 || edges[3] > 0.0).then_some(edges)
             });
+            let seen = area.drawn_within(
+                edges.map_or(0.0, |edges| edges[1]),
+                edges.map_or(0.0, |edges| edges[3]),
+            );
             for sprite in &mut own[within(area)] {
-                *sprite = sprite.within(area.seen);
+                *sprite = sprite.within(seen);
                 if let Some(edges) = edges {
                     *sprite = sprite.fading(edges);
                 }
@@ -1363,6 +1466,15 @@ impl Built {
                     })
             })
             .map(|(_, hit)| hit)
+    }
+
+    pub fn track_at(&self, local: (f32, f32)) -> Option<&Sliding> {
+        let covered = self.under(local).any(|hit| hit.blocks);
+        let above = self.above.unwrap_or(usize::MAX);
+        self.sliding
+            .iter()
+            .rev()
+            .find(|track| inside(track.seen, local) && (!covered || track.from >= above))
     }
 
     /// The innermost hit under `local` that `wanted` picks, unless one that blocks is over it.

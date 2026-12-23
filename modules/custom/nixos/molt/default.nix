@@ -41,6 +41,11 @@
               default = "14d";
               description = "Archived journal retention used as the cleanup-screen default; 0 keeps none.";
             };
+            keepCaches = mkOption {
+              type = types.listOf types.str;
+              default = [ ];
+              description = "Entries of the user's cache directory that cleanup leaves alone.";
+            };
           };
           flakeDir = mkOption {
             type = types.str;
@@ -66,6 +71,7 @@
             cleanup = {
               keep_generations = settings.cleanup.keepGenerations;
               journal_max_age = settings.cleanup.journalMaxAge;
+              keep_caches = settings.cleanup.keepCaches;
             };
           }
           // lib.optionalAttrs (settings.homeFlake != null) {

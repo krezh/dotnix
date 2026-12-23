@@ -8,8 +8,8 @@ use super::{
     failed::FailedSide,
     failed_screen::lines,
     history::Unread,
-    inputs::{FOOTER_H, body_h, row},
-    parts::{frame, hue, lead, views},
+    inputs::{body_h, row},
+    parts::{cannot, frame, hue, instead, lead, reading, views},
     review::{ink, titled},
     runtime::Molt,
     saved::{self, BuiltSide, Fact, History, HistoryView, Msg, Shelf, Side},
@@ -28,7 +28,7 @@ use crate::{
     },
     theme::{ACCENT, CRITICAL, LAVENDER, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
     time,
-    ui::{BLOCK_GAP, DISPLAY_SIZE},
+    ui::DISPLAY_SIZE,
 };
 
 const SIDE_W: f32 = 380.0;
@@ -56,18 +56,6 @@ fn header(overline: String, status: Option<(&str, String)>, p: &PanelCx<'_>) -> 
         busy: false,
     });
     head
-}
-
-/// The whole body as one card with nothing in it but what to do.
-fn empty(view: EmptyView) -> Vec<Block> {
-    let height = body_h() + BLOCK_GAP + FOOTER_H;
-    vec![Block::Frame(
-        frame("molt-history-empty".to_owned(), Some(height)),
-        vec![Block::Empty(EmptyView {
-            height: Some(height - 2.0 * RAISED_PAD),
-            ..view
-        })],
-    )]
 }
 
 fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
@@ -102,7 +90,6 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
                 width: FILTER_W,
                 focused: view.focus == Focus::Filter,
                 on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
-                folded: None,
             })],
             ..Default::default()
         },
@@ -111,6 +98,7 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
     let room = height - 2.0 * RAISED_PAD - TOOLBAR_H - RAISED_GAP;
     let listed = match shown.nothing {
         Some(nothing) => Block::Empty(EmptyView {
+            min_width: None,
             glyph: None,
             tint: None,
             title: nothing.into(),
@@ -313,21 +301,23 @@ pub(super) fn history(
     let Some(history) = history else {
         return (
             header(String::new(), None, p),
-            vec![Block::note("Reading saved builds…")],
+            reading("molt-history", "Reading saved builds…", p),
         );
     };
     let host = history.host.clone();
     match &history.shelf {
         Shelf::Reading => (
             header(host, None, p),
-            vec![Block::note("Reading saved builds…")],
+            reading("molt-history", "Reading saved builds…", p),
         ),
-        Shelf::Unread(Unread::Failed(error)) => {
-            (header(host, None, p), vec![Block::note(error.clone())])
-        }
+        Shelf::Unread(Unread::Failed(error)) => (
+            header(host, None, p),
+            cannot("molt-history", "Cannot read the saved builds", error, p),
+        ),
         Shelf::Unread(Unread::Locked) => (
             header(host, None, p),
-            empty(EmptyView {
+            instead(EmptyView {
+                min_width: None,
                 glyph: p.glyph("molt-locked"),
                 tint: Some(YELLOW),
                 title: "The keyring is locked".into(),
@@ -344,7 +334,8 @@ pub(super) fn history(
         ),
         Shelf::Read(builds) if builds.is_empty() => (
             header(host, None, p),
-            empty(EmptyView {
+            instead(EmptyView {
+                min_width: None,
                 glyph: p.glyph("molt-history"),
                 tint: Some(LAVENDER),
                 title: "No saved builds yet".into(),

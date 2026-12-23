@@ -85,7 +85,7 @@ fn a_request_island_already_shows_is_not_notified_again() {
             project: "dotnix".to_owned(),
             ask: Ask::Permission {
                 tool: "Bash".to_owned(),
-                subject: "touch a".to_owned(),
+                subject: Vec::new(),
                 reason: String::new(),
                 suggestion: None,
                 input: Value::Null,

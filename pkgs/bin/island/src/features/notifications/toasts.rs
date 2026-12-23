@@ -2,8 +2,9 @@ use std::time::{Duration, Instant};
 
 use super::{
     card,
+    exit::{Exit, Turns},
     notification::Notification,
-    rows::{ENTER_DRIFT, sliding},
+    rows::ENTER_DRIFT,
 };
 use crate::{
     components::{measure::Measure, stack},
@@ -25,8 +26,7 @@ pub struct Card {
     pub notification: Notification,
     pub lines: Option<usize>,
     pub y: Spring,
-    /// How much of it shows: 1 for all of it, folding to 0 as it leaves.
-    pub fold: Spring,
+    pub exit: Exit,
     pub alpha: Spring,
     pub leaving: bool,
     pub visible: bool,
@@ -51,20 +51,11 @@ impl Card {
         )
     }
 
-    /// The room a leaving card still takes from those below it: all of it while it slides out,
-    /// then closing.
+    /// The room a leaving card still takes from those below it: all of it until it is mostly
+    /// out of the way, then closing.
     fn folding(&self) -> f32 {
         if self.leaving {
-            (self.height() + stack::GAP) * (self.fold.value() * 2.0).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
-    }
-
-    /// How far it has slid out, 0 to 1.
-    pub fn out(&self) -> f32 {
-        if self.leaving {
-            sliding(self.fold.value())
+            (self.height() + stack::GAP) * self.exit.room()
         } else {
             0.0
         }
@@ -72,7 +63,7 @@ impl Card {
 
     /// How far it has risen as it leaves, back up the way it came in.
     pub fn lift(&self) -> f32 {
-        self.out() * ENTER_DRIFT
+        self.exit.faded() * ENTER_DRIFT
     }
 
     /// `None` while it is not counting down, such as a critical one, which stays until dismissed.
@@ -122,6 +113,7 @@ pub struct Toasts {
     ceiling: Option<f32>,
     overflow: usize,
     footer_count: usize,
+    turns: Turns,
     pub footer: Spring,
     shown: bool,
     /// Over the island, which pauses the countdowns.
@@ -137,6 +129,7 @@ impl Default for Toasts {
             ceiling: None,
             overflow: 0,
             footer_count: 0,
+            turns: Turns::default(),
             footer: Spring::new(0.0, CONTENT_OUT, 0.002),
             shown: false,
             pointer: false,
@@ -173,6 +166,11 @@ impl Toasts {
         self.cards.iter().all(|card| card.leaving)
     }
 
+    /// Whether there is anything to show them for: any card, or the last one until it has slid off.
+    pub fn is_showing(&self) -> bool {
+        !self.is_empty() || self.shown && self.cards.iter().any(|card| card.exit.is_sliding_off())
+    }
+
     fn card_mut(&mut self, id: u64) -> Option<&mut Card> {
         self.cards.iter_mut().find(|card| card.id == id)
     }
@@ -205,7 +203,7 @@ impl Toasts {
                         notification,
                         lines: None,
                         y: Spring::new(-ENTER_DRIFT, SHAPE_SPRING, 0.1),
-                        fold: Spring::new(1.0, card::FOLD, 0.001),
+                        exit: Exit::new(card::MIN_W),
                         alpha: Spring::new(0.0, CONTENT_IN, 0.002),
                         leaving: false,
                         visible: false,
@@ -227,7 +225,17 @@ impl Toasts {
         self.dismiss(self.live_card_for(notification)?)
     }
 
+    /// Rises and fades, as one whose time is up.
     pub fn dismiss(&mut self, id: u64) -> Option<Notification> {
+        self.remove(id, |exit, _| exit.fade(CONTENT_OUT))
+    }
+
+    /// Slides off sideways, as one the user is done with.
+    pub fn send_off(&mut self, id: u64) -> Option<Notification> {
+        self.remove(id, |exit, turns| exit.slide(turns, Instant::now()))
+    }
+
+    fn remove(&mut self, id: u64, go: impl FnOnce(&mut Exit, &mut Turns)) -> Option<Notification> {
         let index = self
             .cards
             .iter()
@@ -238,7 +246,7 @@ impl Toasts {
         card.stop();
         let notification = card.notification.clone();
         if card.visible {
-            card.fold.retarget(0.0, card::FOLD);
+            go(&mut card.exit, &mut self.turns);
             // Those below take their new places at once, and are drawn lower by what it still
             // takes, so they rise with its edge.
             let room = card.height() + stack::GAP;
@@ -246,7 +254,7 @@ impl Toasts {
                 below.y.shift(-room);
             }
         } else {
-            card.fold.reset(0.0);
+            card.exit.cut();
         }
         self.layout();
         Some(notification)
@@ -379,12 +387,12 @@ impl Toasts {
     pub fn advance(&mut self, dt: f32, now: Instant) {
         for card in &mut self.cards {
             card.y.advance(dt, now);
-            card.fold.advance(dt, now);
+            card.exit.advance(dt, now);
             card.alpha.advance(dt, now);
         }
         self.footer.advance(dt, now);
         self.cards
-            .retain(|card| !(card.leaving && card.fold.is_settled()));
+            .retain(|card| !(card.leaving && card.exit.is_done()));
         if !self.cards.iter().any(|card| card.leaving) {
             self.ceiling = None;
         }
@@ -393,7 +401,7 @@ impl Toasts {
     pub fn is_settled(&self) -> bool {
         self.footer.is_settled()
             && self.cards.iter().all(|card| {
-                card.y.is_settled() && card.fold.is_settled() && card.alpha.is_settled()
+                card.y.is_settled() && card.exit.is_settled() && card.alpha.is_settled()
             })
     }
 }

@@ -116,6 +116,82 @@ fn the_rest_is_pulled_along_by_the_time() {
     assert_eq!(left(&view), [0.0; 3]);
 }
 
+/// Runs `view` from when it arrives until it pours.
+fn pour(view: &mut View, shared: &Shared, now: &mut Instant) {
+    view.arrive(shared, *now);
+    let mut frames = 0;
+    while !view.rise() {
+        run(view, 1, now);
+        frames += 1;
+        assert!(frames < 100, "it pours");
+    }
+    view.aim(shared, true, *now);
+}
+
+#[test]
+fn a_login_screen_starts_as_the_square_the_splash_leaves() {
+    let mut now = Instant::now();
+    let shared = shared(now);
+    for (size, scale) in [((1600.0, 900.0), 1.0), ((2560.0, 1440.0), 1.0)] {
+        let mut view = View::new("DP-1", size, None, scale);
+        view.main = true;
+        view.arrive(&shared, now);
+        let k = size.1 / 900.0;
+        let square = [752.0, 382.0, 96.0, 96.0].map(|side| side * k);
+        for _ in 0..12 {
+            let sheet = view.sheet(&shared.settings, scale);
+            let mut sides = sheet.body.iter().zip(square);
+            assert!(sides.all(|(side, to)| (side - to).abs() < 0.01));
+            assert_eq!(sheet.corner, (20.0 * k, 2.0));
+            assert_eq!(sheet.splash.map(|splash| splash.behind), Some(0.0));
+            view.aim(&shared, true, now);
+            assert!(!view.rise() && !view.is_settled(), "it holds for the time");
+            run(&mut view, 1, &mut now);
+        }
+        let clock = view.flight(Item::Clock).place();
+        assert!(clock.shown > 0.5 && clock.at.1 == 430.0 * k);
+        assert_eq!(view.field.strength(), 0.0);
+    }
+}
+
+#[test]
+fn a_login_screen_pours_out_of_the_square_and_lands_as_the_lock() {
+    let mut now = Instant::now();
+    let shared = shared(now);
+    let mut view = view();
+    pour(&mut view, &shared, &mut now);
+    for _ in 0..250 {
+        run(&mut view, 1, &mut now);
+        let sheet = view.sheet(&shared.settings, 1.0);
+        let [x, y, w, h] = sheet.body;
+        let covers = x < 0.0 && y < 0.0 && x + w > 1600.0 && y + h > 900.0;
+        assert!(sheet.splash.is_some() || covers, "no wallpaper beside it");
+        let [clock, date, field] = heights(&view);
+        assert!(clock <= date && date <= field, "none passes another");
+    }
+    assert!(view.is_settled());
+    assert!(view.sheet(&shared.settings, 1.0).splash.is_none());
+    assert_eq!(heights(&view), [304.0, 424.0, 532.0]);
+    assert_eq!(view.words.value(), 1.0);
+}
+
+#[test]
+fn logging_in_takes_the_glass_up_to_the_bar_rather_than_the_square() {
+    let mut now = Instant::now();
+    let mut shared = shared(now);
+    let mut view = view();
+    pour(&mut view, &shared, &mut now);
+    run(&mut view, 200, &mut now);
+    shared.entry.phase = Phase::Open;
+    view.aim(&shared, true, now);
+    run(&mut view, 250, &mut now);
+    assert!(view.landed());
+    assert_eq!(
+        view.sheet(&shared.settings, 1.0).body,
+        [512.0, 6.0, 576.0, 38.0]
+    );
+}
+
 #[test]
 fn the_session_picked_stays_from_the_password_sent_until_it_is_refused() {
     let now = Instant::now();

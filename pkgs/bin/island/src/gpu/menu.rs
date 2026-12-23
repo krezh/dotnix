@@ -5,7 +5,7 @@ use std::time::Instant;
 use super::{
     carry::{Home, Mark},
     glass::{Glass, Tone},
-    node::{MEDIUM, SEMIBOLD},
+    node::{EDGE_RAMP, MEDIUM, SEMIBOLD},
     paint::{Framing, Painter},
     renderer::{Gpu, Sprite, inside},
     widget::tinted,
@@ -24,6 +24,7 @@ const BULGE: f32 = 0.6;
 const ENTRY_H: f32 = 28.0;
 const SEPARATOR_H: f32 = 9.0;
 const PAD: f32 = PANEL_RADIUS - CONTROL_RADIUS;
+const LEAST_H: f32 = 5.0 * ENTRY_H;
 
 /// How softly an open menu blends into the bar; the shape is the bar's own there.
 pub const SOFT_OPEN: f32 = 12.0;
@@ -82,6 +83,7 @@ struct Leaving {
     node: MenuNode,
     sub: bool,
     width: f32,
+    scrolled: f32,
     opacity: Spring,
 }
 
@@ -101,6 +103,8 @@ pub struct Menu {
     width: f32,
     /// How tall it was last told to be while open, to tell how far it has melted.
     tall: f32,
+    scrolled: f32,
+    reach: f32,
     rows: Vec<Row>,
     /// The hover on the rows showing.
     glass: Glass<usize>,
@@ -123,6 +127,11 @@ fn drift(sprites: &mut [Sprite], shown: f32, scale: f32) {
     }
 }
 
+fn cut([x, y, w, h]: [f32; 4], top: f32, bottom: f32) -> Option<[f32; 4]> {
+    let (from, to) = (y.max(top), (y + h).min(bottom));
+    (to > from).then_some([x, from, w, to - from])
+}
+
 impl Menu {
     pub fn new(source: String, root: MenuNode, pick: Box<dyn Fn(i32)>, anchor: f32) -> Self {
         Self {
@@ -139,6 +148,8 @@ impl Menu {
             leaving: None,
             width: 0.0,
             tall: 0.0,
+            scrolled: 0.0,
+            reach: 0.0,
             rows: Vec::new(),
             glass: Glass::default(),
             rect: [0.0; 4],
@@ -338,6 +349,7 @@ impl Menu {
             self.anchor.reset(anchor);
             self.drawn_anchor = None;
             self.content.reset(0.0);
+            self.scrolled = 0.0;
             self.glass = Glass::default();
         }
         self.source = source;
@@ -372,13 +384,19 @@ impl Menu {
                 node: self.current().clone(),
                 sub: !self.path.is_empty(),
                 width: self.width,
+                scrolled: self.scrolled,
                 opacity,
             });
         } else if let Some(leaving) = &mut self.leaving {
             leaving.opacity.retarget(0.0, CONTENT_OUT);
         }
         self.content.reset(0.0);
+        self.scrolled = 0.0;
         self.glass = Glass::default();
+    }
+
+    pub fn scroll(&mut self, by: f32) {
+        self.scrolled = (self.scrolled + by).clamp(0.0, self.reach);
     }
 
     pub fn close(&mut self) {
@@ -487,16 +505,16 @@ impl Menu {
         (width, total)
     }
 
-    /// Where it hangs this frame, between `left` and `right` from `bottom`, before anything is
-    /// drawn round it.
+    /// Where it hangs this frame, between `left` and `right` from `bottom` to no lower than
+    /// `lowest`, before anything is drawn round it.
     pub fn place(
         &mut self,
-        (left, right, bottom): (f32, f32, f32),
+        (left, right, bottom, lowest): (f32, f32, f32, f32),
         painter: &mut Painter,
         scale: f32,
     ) {
         let sub = !self.path.is_empty();
-        let (width, total) = match &self.strip {
+        let (width, full) = match &self.strip {
             Some(strip) => {
                 let icons: f32 = strip
                     .icons
@@ -514,7 +532,10 @@ impl Menu {
             }
             None => Self::size_of(self.current(), sub, right - left, painter, scale),
         };
+        let total = full.min((lowest - bottom).max(LEAST_H));
         self.width = width;
+        self.reach = full - total;
+        self.scroll(0.0);
         if self.open {
             self.tall = total;
             if self.h.value() < 0.5 {
@@ -655,6 +676,15 @@ impl Menu {
             }
             None => (x, bottom),
         };
+        let area = [x, spot.1, x + w, bottom + self.tall.max(h)];
+        let pointer = pointer.filter(|at| at.1 >= area[1] && at.1 < bottom + h);
+        let past = |past: f32| (past / EDGE_RAMP).clamp(0.0, 1.0);
+        let edges = [
+            area[1],
+            past(self.scrolled),
+            area[3],
+            past(self.reach - self.scrolled),
+        ];
         if let Some(leaving) = &self.leaving {
             let shown = leaving.opacity.value().clamp(0.0, 1.0);
             if shown > 0.001 {
@@ -663,7 +693,7 @@ impl Menu {
                 Self::paint_rows(
                     &leaving.node,
                     leaving.sub,
-                    spot,
+                    (spot.0, spot.1 - leaving.scrolled),
                     row_w,
                     None,
                     None,
@@ -673,6 +703,9 @@ impl Menu {
                     out,
                 );
                 drift(&mut out[from..], shown, scale);
+                for sprite in &mut out[from..] {
+                    *sprite = sprite.within(area);
+                }
             }
         }
         let shown = self.content.value().clamp(0.0, 1.0);
@@ -680,7 +713,7 @@ impl Menu {
         self.rows = Self::paint_rows(
             self.current(),
             sub,
-            spot,
+            (spot.0, spot.1 - self.scrolled),
             width - 2.0 * PAD,
             pointer,
             Some((&mut glass, held)),
@@ -691,8 +724,23 @@ impl Menu {
         );
         glass.finish();
         self.glass = glass;
+        if self.reach > 0.0 {
+            self.rows
+                .retain_mut(|row| match cut(row.rect, area[1], bottom + h) {
+                    Some(rect) => {
+                        row.rect = rect;
+                        true
+                    }
+                    None => false,
+                });
+        }
         self.rows.extend(icon_rows);
         drift(&mut out[from..], shown, scale);
+        if self.reach > 0.0 {
+            for sprite in &mut out[from..] {
+                *sprite = sprite.within(area).fading(edges);
+            }
+        }
         for sprite in &mut out[first..] {
             *sprite = sprite.within(clip);
         }
@@ -838,3 +886,7 @@ impl Menu {
         rows
     }
 }
+
+#[cfg(test)]
+#[path = "menu_test.rs"]
+mod tests;

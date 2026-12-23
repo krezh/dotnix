@@ -194,6 +194,14 @@ impl MarkdownBlocks {
         name.make_ascii_lowercase();
         let attributes = &tag[name_end..];
         if self.skip_depth > 0 {
+            let empty = attributes.trim_end().ends_with('/')
+                || matches!(
+                    &*name,
+                    b"img" | b"br" | b"hr" | b"input" | b"wbr" | b"source"
+                );
+            if empty {
+                return;
+            }
             if closing {
                 self.skip_depth -= 1;
             } else {

@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, hash_map},
+    path::PathBuf,
+    sync::Arc,
+    time::Instant,
+};
 
 use crate::{
     apps::{self, App},
@@ -281,9 +286,9 @@ impl features::Local for Local {
         let mut measured = false;
         for window in self.windows.iter() {
             let name = self.name(window);
-            if !self.names.contains_key(&name) {
-                let lines = measure.wrapped_lines(&name, TITLE_SIZE, NAME_W);
-                self.names.insert(name, lines.max(1));
+            if let hash_map::Entry::Vacant(place) = self.names.entry(name) {
+                let lines = measure.wrapped_lines(place.key(), TITLE_SIZE, NAME_W);
+                place.insert(lines.max(1));
                 measured = true;
             }
         }

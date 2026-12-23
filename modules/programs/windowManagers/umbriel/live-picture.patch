@@ -1,0 +1,421 @@
+diff -ruN a/meson.build b/meson.build
+--- a/meson.build	2026-12-24 08:47:02.228585964 +0100
++++ b/meson.build	2026-12-24 08:47:13.966948364 +0100
+@@ -989,6 +989,7 @@
+   'src/output/output.cpp',
+   'src/output/scanout_surface.cpp',
+   'src/output/output_zoom.cpp',
++  'src/output/live_picture.cpp',
+   'src/output/hdr_metadata.cpp',
+   'src/output/colorimetry.cpp',
+   'src/input/seat.cpp',
+diff -ruN a/src/layer/layer_surface.cpp b/src/layer/layer_surface.cpp
+--- a/src/layer/layer_surface.cpp	2026-12-24 08:47:02.159139338 +0100
++++ b/src/layer/layer_surface.cpp	2026-12-24 08:59:11.599340598 +0100
+@@ -168,6 +168,9 @@
+     if (m_layerSurface != nullptr && m_layerSurface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
+       if (Output* out = output()) {
+         out->markBlurBackgroundDirty();
++        if (!m_fade.animating()) {
++          out->dropLivePicture();
++        }
+       }
+     }
+     return true;
+@@ -546,6 +549,14 @@
+       m_fade.snap(1.0);
+       applyFadeAlpha();
+     }
++    if (Output* out = output();
++        out != nullptr && m_layerSurface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
++      if (m_fade.animating()) {
++        out->keepLivePicture();
++      } else {
++        out->dropLivePicture();
++      }
++    }
+   }
+ 
+   void LayerSurface::handleUnmap() {
+diff -ruN a/src/output/live_picture.cpp b/src/output/live_picture.cpp
+--- a/src/output/live_picture.cpp	1970-01-01 01:00:00.000000000 +0100
++++ b/src/output/live_picture.cpp	2026-12-24 08:50:04.803815041 +0100
+@@ -0,0 +1,143 @@
++#include "output/live_picture.h"
++
++#include "wlr.h"
++
++#include <cstdint>
++#include <fcntl.h>
++#include <memory>
++
++extern "C" {
++#include <wlr/interfaces/wlr_buffer.h>
++#include <wlr/render/dmabuf.h>
++#if UMBRIEL_HAS_DRM_BACKEND
++#include <drm_fourcc.h>
++#include <wlr/backend/drm.h>
++#include <xf86drm.h>
++#include <xf86drmMode.h>
++#endif
++}
++
++namespace umbriel {
++
++#if UMBRIEL_HAS_DRM_BACKEND
++  namespace {
++
++    // wlr_buffer first: the callbacks cast back from it.
++    struct LivePicture {
++      wlr_buffer base;
++      wlr_dmabuf_attributes dmabuf;
++    };
++
++    void destroyPicture(wlr_buffer* buffer) {
++      auto* picture = reinterpret_cast<LivePicture*>(buffer);
++      wlr_buffer_finish(buffer);
++      wlr_dmabuf_attributes_finish(&picture->dmabuf);
++      delete picture;
++    }
++
++    bool pictureDmabuf(wlr_buffer* buffer, wlr_dmabuf_attributes* dmabuf) {
++      *dmabuf = reinterpret_cast<LivePicture*>(buffer)->dmabuf;
++      return true;
++    }
++
++    const wlr_buffer_impl kPictureImpl = {
++        .destroy = destroyPicture,
++        .get_dmabuf = pictureDmabuf,
++        .get_shm = nullptr,
++        .begin_data_ptr_access = nullptr,
++        .end_data_ptr_access = nullptr,
++    };
++
++    struct ConnectorDeleter {
++      void operator()(drmModeConnector* connector) const { drmModeFreeConnector(connector); }
++    };
++    struct EncoderDeleter {
++      void operator()(drmModeEncoder* encoder) const { drmModeFreeEncoder(encoder); }
++    };
++    struct CrtcDeleter {
++      void operator()(drmModeCrtc* crtc) const { drmModeFreeCrtc(crtc); }
++    };
++    struct FramebufferDeleter {
++      void operator()(drmModeFB2* framebuffer) const { drmModeFreeFB2(framebuffer); }
++    };
++
++    uint32_t liveFramebuffer(int fd, uint32_t connectorId) {
++      const std::unique_ptr<drmModeConnector, ConnectorDeleter> connector(drmModeGetConnectorCurrent(fd, connectorId));
++      if (!connector || connector->encoder_id == 0) {
++        return 0;
++      }
++      const std::unique_ptr<drmModeEncoder, EncoderDeleter> encoder(drmModeGetEncoder(fd, connector->encoder_id));
++      if (!encoder || encoder->crtc_id == 0) {
++        return 0;
++      }
++      const std::unique_ptr<drmModeCrtc, CrtcDeleter> crtc(drmModeGetCrtc(fd, encoder->crtc_id));
++      // A picture larger than the mode is a framebuffer spanning displays, not this output's own.
++      return crtc && crtc->mode_valid != 0 && crtc->x == 0 && crtc->y == 0 ? crtc->buffer_id : 0;
++    }
++
++    bool exportFramebuffer(int fd, const drmModeFB2& framebuffer, wlr_dmabuf_attributes& dmabuf) {
++      dmabuf.width = static_cast<int32_t>(framebuffer.width);
++      dmabuf.height = static_cast<int32_t>(framebuffer.height);
++      dmabuf.format = framebuffer.pixel_format;
++      dmabuf.modifier =
++          (framebuffer.flags & DRM_MODE_FB_MODIFIERS) != 0 ? framebuffer.modifier : DRM_FORMAT_MOD_INVALID;
++      for (int plane = 0; plane < 4 && framebuffer.handles[plane] != 0; ++plane) {
++        int planeFd = -1;
++        if (drmPrimeHandleToFD(fd, framebuffer.handles[plane], DRM_CLOEXEC, &planeFd) != 0) {
++          return false;
++        }
++        dmabuf.fd[plane] = planeFd;
++        dmabuf.stride[plane] = framebuffer.pitches[plane];
++        dmabuf.offset[plane] = framebuffer.offsets[plane];
++        dmabuf.n_planes = plane + 1;
++      }
++      return dmabuf.n_planes > 0;
++    }
++
++    // Planes sharing a buffer share its handle, which must be closed once.
++    void closeHandles(int fd, const drmModeFB2& framebuffer) {
++      for (int plane = 0; plane < 4; ++plane) {
++        bool closed = framebuffer.handles[plane] == 0;
++        for (int earlier = 0; earlier < plane; ++earlier) {
++          closed = closed || framebuffer.handles[earlier] == framebuffer.handles[plane];
++        }
++        if (!closed) {
++          drmCloseBufferHandle(fd, framebuffer.handles[plane]);
++        }
++      }
++    }
++
++  } // namespace
++
++  wlr_buffer* livePictureOf(wlr_output* output) {
++    if (!wlr_output_is_drm(output)) {
++      return nullptr;
++    }
++    // The kernel hands out a framebuffer's buffers only to the DRM master, so this needs the backend's own fd.
++    const int fd = wlr_backend_get_drm_fd(output->backend);
++    if (fd < 0) {
++      return nullptr;
++    }
++    const uint32_t id = liveFramebuffer(fd, wlr_drm_connector_get_id(output));
++    if (id == 0) {
++      return nullptr;
++    }
++    const std::unique_ptr<drmModeFB2, FramebufferDeleter> framebuffer(drmModeGetFB2(fd, id));
++    if (!framebuffer) {
++      return nullptr;
++    }
++    auto* picture = new LivePicture{};
++    const bool exported = exportFramebuffer(fd, *framebuffer, picture->dmabuf);
++    closeHandles(fd, *framebuffer);
++    wlr_buffer_init(&picture->base, &kPictureImpl, picture->dmabuf.width, picture->dmabuf.height);
++    if (!exported) {
++      wlr_buffer_drop(&picture->base);
++      return nullptr;
++    }
++    return &picture->base;
++  }
++#else
++  wlr_buffer* livePictureOf(wlr_output* /*output*/) { return nullptr; }
++#endif
++
++} // namespace umbriel
+diff -ruN a/src/output/live_picture.h b/src/output/live_picture.h
+--- a/src/output/live_picture.h	1970-01-01 01:00:00.000000000 +0100
++++ b/src/output/live_picture.h	2026-12-24 08:47:02.251906140 +0100
+@@ -0,0 +1,13 @@
++#pragma once
++
++struct wlr_buffer;
++struct wlr_output;
++
++namespace umbriel {
++
++  // The picture the output's CRTC still scans out, left by whoever drove the display before this session, such as a
++  // greeter. nullptr when the output is dark, not a DRM output, or its picture cannot be shared. The caller owns the
++  // buffer and drops it.
++  wlr_buffer* livePictureOf(wlr_output* output);
++
++} // namespace umbriel
+diff -ruN a/src/output/output.cpp b/src/output/output.cpp
+--- a/src/output/output.cpp	2026-12-24 08:47:02.159344174 +0100
++++ b/src/output/output.cpp	2026-12-24 09:02:22.503776397 +0100
+@@ -16,6 +16,7 @@
+ #include "output/hdr_format.h"
+ #include "output/hdr_metadata.h"
+ #include "output/identity.h"
++#include "output/live_picture.h"
+ #include "output/mode_selection.h"
+ #include "output/output_zoom.h"
+ #include "output/rendered_state_commit.h"
+@@ -320,6 +321,7 @@
+ 
+     applyCursorConfig();
+     m_desktopEnabled = m_server->initialOutputEnabled(*this);
++    holdLivePicture();
+     if (!applyConfiguredState()) {
+       // Do not advertise a logical output whose initial backend enable failed.
+       // Keeping it disabled lets a later output-enable action retry the commit.
+@@ -354,6 +356,11 @@
+     m_viewRoot = wlr_scene_tree_create(m_server->sceneRoots().tree(SceneRoot::Windows));
+     m_fullscreenRoot = wlr_scene_tree_create(m_server->sceneRoots().tree(SceneRoot::Fullscreen));
+     m_pinnedRoot = wlr_scene_tree_create(m_server->sceneRoots().tree(SceneRoot::Pinned));
++    if (m_livePicture != nullptr) {
++      wlr_scene_node_place_below(
++          &m_livePicture->node, &m_server->sceneRoots().shellLayer(ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND)->node
++      );
++    }
+     arrangeLayers();
+     m_workspaceGroup = std::make_unique<WorkspaceGroup>(*m_server, *this);
+   }
+@@ -968,6 +975,73 @@
+     return mask;
+   }
+ 
++  void Output::holdLivePicture() {
++    // How long the shell gets to draw a wallpaper, or a greeter to lock, before the picture goes without one.
++    constexpr int kWaitMs = 5000;
++    // Only while starting, before any client has connected: outputs are also recreated on returning from another VT,
++    // whose picture is not ours to show.
++    if (!m_desktopEnabled
++        || m_server->sessionLocked()
++        || hdrRequested()
++        || wl_list_empty(wl_display_get_client_list(m_server->display())) == 0) {
++      return;
++    }
++    wlr_buffer* buffer = livePictureOf(m_output);
++    if (buffer == nullptr) {
++      return;
++    }
++    // A picture the renderer cannot read would be drawn as nothing.
++    if (wlr_texture* texture = wlr_texture_from_buffer(m_server->renderer(), buffer)) {
++      wlr_texture_destroy(texture);
++      m_livePictureTimer =
++          wl_event_loop_add_timer(wl_display_get_event_loop(m_server->display()), onLivePictureTimer, this);
++      if (m_livePictureTimer != nullptr) {
++        m_livePicture = wlr_scene_buffer_create(&m_server->scene()->tree, buffer);
++      }
++    }
++    wlr_buffer_drop(buffer);
++    if (m_livePicture == nullptr) {
++      dropLivePicture();
++      return;
++    }
++    wl_event_source_timer_update(m_livePictureTimer, kWaitMs);
++    kLog.info("output '{}': holding the picture already on the display", m_output->name);
++  }
++
++  void Output::placeLivePicture(const wlr_box& box, wl_output_transform transform) {
++    if (m_livePicture == nullptr) {
++      return;
++    }
++    wlr_scene_node_set_position(&m_livePicture->node, box.x, box.y);
++    wlr_scene_buffer_set_dest_size(m_livePicture, box.width, box.height);
++    wlr_scene_buffer_set_transform(m_livePicture, transform);
++  }
++
++  void Output::keepLivePicture() {
++    // Only for a wallpaper that goes away before it has faded in, or a lock that never draws.
++    constexpr int kFadeLimitMs = 5000;
++    if (m_livePictureTimer != nullptr) {
++      wl_event_source_timer_update(m_livePictureTimer, kFadeLimitMs);
++    }
++  }
++
++  void Output::dropLivePicture() {
++    if (m_livePictureTimer != nullptr) {
++      wl_event_source_remove(m_livePictureTimer);
++      m_livePictureTimer = nullptr;
++    }
++    if (m_livePicture != nullptr) {
++      wlr_scene_node_destroy(&m_livePicture->node);
++      m_livePicture = nullptr;
++      markBlurBackgroundDirty();
++    }
++  }
++
++  int Output::onLivePictureTimer(void* data) {
++    static_cast<Output*>(data)->dropLivePicture();
++    return 0;
++  }
++
+   bool Output::applyConfiguredState(bool stageGeometry) {
+     if (m_workspaceGroup != nullptr) {
+       m_workspaceGroup->abandonReveal();
+@@ -1353,6 +1427,13 @@
+         wlr_output_state_finish(&frameState);
+         return FormatCommitResult::Retry;
+       }
++      if (unbound && m_livePicture != nullptr && !m_server->sessionLocked()) {
++        placeLivePicture(
++            pendingSceneBox(*m_output, frameState, *m_sceneOutput),
++            (frameState.committed & WLR_OUTPUT_STATE_TRANSFORM) != 0 ? frameState.transform : m_output->transform
++        );
++        wlr_scene_node_raise_to_top(&m_livePicture->node);
++      }
+     }
+ 
+     const int captureLocks = externalRenderLocks();
+@@ -1843,6 +1924,7 @@
+ 
+   Output::~Output() {
+     m_server->unregisterAnimatable(m_zoom.get());
++    dropLivePicture();
+     if (m_backgroundPopupUpdate.link.next != nullptr) {
+       wl_list_remove(&m_backgroundPopupUpdate.link);
+       m_backgroundPopupUpdate.link.next = nullptr;
+@@ -1983,6 +2065,10 @@
+     // A decorative frame constrains windows, not the shell's own panels or input shields.
+     shellMaterial::reserve(*this, outputArea, usableArea);
+     updateOptimizedBlur(outputArea);
++    placeLivePicture(
++        {.x = m_sceneOutput->x, .y = m_sceneOutput->y, .width = layerArea.width, .height = layerArea.height},
++        m_output->transform
++    );
+ 
+     // Layer trees are output-local; pin them to the scene-output origin. They are clipped to the output like the
+     // content roots below, so a layer surface (or its popup) larger than its output, or pushed past an edge by its
+@@ -2512,9 +2598,8 @@
+       m_tearingFallbackReason.clear();
+     } else if (const std::optional<bool> rule = tearingView->resolvedRules().allowTearing; rule && !*rule) {
+       m_tearingFallbackReason.clear();
+-    } else if (
+-        !tearingView->resolvedRules().allowTearing && !m_server->surfaceTreeTearingAsync(tearingView->rootSurface())
+-    ) {
++    } else if (!tearingView->resolvedRules().allowTearing
++               && !m_server->surfaceTreeTearingAsync(tearingView->rootSurface())) {
+       m_tearingFallbackReason.clear();
+     } else if (m_server->sessionLocked()) {
+       tearingFrameEligible = false;
+@@ -2727,9 +2812,9 @@
+           m_lastPresentationFlags.reset();
+           if (commitTearing) {
+             m_tearingFallbackReason.clear();
+-          } else if (
+-              recoveringFromFailedCommit && !backendRejectedTearing && !m_tearingRecovery.regularCommitPending()
+-          ) {
++          } else if (recoveringFromFailedCommit
++                     && !backendRejectedTearing
++                     && !m_tearingRecovery.regularCommitPending()) {
+             m_tearingFallbackReason = "recovered with regular page flip";
+           }
+           if (SessionLock* lock = m_server->sessionLock()) {
+diff -ruN a/src/output/output.h b/src/output/output.h
+--- a/src/output/output.h	2026-12-24 08:47:02.159371494 +0100
++++ b/src/output/output.h	2026-12-24 08:59:09.307222846 +0100
+@@ -28,6 +28,7 @@
+ struct wlr_output_head_v1_state;
+ struct wlr_buffer;
+ struct wlr_output_layout_output;
++struct wlr_scene_buffer;
+ struct wlr_scene_rect;
+ struct wlr_scene_output;
+ struct wlr_scene_output_state_options;
+@@ -229,6 +230,9 @@
+     bool shouldDeferScratchRetirement() const;
+     void scheduleScratchRetirement();
+     void scheduleFullFrame();
++    // The output's wallpaper is fading in over the picture held since startup, which stays until dropLivePicture().
++    void keepLivePicture();
++    void dropLivePicture();
+     // Commit this custom mode and arrange around it. `refreshMHz` paces frames; 0 keeps the backend's default.
+     void applyMode(int width, int height, int refreshMHz = 0);
+     void handleExternalConfigChange();
+@@ -293,6 +297,11 @@
+     std::array<int, 2> configuredPosition() const;
+     void arrangeLayer(wlr_scene_tree* tree, const wlr_box* fullArea, wlr_box* usableArea, bool exclusive);
+     void updateOptimizedBlur(const wlr_box& fullArea);
++    // Shows the picture this display already has under everything else, so taking over from a greeter does not go
++    // through a black frame before the shell has drawn.
++    void holdLivePicture();
++    void placeLivePicture(const wlr_box& box, wl_output_transform transform);
++    static int onLivePictureTimer(void* data);
+     void updateHdrAvailability(bool activationRejected = false);
+     // Characterize the panel from the configured source (ICC file > EDID) and
+     // cache the SDR gamut transform. `force` re-reads the profile; HDR
+@@ -331,6 +340,8 @@
+     wlr_scene_tree* m_fullscreenRoot = nullptr;
+     wlr_scene_tree* m_pinnedRoot = nullptr;
+     wlr_scene_optimized_blur* m_optimizedBlur = nullptr;
++    wlr_scene_buffer* m_livePicture = nullptr;
++    wl_event_source* m_livePictureTimer = nullptr;
+     std::unique_ptr<WorkspaceGroup> m_workspaceGroup;
+     wlr_box m_localUsableArea{};
+     wlr_box m_arrangedUsableArea{};
+--- a/src/server/server_lock.cpp	2026-12-25 02:48:45.547743042 +0100
++++ b/src/server/server_lock.cpp	2026-12-25 02:48:58.362024840 +0100
+@@ -46,6 +46,10 @@
+       m_permissions->dismissConfirmation();
+     }
+ 
++    // A greeter locks at once; the picture stays until its lock surfaces cover it.
++    for (const auto& output : m_outputs) {
++      output->keepLivePicture();
++    }
+     m_sessionLock = std::make_unique<SessionLock>(*this, lock, m_lockedHint.get());
+     updateDrmLeaseState();
+     m_sessionLock->start();

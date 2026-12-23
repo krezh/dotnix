@@ -83,6 +83,7 @@ pub struct Calendar {
     pub sync: Setting<u64>,
     /// Text read from the clipboard for the field being typed in, numbered so each is taken once.
     pub pasted: Option<(u64, String)>,
+    pub unread: bool,
 }
 
 impl Default for Calendar {
@@ -107,8 +108,17 @@ impl Default for Calendar {
             editing: Check::default(),
             sync: Setting::free(DEFAULT_SYNC_SECONDS),
             pasted: None,
+            unread: false,
         }
     }
+}
+
+/// Which of the fields typed in is why it was not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Link,
+    Username,
+    Secret,
 }
 
 /// A link checked before what was typed with it is kept.
@@ -117,6 +127,8 @@ pub struct Check {
     pub busy: bool,
     /// Why the last one was not kept.
     pub error: Option<String>,
+    /// `None` when no field is to blame, such as when it could not be stored.
+    pub fault: Option<Fault>,
     /// Counts those kept, so the panel puts its form away once one is.
     pub done: u64,
     /// Counts links checked, so the answer for one given up on is passed over.
@@ -136,6 +148,7 @@ impl Check {
         self.number += 1;
         self.busy = false;
         self.error = None;
+        self.fault = None;
     }
 
     /// Whether the link numbered `number` is still waited for, no longer so from now on.
@@ -147,12 +160,14 @@ impl Check {
         waited
     }
 
-    pub fn fail(&mut self, why: String) {
+    pub fn fail(&mut self, fault: Option<Fault>, why: String) {
         self.error = Some(why);
+        self.fault = fault;
     }
 
     pub fn finish(&mut self) {
         self.error = None;
+        self.fault = None;
         self.done += 1;
     }
 }

@@ -58,6 +58,24 @@ fn rejects_missing_or_unusable_quota_instead_of_zero() {
 }
 
 #[test]
+fn a_limit_without_a_cap_leaves_the_others() {
+    let parsed = parse(
+        &json!({"reports": [{"provider": "anthropic", "limits": [
+            limit("extra", json!({"used": 3.5, "unit": "usd"})),
+            limit("five-hour", json!({"usedFraction": 0.5})),
+        ]}]}),
+        1000,
+    )
+    .unwrap();
+    let ids: Vec<_> = parsed.providers[0]
+        .limits
+        .iter()
+        .map(|limit| limit.id.as_str())
+        .collect();
+    assert_eq!(ids, ["five-hour"]);
+}
+
+#[test]
 fn ignores_accounts_without_usage_but_keeps_disabled_credentials() {
     let parsed = parse(
         &json!({"reports": [], "disabledCredentials": [

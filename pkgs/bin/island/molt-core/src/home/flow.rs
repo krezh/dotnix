@@ -78,6 +78,10 @@ impl Home {
         (home, effect)
     }
 
+    pub fn pulling(&self) -> Option<Repository> {
+        matches!(self.repository, Repository::Updating(_)).then(|| self.repository.clone())
+    }
+
     pub fn busy(&self) -> bool {
         matches!(
             self.repository,

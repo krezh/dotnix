@@ -6,11 +6,12 @@ use std::{
         Arc,
         atomic::{AtomicU64, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
     mascot::{Body, Mood, Pose, jelly},
+    providers::claude::hook,
     runtime::Held,
     sessions::session::{Activity, Request},
     settings::Mascot,
@@ -100,6 +101,8 @@ impl Default for Passing {
     }
 }
 
+const STEADY: Duration = Duration::from_millis(300);
+
 #[derive(Default)]
 pub struct View {
     pub(super) number: Number,
@@ -133,6 +136,7 @@ pub struct View {
     known: Vec<Request>,
     /// Ones just gone, still sliding out, until then.
     pub(super) leaving: Vec<(Request, Instant)>,
+    moved: Option<Instant>,
     /// This island's Jelly, unless the mascot is off.
     jelly: Option<Body>,
     /// The pointer is over the island.
@@ -179,6 +183,14 @@ impl View {
             .filter(|known| !state.requests.iter().any(|request| request.id == known.id))
         {
             self.leaving.push((gone.clone(), now + reveal::LEAVE));
+            self.moved = Some(now);
+        }
+        if state
+            .requests
+            .iter()
+            .any(|request| !self.known.iter().any(|known| known.id == request.id))
+        {
+            self.moved = Some(now);
         }
         self.known = state.requests.to_vec();
         self.sync_jelly(state, now);
@@ -277,10 +289,11 @@ impl View {
             .working
             .iter()
             .filter(|id| {
-                state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == **id && session.activity == Activity::Idle)
+                state.sessions.iter().any(|session| {
+                    session.id == **id
+                        && session.activity == Activity::Idle
+                        && !hook::halted(session)
+                })
             })
             .count();
         let answered = self.chatting
@@ -320,7 +333,6 @@ impl View {
         self.picks.get(&id).cloned().unwrap_or_default()
     }
 
-    /// Picks `option` of the question being asked; one of a single choice replaces the last.
     /// Puts `text` in the field, typing itself in.
     pub(super) fn fill(&mut self, text: String) {
         self.editing = None;
@@ -343,6 +355,7 @@ impl View {
         editing
     }
 
+    /// Picks `option` of the question being asked; one of a single choice replaces the last.
     pub(super) fn pick(&mut self, id: u64, option: usize, multi: bool) {
         let picks = self.picks.entry(id).or_default();
         let step = picks.step;
@@ -376,7 +389,25 @@ impl View {
     }
     /// With nothing picked, this skips the question.
     pub(super) fn next_question(&mut self, id: u64) {
-        self.picks.entry(id).or_default().step += 1;
+        if self.steady() {
+            self.picks.entry(id).or_default().step += 1;
+            self.moved = Some(Instant::now());
+        }
+    }
+
+    pub(super) fn steady(&self) -> bool {
+        self.leaving.is_empty() && self.moved.is_none_or(|at| at.elapsed() >= STEADY)
+    }
+
+    pub(super) fn cards<'a>(&'a self, state: &'a State) -> Vec<(&'a Request, bool)> {
+        let mut cards: Vec<_> = state
+            .requests
+            .iter()
+            .map(|request| (request, false))
+            .chain(self.leaving.iter().map(|(request, _)| (request, true)))
+            .collect();
+        cards.sort_by_key(|(request, _)| request.id);
+        cards
     }
 }
 
@@ -456,7 +487,11 @@ impl View {
     /// Lets go of the requests that have finished sliding out, and wakes Jelly for what is due.
     pub(super) fn settle(&mut self) {
         let now = Instant::now();
+        let before = self.leaving.len();
         self.leaving.retain(|(_, until)| *until > now);
+        if self.leaving.len() != before {
+            self.moved = Some(now);
+        }
         if let Some(body) = &mut self.jelly {
             body.wake(now);
         }

@@ -14,6 +14,30 @@ pub fn parse<'a>(
     path: &str,
     commands: &[&str],
 ) -> Result<Vec<(&'a Opt, Option<String>)>, Mistake> {
+    read(opts, args, path, |arg| {
+        Err(unknown(opts, &arg, path, commands))
+    })
+}
+
+pub fn parse_mixed<'a>(
+    opts: &'a [Opt],
+    args: impl IntoIterator<Item = String>,
+    path: &str,
+) -> Result<(Vec<(&'a Opt, Option<String>)>, Vec<String>), Mistake> {
+    let mut words = Vec::new();
+    let found = read(opts, args, path, |arg| {
+        words.push(arg);
+        Ok(())
+    })?;
+    Ok((found, words))
+}
+
+fn read<'a>(
+    opts: &'a [Opt],
+    args: impl IntoIterator<Item = String>,
+    path: &str,
+    mut bare: impl FnMut(String) -> Result<(), Mistake>,
+) -> Result<Vec<(&'a Opt, Option<String>)>, Mistake> {
     let mut found = Vec::new();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -24,7 +48,11 @@ pub fn parse<'a>(
             _ => (arg.clone(), None),
         };
         let Some(opt) = opts.iter().find(|opt| opt.is(&spelled)) else {
-            return Err(unknown(opts, &arg, path, commands));
+            if arg.starts_with('-') {
+                return Err(unknown(opts, &arg, path, &[]));
+            }
+            bare(arg)?;
+            continue;
         };
         let value = match opt.value {
             None if inline.is_some() => {

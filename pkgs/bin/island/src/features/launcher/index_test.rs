@@ -206,3 +206,15 @@ fn unrelated_parent_events_do_not_request_an_index_refresh() {
         Err(mpsc::RecvTimeoutError::Timeout)
     );
 }
+
+#[test]
+fn apps_in_a_folder_made_later_are_found() {
+    let fixture = Fixture::new();
+    let dir = fixture.dir("applications");
+    let mut running = Running::new(vec![dir]);
+    let folder = fixture.dir("applications/wine");
+    Fixture::app(&folder.join("first.desktop"), "First", "first");
+    running.observe(&[("First", "first")]);
+    Fixture::app(&folder.join("second.desktop"), "Second", "second");
+    running.observe(&[("First", "first"), ("Second", "second")]);
+}

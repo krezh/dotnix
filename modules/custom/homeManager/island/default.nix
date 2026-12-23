@@ -36,8 +36,37 @@
       greeter = config.services.greetd.settings.default_session.user;
       handoff = "/run/island-login";
       vt = "7";
-      login = "${lib.getExe config.programs.umbriel.package} -c ${umbrielConfig} -s ${lib.escapeShellArg greet}";
+      splash = config.boot.plymouth.enable;
+      plymouth = lib.getExe' config.boot.plymouth.package "plymouth";
+      start = lib.optionalString splash "touch ${handoff}/shown; " + "exec ${greet}";
+      login = "${lib.getExe config.programs.umbriel.package} -c ${umbrielConfig} -s ${lib.escapeShellArg start}";
+      hidden = "\\033[?25l\\033[H\\033[2J";
       systemctl = lib.getExe' config.systemd.package "systemctl";
+      takeTerminal = pkgs.writeShellScript "island-login-terminal" ''
+        PATH=${
+          lib.makeBinPath (
+            [
+              pkgs.coreutils
+              pkgs.kbd
+            ]
+            ++ lib.optionals splash [
+              pkgs.perl
+              config.boot.plymouth.package
+            ]
+          )
+        }
+        ${lib.optionalString splash ''
+          if timeout 2 plymouth --ping; then
+            timeout 2 plymouth update --status=island-rest
+            sleep 0.35
+            perl -e 'open(my $t, "+<", "/dev/tty${vt}") or die $!; ioctl($t, 0x4B3A, 1) or die $!'
+            printf '${hidden}' > /dev/tty${vt}
+            timeout 3 chvt ${vt} && timeout 3 plymouth deactivate && exit 0
+            timeout 5 plymouth quit
+          fi
+        ''}
+        exec chvt ${vt}
+      '';
       onOwnTerminal = pkgs.writeShellScript "island-login" ''
         GREETD_SOCK=$(<${handoff}/sock)
         export GREETD_SOCK ISLAND_GREET_HANDOFF=${handoff}
@@ -47,6 +76,7 @@
         PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH
         terminal=$(stty -g)
         stty -isig -echo
+        ${lib.optionalString splash "printf '${hidden}'"}
         rm -f ${handoff}/want
         printf '%s' "$GREETD_SOCK" > ${handoff}/sock
         mkfifo -m 600 ${handoff}/want
@@ -55,6 +85,15 @@
         stty "$terminal"
         [ "$word" = started ] || exec ${login}
       '';
+      sizes = lib.unique (
+        lib.concatMap (
+          output:
+          let
+            size = builtins.match "([0-9]+x[0-9]+).*" (output.mode or "");
+          in
+          lib.optionals (size != null) size
+        ) (lib.attrValues (umbriel.output or { }))
+      );
       giveUp = pkgs.writeShellScript "island-login-give-up" ''
         [ -p ${handoff}/want ] || exit 0
         exec ${lib.getExe' pkgs.coreutils "timeout"} 2 ${pkgs.runtimeShell} -c 'echo failed > ${handoff}/want'
@@ -75,6 +114,13 @@
               message = "island's login screen shows one user, but homeModules.island.login is on for ${lib.concatStringsSep ", " (lib.attrNames greeted)}.";
             }
           ];
+
+          boot.plymouth = lib.mkIf config.boot.plymouth.enable {
+            theme = "island";
+            themePackages = [
+              (if sizes == [ ] then pkgs.island-plymouth else pkgs.island-plymouth.override { inherit sizes; })
+            ];
+          };
 
           services.greetd = {
             enable = true;
@@ -115,7 +161,7 @@
                   TTYPath = "/dev/tty${vt}";
                   StandardInput = "tty";
                   StandardOutput = "journal";
-                  ExecStartPre = "+${lib.getExe' pkgs.kbd "chvt"} ${vt}";
+                  ExecStartPre = "+${takeTerminal}";
                   ExecStart = onOwnTerminal;
                   Restart = "on-failure";
                   RestartMode = "direct";
@@ -150,6 +196,42 @@
               "d ${state} 0755 ${greeter} ${greeter} - -"
               "d ${state}/${user} 0750 ${user} ${greeter} - -"
             ];
+          };
+        })
+        (lib.mkIf (greeted != { } && splash) {
+          services.greetd.package = pkgs.greetd.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./greetd-splash.patch ];
+          });
+
+          systemd = {
+            paths.island-login-shown = {
+              description = "Watch for island's login screen holding the boot splash";
+              wantedBy = [ "multi-user.target" ];
+              pathConfig.PathExists = "${handoff}/shown";
+            };
+
+            timers.plymouth-quit = {
+              description = "End the boot splash if the login screen never takes over";
+              wantedBy = [ "multi-user.target" ];
+              timerConfig.OnActiveSec = 30;
+            };
+
+            services = {
+              greetd.serviceConfig.Type = lib.mkForce "simple";
+              plymouth-quit.wantedBy = lib.mkForce [ ];
+              plymouth-quit-wait.wantedBy = lib.mkForce [ ];
+
+              island-login-shown = {
+                description = "End the boot splash behind island's login screen";
+                serviceConfig = {
+                  Type = "oneshot";
+                  ExecStart = [
+                    "${lib.getExe' pkgs.coreutils "rm"} -f ${handoff}/shown"
+                    "-${plymouth} quit --retain-splash"
+                  ];
+                };
+              };
+            };
           };
         })
       ];
@@ -358,7 +440,8 @@
         slide_down = "bottom";
         instant = "none";
       };
-      configFile = toml.generate "island.toml" {
+      configFile = toml.generate "island.toml" (lib.recursiveUpdate configured cfg.settings);
+      configured = {
         bar = {
           inherit (cfg.bar)
             widgets
@@ -569,6 +652,15 @@
           description = "island derivation to use.";
         };
 
+        settings = lib.mkOption {
+          inherit (toml) type;
+          default = { };
+          example = {
+            features.ai.chat.ignore_apps = [ "org.keepassxc.KeePassXC" ];
+          };
+          description = "Settings written to config.toml as they are, over those of the other options.";
+        };
+
         bar = {
           widgets = lib.mkOption {
             type = lib.types.listOf widget;
@@ -582,8 +674,8 @@
               "caffeine"
               "media"
               "clock"
-              "notifications"
               "session"
+              "notifications"
             ];
             description = "Widgets in the bar, left to right.";
           };
@@ -798,7 +890,7 @@
           type = lib.types.str;
           default = "info";
           example = "audio=debug,tray=trace";
-          description = "What island logs: a level (error, warn, info, debug, trace) or per module or feature like audio=debug. Follow it with `island logs`.";
+          description = "What island logs: a level (error, warn, info, debug, trace) or per module or feature like audio=debug. Follow it with `island logs`, and change it until island restarts with `island logs level`.";
         };
 
         features = {

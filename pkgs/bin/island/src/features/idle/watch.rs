@@ -32,6 +32,8 @@ pub enum Order {
     StopTouch,
 }
 
+const INPUT_SINCE: u32 = 2;
+
 #[derive(Clone, Copy)]
 enum Kind {
     Step(Step),
@@ -40,6 +42,7 @@ enum Kind {
 
 struct Watch {
     heard: Sender<Heard>,
+    hears_touch: bool,
 }
 
 impl Dispatch<WlRegistry, GlobalListContents> for Watch {
@@ -68,7 +71,9 @@ impl Dispatch<ExtIdleNotificationV1, Kind> for Watch {
     ) {
         let heard = match (event, *kind) {
             (ext_idle_notification_v1::Event::Idled, Kind::Step(step)) => Heard::Idled(step),
-            (ext_idle_notification_v1::Event::Resumed, Kind::Step(step)) => Heard::Resumed(step),
+            (ext_idle_notification_v1::Event::Resumed, Kind::Step(step)) if !watch.hears_touch => {
+                Heard::Resumed(step)
+            }
             (ext_idle_notification_v1::Event::Resumed, Kind::Touch) => Heard::Touched,
             _ => return,
         };
@@ -117,12 +122,12 @@ impl Notifier {
         if self.touch.is_some() {
             return;
         }
-        let touch = if self.notifier.version() >= 2 {
+        let touch = if self.notifier.version() >= INPUT_SINCE {
             self.notifier
-                .get_input_idle_notification(0, &self.seat, &self.queue, Kind::Touch)
+                .get_input_idle_notification(1, &self.seat, &self.queue, Kind::Touch)
         } else {
             self.notifier
-                .get_idle_notification(0, &self.seat, &self.queue, Kind::Touch)
+                .get_idle_notification(1, &self.seat, &self.queue, Kind::Touch)
         };
         self.touch = Some(touch);
     }
@@ -167,6 +172,7 @@ fn watch(
     info!("minding the session going idle");
     let mut watching = Watch {
         heard: heard.clone(),
+        hears_touch: notifier.notifier.version() >= INPUT_SINCE,
     };
     loop {
         queue

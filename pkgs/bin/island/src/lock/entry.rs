@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use tracing::debug;
+
 use super::{auth::Verdict, keyboard::Keystroke, password::Password};
 
 /// The password folds into the opening lock before the glass starts back.
@@ -122,7 +124,9 @@ impl Entry {
 
     /// Ends the time in which the lock can be taken back without the password.
     pub fn end_grace(&mut self) {
-        self.grace_until = None;
+        if self.grace_until.take().is_some() {
+            debug!("the lock can no longer be taken back");
+        }
     }
 
     pub fn leave(&mut self, now: Instant) {
@@ -143,7 +147,7 @@ impl Entry {
     /// Moves on what time alone moves on; whether anything did.
     pub fn tick(&mut self, now: Instant) -> bool {
         if self.grace_until.is_some_and(|until| until <= now) {
-            self.grace_until = None;
+            self.end_grace();
             return true;
         }
         if self.phase == Phase::Leaving && self.left_at.is_some_and(|at| at + LEAVING <= now) {
@@ -164,12 +168,14 @@ impl Entry {
         let Some(password) = self.typed.password.take() else {
             return Asks::Nothing;
         };
+        debug!("checking the password");
         self.phase = Phase::Checking;
         Asks::Check(password)
     }
 
     pub fn key(&mut self, key: &Keystroke, now: Instant) -> Asks {
         if self.grace(now).is_some() {
+            debug!("a key was pressed in time to take the lock back");
             self.leave(now);
             return Asks::Nothing;
         }
@@ -206,6 +212,7 @@ impl Entry {
             return Asks::Nothing;
         }
         if verdict == Verdict::Right {
+            debug!("the password is right");
             self.leave(now);
             return Asks::Nothing;
         }
@@ -214,6 +221,10 @@ impl Entry {
             _ => None,
         };
         self.tries += 1;
+        match &self.reason {
+            Some(reason) => debug!(tries = self.tries, "cannot check the password: {reason}"),
+            None => debug!(tries = self.tries, "the password is wrong"),
+        }
         self.phase = Phase::Refused;
         self.typed = std::mem::take(&mut self.ahead);
         let sent = std::mem::take(&mut self.ahead_sent);

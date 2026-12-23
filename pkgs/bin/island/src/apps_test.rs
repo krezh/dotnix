@@ -1,4 +1,32 @@
-use super::{Entry, last_part, parse};
+use std::fs;
+
+use super::{Entry, Known, entry, last_part, parse};
+
+#[test]
+fn an_app_installed_or_removed_later_is_noticed() {
+    let root = crate::testing::scratch("apps");
+    let nested = root.join("wine/Programs");
+    fs::create_dir_all(&nested).unwrap();
+    let mut known = Known::new(vec![root.clone(), root.join("missing")]);
+    let first = known.revision;
+    assert_eq!(known.refresh().revision, first);
+
+    for (file, class) in [
+        (root.join("new.desktop"), "new"),
+        (nested.join("game.desktop"), "game"),
+    ] {
+        assert_eq!(entry(&known.refresh().entries, class), None);
+        fs::write(
+            &file,
+            format!("[Desktop Entry]\nName=App\nStartupWMClass={class}\n"),
+        )
+        .unwrap();
+        assert!(entry(&known.refresh().entries, class).is_some());
+        fs::remove_file(&file).unwrap();
+        assert_eq!(entry(&known.refresh().entries, class), None);
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
 
 #[test]
 fn reads_name_icon_and_class_from_the_desktop_entry_only() {

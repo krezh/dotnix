@@ -108,6 +108,7 @@
               disable_splash_rendering = true;
               disable_autoreload = true;
               session_lock_xray = true;
+              allow_session_lock_restore = true;
               on_focus_under_fullscreen = 2;
               render_unfocused_fps = 60;
             };

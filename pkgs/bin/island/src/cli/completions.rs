@@ -21,13 +21,18 @@ complete -c island -f -a '(__island_complete)'
 "#;
 
 const BASH: &str = r#"_island() {
-    local IFS=$'\n' current="${COMP_WORDS[COMP_CWORD]}"
-    local -a out
-    out=($(ISLAND __complete -- "${COMP_WORDS[@]:1:COMP_CWORD-1}" "$current"))
+    local line="${COMP_LINE:0:COMP_POINT}" current="" kept=""
+    local -a words out
+    read -ra words <<< "$line"
+    [[ "$line" == *[[:space:]] ]] && words+=("")
+    current="${words[-1]}"
+    mapfile -t out < <(ISLAND __complete -- "${words[@]:1}")
     if [[ "${out[0]}" == "<files>" ]]; then
-        COMPREPLY=($(compgen -f -- "$current"))
+        mapfile -t COMPREPLY < <(compgen -f -- "$current")
     else
         COMPREPLY=("${out[@]%%$'\t'*}")
+        [[ "$COMP_WORDBREAKS" == *=* && "$current" == *=* ]] && kept="${current%"${current##*=}"}"
+        COMPREPLY=("${COMPREPLY[@]#"$kept"}")
     fi
 }
 complete -F _island island

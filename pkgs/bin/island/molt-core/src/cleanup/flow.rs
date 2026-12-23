@@ -42,7 +42,7 @@ pub struct Cleanup {
     /// What is entered for each retention setting.
     pub generations: String,
     pub journals: String,
-    /// The policy the screen opened with, and later the one the cleanup ran with.
+    /// The policy the screen opened with, and later what the cleanup ran with for what it cleaned.
     pub policy: CleanupPolicy,
     pub scanning: bool,
     pub rescanning: bool,
@@ -78,8 +78,11 @@ pub enum Msg {
     Group(u64, CleanupGroup, usize),
     /// Every category of the scan is in, and the volumes they free space on.
     Scanned(u64, Vec<Volume>),
-    /// The main button: arm, confirm, cancel, or scan again.
-    Act,
+    /// The main button: arm, confirm, cancel, or scan again, as it stood when pressed.
+    Act {
+        phase: Phase,
+        armed: bool,
+    },
     Started(u64, CleanupKind),
     Finished(u64, CleanupKind, Result<u64, String>),
     Cleaned {
@@ -207,6 +210,7 @@ impl Cleanup {
             } else {
                 "0".to_owned()
             },
+            keep_caches: self.policy.keep_caches.clone(),
         };
         policy.validate()?;
         Ok(policy)
@@ -359,7 +363,7 @@ impl Cleanup {
                 effects.extend(self.rescan_if_stale());
                 effects
             }
-            Msg::Act => self.act(),
+            Msg::Act { phase, armed } if phase == self.phase && armed == self.armed => self.act(),
             Msg::Started(serial, kind) if serial == self.serial => {
                 self.running.push(kind);
                 Vec::new()
@@ -441,7 +445,12 @@ impl Cleanup {
         self.serial = self.serial.wrapping_add(1);
         self.running.clear();
         self.outcomes.clear();
-        self.policy = policy.clone();
+        if self.is_selected(CleanupKind::Nix) {
+            self.policy.keep_generations = policy.keep_generations;
+        }
+        if self.is_selected(CleanupKind::Journals) {
+            self.policy.journal_max_age = policy.journal_max_age.clone();
+        }
         vec![Effect::Clean {
             serial: self.serial,
             groups: self.selected_groups(),

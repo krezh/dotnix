@@ -9,7 +9,7 @@ use super::{
     state::{Local, Previews},
 };
 use crate::{
-    features::{Feature, Feed, IslandInfo, Outcome, PanelCx, Surface},
+    features::{Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Surface},
     key::{Key, Modifier},
     panel::PanelView,
 };
@@ -27,6 +27,8 @@ impl Feature for Switcher {
 }
 
 impl Surface for Switcher {
+    const GLYPHS: &'static [GlyphSpec] = &[("switcher", &["app-window"])];
+
     const PANEL: Option<&'static str> = Some("switcher");
 
     const KEYBOARD: bool = true;

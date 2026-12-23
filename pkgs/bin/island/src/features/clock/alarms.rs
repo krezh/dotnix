@@ -18,6 +18,7 @@ pub enum Trigger {
     End(i64),
     /// An instant, whenever the event is.
     At(i64),
+    Never,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,15 +54,17 @@ pub fn of(event: &Raw, zones: &Zones) -> Arc<[Alarm]> {
         .components()
         .iter()
         .filter(|child| child.component_kind() == "VALARM")
-        // Apple's way of saying an event has no alarm, with a trigger long past.
-        .filter(|alarm| {
-            !alarm
-                .property_value("ACTION")
-                .is_some_and(|action| action.trim().eq_ignore_ascii_case("NONE"))
-        })
         .filter_map(|alarm| {
+            // Apple's way of saying an event has no alarm, with a trigger long past.
+            let none = alarm
+                .property_value("ACTION")
+                .is_some_and(|action| action.trim().eq_ignore_ascii_case("NONE"));
             Some(Alarm {
-                trigger: trigger(alarm.properties().get("TRIGGER")?, zones)?,
+                trigger: if none {
+                    Trigger::Never
+                } else {
+                    trigger(alarm.properties().get("TRIGGER")?, zones)?
+                },
                 description: alarm
                     .get_description()
                     .map(plain)

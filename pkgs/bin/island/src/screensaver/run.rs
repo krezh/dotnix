@@ -26,11 +26,11 @@ pub fn run(args: Vec<String>) -> i32 {
         cli::print_help(Some("screensaver"));
         return 0;
     }
-    if let Err(mistake) = cli::parse_options(OPTIONS, args.into_iter(), "island screensaver", &[]) {
+    if let Err(mistake) = cli::parse_options(OPTIONS, args, "island screensaver", &[]) {
         cli::print_error(&mistake.lines());
         return 2;
     }
-    logging::start();
+    logging::start_beside();
     match play() {
         Ok(()) => 0,
         Err(reason) => {
@@ -56,7 +56,10 @@ fn play() -> Result<(), String> {
             warn!("playing without the config: {error}");
             super::Settings::default()
         },
-        |config| config.screensaver,
+        |config| {
+            logging::follow_config(&config.log.level);
+            config.screensaver
+        },
     );
     let playing = Playing::new();
     let Some(_held) = playing::hold(playing)? else {

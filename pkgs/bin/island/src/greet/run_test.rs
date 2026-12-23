@@ -10,7 +10,7 @@ use std::{
 
 use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
 
-use super::{CHILD, SOCK, WANTED, hand_off, ready, run};
+use super::{CHILD, HELD, SOCK, Tries, WANTED, hand_off, ready, run};
 use crate::greet::sessions;
 
 /// Where the test run as a child is told its sessions are.
@@ -21,6 +21,21 @@ fn folder(name: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!("island-greet-{name}-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     root
+}
+
+#[test]
+fn a_login_screen_that_keeps_stopping_becomes_plain() {
+    let soon = Duration::from_secs(1);
+    let mut tries = Tries::default();
+    tries.stopped(soon);
+    assert!(!tries.plain);
+    tries.stopped(HELD);
+    tries.stopped(soon);
+    assert!(!tries.plain);
+    tries.stopped(soon);
+    assert!(tries.plain);
+    tries.stopped(HELD);
+    assert!(tries.plain);
 }
 
 fn session(folder: &Path) {

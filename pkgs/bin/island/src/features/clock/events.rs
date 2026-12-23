@@ -181,6 +181,14 @@ fn address(tag: &str) -> Option<String> {
     links::whole(&address).then_some(address)
 }
 
+fn is_tag(inside: &str) -> bool {
+    let named =
+        inside.starts_with(|first: char| first.is_ascii_alphabetic() || "/!".contains(first));
+    let address = links::whole(inside.trim())
+        || (inside.contains('@') && !inside.contains(char::is_whitespace));
+    named && !address
+}
+
 /// Tags some calendars put in descriptions, taken out, with breaks kept as lines and the address
 /// of a link kept after its words, unless those already say it.
 pub fn plain(text: &str) -> String {
@@ -194,7 +202,13 @@ pub fn plain(text: &str) -> String {
             rest = "";
             break;
         };
-        let raw = rest[open + 1..open + close].trim();
+        let inside = &rest[open + 1..open + close];
+        if !is_tag(inside) {
+            out.push('<');
+            rest = &rest[open + 1..];
+            continue;
+        }
+        let raw = inside.trim();
         let tag = raw.to_ascii_lowercase();
         if tag.starts_with("a ") {
             linked = address(raw).map(|address| (out.len(), address));
@@ -412,10 +426,22 @@ fn moved(
     })
 }
 
+fn unreadable(text: &str, error: &str) -> String {
+    let line: String = error
+        .split_once("at line ")
+        .map(|(_, rest)| rest.chars().take_while(char::is_ascii_digit).collect())
+        .unwrap_or_default();
+    if line.is_empty() || !text.contains("BEGIN:VCALENDAR") {
+        "it is not a calendar".to_owned()
+    } else {
+        format!("line {line} of the calendar cannot be read")
+    }
+}
+
 pub(super) fn parse(text: &str) -> Result<Feed, String> {
     let text = parser::unfold(text);
     let mut feed =
-        parser::read_calendar(&text).map_err(|error| format!("not an iCalendar feed: {error}"))?;
+        parser::read_calendar(&text).map_err(|error| unreadable(&text, &error.to_string()))?;
     for component in &mut feed.components {
         links::number_meetings(component);
     }

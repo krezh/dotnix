@@ -12,9 +12,9 @@ use crate::{
     copy,
     features::PanelCx,
     panel::{
-        Block, Chip, Filters, Handler, Header, IconButton, Keycap, Keys, PanelView, Preview,
-        RowIcon, SearchPreview, SearchRow, SearchView, Segments, Sheet, SheetCard, SheetRow,
-        TabLabel, Trail, on,
+        Block, Chip, EmptyView, Filters, Handler, Header, IconButton, Keycap, Keys, PanelView,
+        Preview, RowIcon, SearchPreview, SearchRow, SearchView, Segments, Sheet, SheetCard,
+        SheetRow, TabLabel, Trail, on,
     },
     theme::{ACCENT, OVERLAY1, SUBTEXT1},
     units::capitalise,
@@ -64,18 +64,20 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
             keybinds.pick_view(VIEWS[index.min(VIEWS.len() - 1)]);
         }),
     };
-    let empty = match &state.fault {
-        Some(Fault::Unsupported) => {
-            "No keybinds to show: neither umbriel nor Hyprland is running".to_owned()
-        }
-        Some(Fault::Unreadable(error)) => capitalise(error),
-        None => "No keybinds".to_owned(),
+    let (title, text) = match &state.fault {
+        Some(Fault::Unsupported) => (
+            "No keybinds to show",
+            "Neither umbriel nor Hyprland is running.".to_owned(),
+        ),
+        Some(Fault::Unreadable(error)) => ("Cannot read the keybinds", capitalise(error)),
+        None => ("No keybinds", "None are set here.".to_owned()),
     };
     let mut search = SearchView {
         glyph: p.glyph("keybinds-search"),
         query: query.clone().into(),
         placeholder: "Search keybinds".into(),
-        empty: empty.into(),
+        empty: EmptyView::new(p.glyph("keybinds-source"), title, text),
+        unmatched: "Try fewer letters, or other words.".into(),
         filters: Some(filters),
         rows: Vec::new(),
         pictures: false,

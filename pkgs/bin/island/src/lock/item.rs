@@ -24,7 +24,7 @@ pub const POUR: SpringConfig = SpringConfig::new(105.0, 20.5, 1.0);
 /// The clock starts down before it grows.
 const GROWS_AFTER: Duration = Duration::from_millis(90);
 /// What the bar does not show comes in once the glass is on its way.
-const COMES_AFTER: Duration = Duration::from_millis(220);
+pub const COMES_AFTER: Duration = Duration::from_millis(220);
 /// An icon's size on a screen 900 tall.
 pub const ICON: f32 = 24.0;
 const WHITE: u32 = 0x00ff_ffff;
@@ -295,6 +295,11 @@ impl Flight {
         self.y.put(place.at.1);
         self.by.reset(place.by);
         self.shown.reset(place.shown);
+    }
+
+    /// Comes in where it is.
+    pub fn appear(&mut self) {
+        self.shown.retarget(1.0, CONTENT_IN);
     }
 
     /// Is where it is going at once.

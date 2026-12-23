@@ -290,7 +290,12 @@ fn detail(
         History::Ready(records) => match position(records, &input.revision) {
             Some((_, newer, _)) if newer > 0 => (
                 format!(
-                    "· {newer} newer commit{} upstream",
+                    "· {newer} newer {}{} upstream",
+                    if input.source_kind == "github" {
+                        "update"
+                    } else {
+                        "commit"
+                    },
                     if newer == 1 { "" } else { "s" }
                 ),
                 true,

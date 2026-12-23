@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::{
     features::ai::{
-        chat::converse::{CHAT_ENV, Streamed},
+        chat::converse::{CHAT_ENV, Streamed, Which},
         settings::ClaudePermissions,
     },
     paths,
@@ -90,7 +90,7 @@ pub(in crate::features::ai) fn command(
     program: &str,
     model: &str,
     effort: &str,
-    resume: Option<&str>,
+    which: Which<'_>,
     dir: &Path,
     system_prompt: &str,
     permissions: &ClaudePermissions,
@@ -126,8 +126,14 @@ pub(in crate::features::ai) fn command(
             "",
         ])
         .args(["--system-prompt", system_prompt]);
-    if let Some(session) = resume {
-        command.args(["--resume", session]);
+    match which {
+        Which::New => {}
+        Which::Named(session) => {
+            command.args(["--session-id", session]);
+        }
+        Which::Resume(session) => {
+            command.args(["--resume", session]);
+        }
     }
     command
 }

@@ -9,11 +9,12 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
     ground::Ground,
+    item::send,
     pen::{Anchor, Pen, Spot, paint},
 };
 use crate::{
@@ -35,9 +36,9 @@ use crate::{
 };
 
 /// Where its chip starts and the middle of it, on a screen 1600 by 900.
-const AT: (f32, f32) = (44.0, 852.0);
+pub const AT: (f32, f32) = (44.0, 852.0);
 /// The panel's dropdown is this much smaller, as the lock's icons are than a panel's.
-const CHIP_H: f32 = 32.0;
+pub const CHIP_H: f32 = 32.0;
 const CHIP_RADIUS: f32 = 8.0;
 const CHIP_PAD: f32 = 11.0;
 const CHIP_GAP: f32 = 5.0;
@@ -106,12 +107,12 @@ impl Pick {
             .min(self.names.len().saturating_sub(1))
     }
 
-    /// Shows it or not, as the rest of what is on the glass comes and goes.
-    pub fn show(&mut self, on: bool) {
-        let target = f32::from(u8::from(on));
-        if self.shown.target() != target {
-            self.shown
-                .retarget(target, if on { CONTENT_IN } else { CONTENT_OUT });
+    /// Shows it or not, as the rest of what is on the glass comes and goes; it comes after `hold`.
+    pub fn show(&mut self, on: bool, hold: Duration, now: Instant) {
+        if on {
+            send(&mut self.shown, 1.0, CONTENT_IN, hold, now);
+        } else {
+            send(&mut self.shown, 0.0, CONTENT_OUT, Duration::ZERO, now);
         }
         if !on {
             self.close();

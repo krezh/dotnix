@@ -26,10 +26,15 @@ impl Drop for Fixture {
 }
 
 fn listed(home: &Path, cache_home: &Path) -> Vec<PathBuf> {
-    let mut paths = candidates(home, cache_home, &AtomicBool::new(false))
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect::<Vec<_>>();
+    let mut paths = candidates(
+        home,
+        cache_home,
+        &["kept".to_owned()],
+        &AtomicBool::new(false),
+    )
+    .into_iter()
+    .map(|(path, _)| path)
+    .collect::<Vec<_>>();
     paths.sort();
     paths
 }
@@ -39,8 +44,11 @@ fn the_cache_directory_lists_its_entries() {
     let fixture = Fixture::new();
     let home = fixture.root.join("home");
     fs::create_dir_all(home.join(".cache/app")).unwrap();
+    fs::create_dir_all(home.join(".cache/kept")).unwrap();
 
-    assert!(listed(&home, &home.join(".cache")).contains(&home.join(".cache/app")));
+    let listed = listed(&home, &home.join(".cache"));
+    assert!(listed.contains(&home.join(".cache/app")));
+    assert!(!listed.contains(&home.join(".cache/kept")));
 }
 
 #[test]

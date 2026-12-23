@@ -54,7 +54,11 @@ impl Feature for System {
 }
 
 impl Surface for System {
-    const GLYPHS: &'static [GlyphSpec] = &[("tab-system", &["cpu"])];
+    const GLYPHS: &'static [GlyphSpec] = &[
+        ("tab-system", &["cpu"]),
+        ("system-gpu", &["gpu"]),
+        ("system-power", &["zap"]),
+    ];
 
     type Local = Displays;
 
@@ -90,6 +94,6 @@ impl Surface for System {
 
     fn panel<'a>(&self, state: &State, p: &PanelCx<'a>) -> Option<PanelView> {
         let displays = p.local::<Displays>().map_or(1, |local| local.0);
-        Some(panel::view(state, &self.settings.get(), displays))
+        Some(panel::view(state, &self.settings.get(), displays, p))
     }
 }

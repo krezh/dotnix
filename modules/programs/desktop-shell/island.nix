@@ -27,8 +27,8 @@
             "headset"
             "zowie"
             "clock"
-            "notifications"
             "session"
+            "notifications"
           ];
           spacing = 0;
           group = [

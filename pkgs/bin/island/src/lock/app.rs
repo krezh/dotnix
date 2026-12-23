@@ -27,7 +27,7 @@ use smithay_client_toolkit::{
     },
     shell::wlr_layer::{Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
 };
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use wayland_client::{
     Connection, EventQueue, QueueHandle,
     globals::registry_queue_init,
@@ -104,6 +104,7 @@ pub struct Start {
     pub safe: Box<dyn FnOnce()>,
     /// Called once it no longer is, though the glass may still be on its way back.
     pub unlocked: Box<dyn FnOnce()>,
+    pub leaving: Box<dyn Fn()>,
     /// Shown as a login screen, rather than over a session.
     pub greeting: Option<Greeting>,
 }
@@ -141,6 +142,7 @@ struct App {
     safe: Option<(Box<dyn FnOnce()>, Option<Hold>)>,
     /// Taken once the session is given back.
     unlocked: Option<Box<dyn FnOnce()>>,
+    leaves: Box<dyn Fn()>,
     /// The compositor took the lock away, or never gave it.
     finished: bool,
     checker: Checker,
@@ -198,6 +200,14 @@ impl App {
             .iter()
             .position(|portrait| portrait.output == name)
             .map(|index| self.portraits.swap_remove(index));
+        debug!(
+            output = name,
+            width = size.0,
+            height = size.1,
+            scale,
+            bar = portrait.is_some(),
+            "covering a screen"
+        );
         let surface = self.compositor.create_surface(qh);
         let windows = portrait
             .iter()
@@ -226,6 +236,10 @@ impl App {
         if !self.screens.iter().any(|screen| screen.name == name) {
             return;
         }
+        debug!(
+            output = name,
+            "the password field goes on the focused screen"
+        );
         for screen in &mut self.screens {
             screen.view.main = screen.name == name;
         }
@@ -258,6 +272,10 @@ impl App {
                 .info(&screen.output)
                 .is_some_and(|info| info.transform == wl_output::Transform::Normal);
             let Some(mut shot) = shot.filter(|_| upright) else {
+                debug!(
+                    output = screen.name,
+                    upright, "no picture of the screen to grow out of"
+                );
                 continue;
             };
             let picture = match &mut shot.pixels {
@@ -333,6 +351,7 @@ impl App {
         reads: impl FnMut(&mut Self),
     ) {
         let Some(saver) = Saver::find(settings) else {
+            debug!("no screensaver to go on from");
             return;
         };
         if !self.await_papers(wake, reads) {
@@ -495,8 +514,14 @@ impl App {
                 self.shared.entry.complain(reason);
             }
             News::Unlock => self.shared.entry.leave(now),
-            News::Sleeping => self.shared.entry.end_grace(),
-            News::Woke => {}
+            News::Sleeping => {
+                debug!("the machine is going to sleep");
+                self.shared.entry.end_grace();
+            }
+            News::Woke => {
+                debug!("the machine woke up");
+                self.shared.entry.end_grace();
+            }
         }
         self.touch();
     }
@@ -544,6 +569,7 @@ impl App {
         let from = *self.pointer_from.get_or_insert(at);
         let far = (at.0 - from.0).hypot(at.1 - from.1) > NUDGE;
         if far && self.shared.entry.grace(now).is_some() {
+            debug!("the pointer moved in time to take the lock back");
             self.shared.entry.leave(now);
             self.aims = true;
         }
@@ -581,8 +607,10 @@ impl App {
     /// Starts and follows the way back; whether the session is to be given back now.
     fn left(&mut self, now: Instant) -> bool {
         let phase = self.shared.entry.phase;
-        if phase == Phase::Leaving && !self.leaving {
+        if matches!(phase, Phase::Leaving | Phase::Open) && !self.leaving {
             self.leaving = true;
+            debug!("on the way back to the session");
+            (self.leaves)();
             if let Some((gpu, _)) = &self.gpu {
                 for screen in &self.screens {
                     screen.make_ready(gpu);
@@ -607,6 +635,7 @@ impl App {
             && self.is_locked()
             && self.screens.iter().all(Screen::hands_over);
         if goes {
+            debug!("the glass goes on over the session");
             self.screens.iter_mut().for_each(Screen::hand_over);
         }
         goes
@@ -658,6 +687,7 @@ impl SessionLockHandler for App {
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        debug!("the compositor ended the lock");
         self.finished = true;
     }
 
@@ -797,6 +827,9 @@ impl OutputHandler for App {
         output: wl_output::WlOutput,
     ) {
         self.new_outputs.retain(|new| *new != output);
+        for gone in self.screens.iter().filter(|screen| screen.output == output) {
+            debug!(output = gone.name, "a screen went away");
+        }
         self.screens.retain(|screen| screen.output != output);
         if self.screens.iter().all(|screen| !screen.view.main)
             && let Some(screen) = self.screens.first_mut()
@@ -1116,6 +1149,7 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
         locked: Some(start.locked),
         safe: Some((start.safe, hold)),
         unlocked: Some(start.unlocked),
+        leaves: start.leaving,
         finished: false,
         checker,
         player: None,
@@ -1135,8 +1169,11 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
         sitting.and_then(|sitting| sitting.recv_timeout(SITTING).ok())
     {
         news::follow(island.clone(), news.clone());
+        debug!(bars = portraits.len(), "island told how its bars look");
         app.island = Some(island);
         app.portraits = portraits;
+    } else if !greets {
+        debug!("island did not tell how its bars look in time");
     }
     let focused = app
         .portraits
@@ -1159,7 +1196,7 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
         app.let_flow();
     }
     if greets {
-        // It comes up out of black onto them, so they had better be there.
+        // They come into the glass as it pours, so they had better be there.
         let came = app.await_papers(&wake_fd, |app| {
             drain(&mut papers, &mut cx, |paper| {
                 app.show_wallpaper(&paper, Instant::now());
@@ -1182,6 +1219,7 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
     app.lock = Some(lock);
     app.lay_over(&qh);
     app.cover(&qh);
+    debug!(grace = ?start.grace, screens = app.screens.len(), "asked the compositor to lock");
     app.shared.entry = Entry::new(Instant::now(), start.grace);
     app.shared.entry.name = name;
 

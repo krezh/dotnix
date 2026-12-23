@@ -77,6 +77,19 @@ fn control_keys_edit_words_and_clear() {
 }
 
 #[test]
+fn a_word_goes_up_to_a_space_of_any_width() {
+    let control = Modifiers {
+        control: true,
+        ..Modifiers::default()
+    };
+    for space in ['\u{a0}', '\u{2003}', '\u{3000}'] {
+        let mut text = format!("one{space}two");
+        edit(&mut text, &key("backspace", control, None));
+        assert_eq!(text, format!("one{space}"));
+    }
+}
+
+#[test]
 fn a_secret_edits_like_any_other_text() {
     let mut text = SecretString::default();
     for typed in ["p", "ä", " ", "q", "ö"] {

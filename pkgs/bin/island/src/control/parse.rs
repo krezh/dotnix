@@ -39,7 +39,7 @@ pub enum Control {
     Close,
     /// Whether the droplets kept over a fullscreen window take the pointer.
     Reach(Switch),
-    Log(String),
+
     /// Read the config again.
     Reload,
     Feature(&'static str, Vec<String>),
@@ -104,8 +104,7 @@ pub fn parse(args: &[String]) -> Result<Control, Mistake> {
         (None, "toggle") => Control::Toggle(rest[0].to_owned(), owned(1)),
         (None, "close") => Control::Close,
         (None, "reach") => Control::Reach(switch(rest).unwrap_or(Switch::Toggle)),
-        (None, "reload") => Control::Reload,
-        (None, _) => Control::Log(rest[0].to_owned()),
+        (None, _) => Control::Reload,
     })
 }
 

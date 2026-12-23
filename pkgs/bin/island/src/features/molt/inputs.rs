@@ -22,19 +22,19 @@ use crate::{
     components::card::{Look, Motion, RAISED_GAP, RAISED_PAD},
     features::PanelCx,
     panel::{
-        Block, ButtonRow, Chip, FrameView, IconButton, InputView, Item, Lead, Mark, RowIcon,
-        RowLead, SearchRow, SearchView, Segments, Split, TabLabel, Tint, Trail, Views,
+        Block, ButtonRow, Chip, EmptyView, FrameView, IconButton, InputView, Item, Lead, Mark,
+        RowIcon, RowLead, SearchRow, SearchView, Segments, Split, TabLabel, Tint, Trail, Views,
     },
     theme::{ACCENT, BLUE, CRITICAL, LAVENDER, MAUVE, OVERLAY2, SUBTEXT1, TEAL, YELLOW},
     ui::{BLOCK_GAP, CONTROL_H, HEADER_GAP, HEADER_H, HEADING_SIZE, INSET, TITLE_SIZE},
 };
 
 const LIST_W: f32 = 300.0;
-const FIELD_H: f32 = 34.0;
+const FIELD_H: f32 = 36.0;
 const FIELD_GAP: f32 = 10.0;
 /// The detail's parts over its history: the name and source, the lock line, the History line.
 const DETAIL_HEAD: f32 = 46.0 + 20.0 + 24.0;
-const PIN_H: f32 = 40.0;
+const PIN_H: f32 = FIELD_H + RAISED_GAP;
 /// A commit's mark on the history.
 const DOT: f32 = 12.0;
 
@@ -157,7 +157,7 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
     let Some(screen) = &state.inputs else {
         return (
             views(None, Some(back), p),
-            vec![Block::note("Reading flake.lock…")],
+            super::parts::reading("molt-inputs", "Reading flake.lock…", p),
         );
     };
     let shown = present::view(screen, SystemTime::now(), &IslandUnits);
@@ -189,7 +189,10 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
         }),
     });
     if let Some(error) = &shown.error {
-        return (header, vec![Block::note(error.clone())]);
+        return (
+            header,
+            super::parts::cannot("molt-inputs", "Cannot read flake.lock", error, p),
+        );
     }
     let body = body_h();
     let list_h = body - 2.0 * RAISED_PAD - FIELD_H - FIELD_GAP;
@@ -230,7 +233,8 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             glyph: p.glyph("molt-search"),
             query: shown.query.clone().into(),
             placeholder: shown.filter_placeholder.into(),
-            empty: "No inputs".into(),
+            empty: EmptyView::new(p.glyph("molt-inputs"), "No inputs", ""),
+            unmatched: "Try fewer letters, or other words.".into(),
             filters: None,
             rows,
             pictures: false,
@@ -306,7 +310,6 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             text: pin.text.clone().into(),
             placeholder: pin.placeholder.into(),
             max_lines: 1,
-            slim: false,
             send_glyph: p.glyph("molt-pin"),
             on_send: apply.then(|| p.call(|molt: &Molt| molt.inputs(Msg::ApplyPin))),
             busy: false,

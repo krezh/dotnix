@@ -18,8 +18,10 @@ pub type Formats = Vec<(u32, Vec<u64>)>;
 /// The layouts as the compositor sends them.
 pub fn modifiers(bytes: &[u8]) -> Vec<u64> {
     bytes
-        .chunks_exact(8)
-        .filter_map(|bytes| bytes.try_into().ok().map(u64::from_ne_bytes))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|bytes| u64::from_ne_bytes(*bytes))
         .collect()
 }
 

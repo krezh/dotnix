@@ -121,3 +121,17 @@ fn a_click_url_in_its_extras_opens_it() {
         .collect();
     assert_eq!(keys, ["default", "open"]);
 }
+
+#[test]
+fn odd_extras_are_left_out_without_losing_the_message() {
+    for odd in [
+        r#"{"client::notification": {"click": {}}}"#,
+        r#"{"client::notification": {"click": {"url": 5}}}"#,
+        "[1]",
+        "null",
+    ] {
+        let raw: RawMessage =
+            serde_json::from_str(&format!(r#"{{"id": 3, "extras": {odd}}}"#)).unwrap();
+        assert_eq!(raw.extras, Extras::default(), "{odd}");
+    }
+}

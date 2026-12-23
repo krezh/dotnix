@@ -4,7 +4,7 @@
 use std::sync::atomic::AtomicBool;
 
 use crate::watchlist::WatchedPr;
-use crate::watchlist::db::{delete_pr, list_prs, open_db, save_pr};
+use crate::watchlist::db::{delete_pr, list_prs, open_db, save_pr, update_pr};
 use crate::watchlist::github::{fetch_pr, parse_pr_ref};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct Watchlist {
     /// What is typed in the track field.
     pub track: String,
     pub tracking: bool,
+    /// What the track field holds could not be tracked, and has not been typed in since.
+    pub track_wrong: bool,
     pub refreshing: bool,
     /// The line beside Refresh all, and whether it is an error.
     pub status: Option<(String, bool)>,
@@ -33,7 +35,7 @@ pub enum Msg {
     /// The tracked pull request's id and the list read again, or why it could not be tracked.
     Tracked(Result<(i64, Vec<WatchedPr>), String>),
     Reloaded(Vec<WatchedPr>),
-    Refreshed(Vec<WatchedPr>),
+    Refreshed(Vec<WatchedPr>, Option<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +73,7 @@ impl Watchlist {
             selected: None,
             track: String::new(),
             tracking: false,
+            track_wrong: false,
             refreshing: false,
             status: None,
         };
@@ -124,6 +127,7 @@ impl Watchlist {
             }
             Msg::TrackText(text) => {
                 self.track = text;
+                self.track_wrong = false;
                 None
             }
             Msg::Track if !self.tracking => {
@@ -132,6 +136,7 @@ impl Watchlist {
                     return None;
                 }
                 self.status = None;
+                self.track_wrong = false;
                 match parse_pr_ref(&text) {
                     Ok((owner, repo, number)) => {
                         self.tracking = true;
@@ -142,6 +147,7 @@ impl Watchlist {
                         })
                     }
                     Err(error) => {
+                        self.track_wrong = true;
                         self.status = Some((error, true));
                         None
                     }
@@ -158,7 +164,10 @@ impl Watchlist {
                             self.selected = Some(id);
                         }
                     }
-                    Err(error) => self.status = Some((error, true)),
+                    Err(error) => {
+                        self.track_wrong = true;
+                        self.status = Some((error, true));
+                    }
                 }
                 None
             }
@@ -169,12 +178,13 @@ impl Watchlist {
             }
             Msg::Refresh if !self.refreshing => {
                 self.refreshing = true;
+                self.track_wrong = false;
                 self.status = Some(("Refreshing pull requests…".to_owned(), false));
                 Some(Effect::Refresh(self.prs.clone()))
             }
-            Msg::Refreshed(prs) if self.refreshing => {
+            Msg::Refreshed(prs, failed) if self.refreshing => {
                 self.refreshing = false;
-                self.status = None;
+                self.status = failed.map(|failed| (failed, true));
                 self.set_prs(prs);
                 None
             }
@@ -191,13 +201,14 @@ pub fn run(effect: Effect, cancellation: &AtomicBool) -> Msg {
             repo,
             number,
         } => Msg::Tracked(
-            fetch_pr(&owner, &repo, number, None, cancellation).map(|pr| {
-                let id = open_db()
-                    .ok()
-                    .flatten()
-                    .and_then(|conn| save_pr(&conn, &pr).ok())
-                    .unwrap_or(0);
-                (id, read())
+            fetch_pr(&owner, &repo, number, None, cancellation).and_then(|pr| {
+                let saved = open_db().and_then(|conn| {
+                    conn.ok_or(rusqlite::Error::QueryReturnedNoRows)
+                        .and_then(|conn| save_pr(&conn, &pr))
+                });
+                saved
+                    .map(|id| (id, read()))
+                    .map_err(|error| format!("Cannot save the pull request: {error}"))
             }),
         ),
         Effect::Untrack(id) => {
@@ -207,19 +218,33 @@ pub fn run(effect: Effect, cancellation: &AtomicBool) -> Msg {
             Msg::Reloaded(read())
         }
         Effect::Refresh(prs) => {
-            let refreshed: Vec<WatchedPr> = prs
-                .into_iter()
-                .map(|pr| {
-                    fetch_pr(&pr.owner, &pr.repo, pr.pr_number, Some(pr.id), cancellation)
-                        .unwrap_or(pr)
-                })
-                .collect();
-            if let Ok(Some(conn)) = open_db() {
-                for pr in &refreshed {
-                    let _ = save_pr(&conn, pr);
-                }
+            let conn = open_db();
+            let mut errors = Vec::new();
+            for pr in &prs {
+                let refreshed =
+                    fetch_pr(&pr.owner, &pr.repo, pr.pr_number, Some(pr.id), cancellation);
+                let saved = refreshed.and_then(|fresh| match &conn {
+                    Ok(Some(conn)) => {
+                        update_pr(conn, pr.id, &fresh).map_err(|error| error.to_string())
+                    }
+                    Ok(None) => Err("no home directory".to_owned()),
+                    Err(error) => Err(error.to_string()),
+                });
+                errors.extend(saved.err());
             }
-            Msg::Refreshed(read())
+            Msg::Refreshed(read(), failed(&errors, prs.len()))
         }
     }
 }
+
+fn failed(errors: &[String], asked: usize) -> Option<String> {
+    let first = errors.first()?;
+    Some(format!(
+        "Cannot refresh {} of {asked}: {first}",
+        errors.len()
+    ))
+}
+
+#[cfg(test)]
+#[path = "flow_test.rs"]
+mod tests;

@@ -282,6 +282,27 @@ fn keeps_the_addresses_of_links() {
 }
 
 #[test]
+fn keeps_addresses_in_angle_brackets() {
+    let teams = "Join the meeting now<https://teams.microsoft.com/l/meetup-join/1>";
+    assert_eq!(plain(teams), teams);
+    let links = crate::features::clock::links::find(&plain(teams));
+    assert_eq!(links[0].1, "https://teams.microsoft.com/l/meetup-join/1");
+    assert_eq!(
+        plain("Ask <anna@example.com> if a < b and <b>c</b> > d"),
+        "Ask <anna@example.com> if a < b and c > d"
+    );
+}
+
+#[test]
+fn a_web_page_is_not_quoted_back() {
+    let page = format!("<!doctype html><p>{}</p>", "secret ".repeat(500));
+    assert_eq!(super::parse(&page).err().unwrap(), "it is not a calendar");
+    let bad = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nsecret words\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let error = super::parse(bad).err().unwrap();
+    assert!(!error.contains("secret"), "{error}");
+}
+
+#[test]
 fn takes_tags_out_of_descriptions() {
     assert_eq!(
         plain("Agenda:<br>1. <b>Plan</b><br/>2. Review &amp; ship"),
@@ -389,6 +410,12 @@ EXDATE;VALUE=DATE:20261203
 RDATE;VALUE=DATE:20261220",
     );
     assert_eq!(days(&whole), [1, 2, 4, 5, 20]);
+}
+
+#[test]
+fn a_series_cut_from_its_start_has_no_times() {
+    let cut = read("DTSTART:20261203T100000Z\nRRULE:FREQ=DAILY;UNTIL=20261202T100000Z");
+    assert!(days(&cut).is_empty());
 }
 
 #[test]

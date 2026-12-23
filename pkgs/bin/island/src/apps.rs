@@ -1,8 +1,14 @@
 //! What a window's class stands for: its app's name and icon, from the app's desktop entry.
 
-use std::{collections::HashMap, fs, path::PathBuf, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex},
+};
 
-use crate::{desktop, icons};
+use crate::{desktop, icons, sync::lock};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct App {
@@ -25,7 +31,61 @@ struct Entries {
     by_id: HashMap<String, Entry>,
 }
 
-static ENTRIES: LazyLock<Entries> = LazyLock::new(read);
+type Stamp = Option<(u64, u64, i64, i64)>;
+
+struct Known {
+    dirs: Vec<PathBuf>,
+    folders: Vec<(PathBuf, Stamp)>,
+    entries: Arc<Entries>,
+    revision: u64,
+}
+
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(|| Mutex::new(Known::new(desktop::dirs())));
+
+fn stamp(folder: &Path) -> Stamp {
+    let found = fs::metadata(folder).ok()?;
+    Some((found.dev(), found.ino(), found.mtime(), found.mtime_nsec()))
+}
+
+impl Known {
+    fn new(dirs: Vec<PathBuf>) -> Self {
+        let mut known = Self {
+            dirs,
+            folders: Vec::new(),
+            entries: Arc::default(),
+            revision: 0,
+        };
+        known.read();
+        known
+    }
+
+    fn read(&mut self) {
+        self.folders = desktop::folders(&self.dirs)
+            .into_iter()
+            .map(|folder| {
+                let stamp = stamp(&folder);
+                (folder, stamp)
+            })
+            .collect();
+        self.entries = Arc::new(read(&self.dirs));
+        self.revision += 1;
+    }
+
+    fn refresh(&mut self) -> &mut Self {
+        if self
+            .folders
+            .iter()
+            .any(|(folder, before)| stamp(folder) != *before)
+        {
+            self.read();
+        }
+        self
+    }
+}
+
+pub fn revision() -> u64 {
+    lock(&KNOWN).refresh().revision
+}
 
 fn parse(raw: &str) -> Option<Entry> {
     let mut name = None;
@@ -46,9 +106,9 @@ fn parse(raw: &str) -> Option<Entry> {
     })
 }
 
-fn read() -> Entries {
+fn read(dirs: &[PathBuf]) -> Entries {
     let mut entries = Entries::default();
-    for (file, path) in desktop::files(&desktop::dirs()) {
+    for (file, path) in desktop::files(dirs) {
         let id = file.trim_end_matches(".desktop").to_lowercase();
         let Some(entry) = fs::read_to_string(&path).ok().as_deref().and_then(parse) else {
             continue;
@@ -69,10 +129,9 @@ pub fn last_part(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-fn entry(class: &str) -> Option<&'static Entry> {
+fn entry(entries: &Entries, class: &str) -> Option<Entry> {
     let class = class.to_lowercase();
     let last = last_part(&class);
-    let entries = &*ENTRIES;
     entries
         .by_class
         .get(&class)
@@ -85,13 +144,15 @@ fn entry(class: &str) -> Option<&'static Entry> {
                 .find(|(id, _)| last_part(id) == last)
                 .map(|(_, entry)| entry)
         })
+        .cloned()
 }
 
 /// The app a window of `class` belongs to, or what can be found of it.
 pub fn app(class: &str) -> App {
-    let entry = entry(class);
+    let entries = lock(&KNOWN).refresh().entries.clone();
+    let entry = entry(&entries, class);
     App {
-        name: entry.map(|entry| entry.name.clone()),
+        name: entry.as_ref().map(|entry| entry.name.clone()),
         icon: entry
             .and_then(|entry| icons::lookup(&entry.icon))
             .or_else(|| icons::lookup(class))

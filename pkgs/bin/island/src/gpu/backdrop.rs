@@ -167,7 +167,8 @@ struct Glass {
     // Its color, then how strong the bar's shadow is.
     tint: vec4<f32>,
     border: vec4<f32>,
-    // Whether only the glass is drawn, over what is really there.
+    // Whether only the glass is drawn, over what is really there; whether it is the splash's on
+    // black, how much of what is behind it has come then, and how many pixels make one of its layout.
     alone: vec4<f32>,
     drift: Drift,
 }
@@ -207,9 +208,51 @@ fn over(color: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
     return light.rgb + color * (1.0 - light.a);
 }
 
+// What the glass shows of what is behind it.
+fn sheet(spot: vec2<f32>, at: vec2<f32>) -> vec3<f32> {
+    // Drawn in a little, so bending it never reaches past the edge of the picture.
+    let pulled = 0.5 + (at - 0.5) * (1.0 - 0.17 * glass.drift.first.x);
+    let bent = pulled + 0.07 * drifted(spot / f32(textureDimensions(scene).y), glass.drift);
+    let seen = saturated(textureSampleLevel(blurred, soft, bent, 0.0).rgb, 1.35);
+    var behind = clamp(seen, vec3<f32>(0.0), vec3<f32>(1.0));
+    behind += textureSampleLevel(light, soft, at, 0.0).rgb * (1.0 - behind);
+    return mix(behind, glass.tint.rgb, glass.look.z);
+}
+
+// The splash's glass on black. `island-plymouth/frames.py` draws it the same.
+fn splash(spot: vec2<f32>) -> vec3<f32> {
+    let unit = glass.alone.w;
+    let color = vec3<f32>(0.17, 0.17, 0.25);
+    let d = edge_distance(spot) / unit;
+    let step = 0.75 * unit;
+    let lean = vec2<f32>(
+        edge_distance(spot + vec2<f32>(step, 0.0)) - edge_distance(spot - vec2<f32>(step, 0.0)),
+        edge_distance(spot + vec2<f32>(0.0, step)) - edge_distance(spot - vec2<f32>(0.0, step)),
+    ) / (2.0 * step);
+    let bend = clamp(1.0 + d / 26.0, 0.0, 1.0);
+    let facing = normalize(vec3<f32>(lean * bend, sqrt(max(1.0 - bend * bend, 0.0)) + 0.02));
+    let shine = 0.3 * pow(max(dot(facing, normalize(vec3<f32>(-0.35, -0.62, 0.7))), 0.0), 46.0);
+    let under = 0.105 * pow(max(dot(facing, normalize(vec3<f32>(0.3, 0.8, 0.45))), 0.0), 5.0);
+    let rim = (1.0 - smoothstep(0.0, 1.6, abs(d + 0.9))) * (0.216 + 0.5 * max(-lean.y, 0.0));
+    let body = 0.92 * (0.72 + 0.28 * facing.z - 0.22 * lean.y * bend);
+    let lit = color * (body + 0.126 * bend * bend * bend + under)
+        + 0.85 * shine
+        + mix(vec3<f32>(0.8, 0.84, 0.96), color, 0.35) * rim
+        + vec3<f32>(0.067, 0.067, 0.106) * 0.02;
+    let inside = clamp(0.5 - d * unit, 0.0, 1.0);
+    let halo = 0.06 * exp(-max(d, 0.0) / 34.0) * (1.0 - inside);
+    return lit * inside + color * halo;
+}
+
 @fragment fn fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let spot = position.xy;
     let at = spot / vec2<f32>(textureDimensions(scene));
+    if (glass.alone.y > 0.0) {
+        // Inside its rim, which stays as it is.
+        let within = clamp(0.5 - edge_distance(spot) - 1.8 * glass.alone.w, 0.0, 1.0);
+        let color = mix(splash(spot), sheet(spot, at), within * glass.alone.z);
+        return vec4<f32>(color + grain(spot) / 255.0, 1.0);
+    }
     var there = 1.0 - glass.alone.x;
     var color = textureSampleLevel(scene, soft, at, 0.0).rgb * there;
     let d = edge_distance(spot);
@@ -225,14 +268,7 @@ fn over(color: vec3<f32>, light: vec4<f32>) -> vec3<f32> {
     }
     let inside = clamp(0.5 - d, 0.0, 1.0) * present;
     if (inside > 0.0) {
-        // Drawn in a little, so bending it never reaches past the edge of the picture.
-        let pulled = 0.5 + (at - 0.5) * (1.0 - 0.17 * glass.drift.first.x);
-        let bent = pulled + 0.07 * drifted(spot / f32(textureDimensions(scene).y), glass.drift);
-        let seen = saturated(textureSampleLevel(blurred, soft, bent, 0.0).rgb, 1.35);
-        var behind = clamp(seen, vec3<f32>(0.0), vec3<f32>(1.0));
-        behind += textureSampleLevel(light, soft, at, 0.0).rgb * (1.0 - behind);
-        let sheet = mix(behind, glass.tint.rgb, glass.look.z);
-        color = mix(color, sheet, inside);
+        color = mix(color, sheet(spot, at), inside);
         there = mix(there, 1.0, inside);
     }
     let own = glass.edge.x;
@@ -325,6 +361,17 @@ pub struct Sheet {
     pub border: (f32, [f32; 4]),
     /// How strong the bar's shadow is.
     pub shadow: f32,
+    /// It is the splash's glass, on black.
+    pub splash: Option<Splash>,
+}
+
+/// The dark square the boot splash leaves, as it pours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Splash {
+    /// How much of what is behind the glass has come into it.
+    pub behind: f32,
+    /// How many pixels make one of its layout.
+    pub unit: f32,
 }
 
 /// What one frame shows.
@@ -358,7 +405,11 @@ impl Scene<'_> {
         uniform.extend(sheet.color);
         uniform.push(sheet.shadow);
         uniform.extend(line);
-        uniform.extend([f32::from(u8::from(self.alone)), 0.0, 0.0, 0.0]);
+        let alone = f32::from(u8::from(self.alone));
+        uniform.extend(match sheet.splash {
+            Some(splash) => [alone, 1.0, splash.behind, splash.unit],
+            None => [alone, 0.0, 0.0, 0.0],
+        });
         let drift = self.flow.map_or_else(Drift::default, |flow| flow.drift);
         uniform.extend(drift.uniform());
         uniform

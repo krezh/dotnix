@@ -124,9 +124,7 @@ impl Aura {
 
     /// Dark at once.
     pub fn put_out(&self) {
-        for level in &mut self.0.borrow_mut().levels {
-            *level = 0.0;
-        }
+        self.0.borrow_mut().levels.fill(0.0);
     }
 
     pub fn is_lit(&self) -> bool {

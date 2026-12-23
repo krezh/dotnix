@@ -1,4 +1,9 @@
-use std::{collections::HashMap, env, fs, path::PathBuf, time::Instant};
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use super::{
     sources::{
@@ -15,7 +20,8 @@ const TICKS: f64 = 100.0;
 
 const TOP_PROCESSES: usize = 5;
 /// Every process is read at most this often, rather than at each reading.
-const PROCESSES_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+const PROCESSES_EVERY: Duration = Duration::from_secs(3);
+const STORAGE_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Sampler {
     pub(super) stats: SysStats,
@@ -32,6 +38,7 @@ pub struct Sampler {
     gpu_hwmon: Option<PathBuf>,
     gpu_temp: Option<PathBuf>,
     storage_temp: Option<PathBuf>,
+    storage_read: Option<(Instant, f32)>,
     sensors: Vec<Probe>,
     power: Vec<Probe>,
     mounts: Vec<Mount>,
@@ -155,6 +162,7 @@ impl Default for Sampler {
             gpu_hwmon,
             gpu,
             storage_temp,
+            storage_read: None,
             sensors,
             disks,
             mounts,
@@ -182,6 +190,7 @@ impl Sampler {
         self.gpu_temp = found.gpu_temp;
         self.cpu_temp = found.cpu_temp;
         self.storage_temp = found.storage_temp;
+        self.storage_read = None;
         self.sensors = found.sensors;
         self.power = found.power;
         self.mounts = found.mounts;
@@ -221,6 +230,14 @@ impl Sampler {
         (top, count)
     }
 
+    pub(super) fn read_processes(&mut self) {
+        let (processes, process_count) = self.scan_processes();
+        if let Some(processes) = processes {
+            self.stats.processes = processes;
+        }
+        self.stats.process_count = process_count;
+    }
+
     pub(super) fn look(&mut self) {
         let partitions: Vec<Partition> = self
             .mounts
@@ -240,11 +257,7 @@ impl Sampler {
                 .prev_process_at
                 .is_none_or(|at| at.elapsed() >= PROCESSES_EVERY);
         if due {
-            let (processes, process_count) = self.scan_processes();
-            if let Some(processes) = processes {
-                self.stats.processes = processes;
-            }
-            self.stats.process_count = process_count;
+            self.read_processes();
         }
         self.stats.cpu_ghz = cpu_ghz();
         self.stats.drives = drives(&partitions);
@@ -436,7 +449,18 @@ impl Sampler {
             self.prev_disk = Some(sample);
         }
 
-        if let Some(temp) = self.storage_temp.as_deref().and_then(read_temp) {
+        let due = watched
+            || self
+                .storage_read
+                .is_none_or(|(at, _)| now.duration_since(at) >= STORAGE_EVERY);
+        if due {
+            self.storage_read = self
+                .storage_temp
+                .as_deref()
+                .and_then(read_temp)
+                .map(|temp| (now, temp));
+        }
+        if let Some((_, temp)) = self.storage_read {
             push(&mut self.stats.storage_temp_history, temp);
         }
 

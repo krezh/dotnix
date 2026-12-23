@@ -38,7 +38,7 @@ fn form(properties: &Proplist) -> Form {
 }
 
 fn format(spec: &Spec) -> String {
-    let rate = if spec.rate % 1000 == 0 {
+    let rate = if spec.rate.is_multiple_of(1000) {
         format!("{} kHz", spec.rate / 1000)
     } else {
         format!("{:.1} kHz", spec.rate as f32 / 1000.0)

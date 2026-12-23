@@ -56,7 +56,7 @@ pub fn level_color(level: u8) -> u32 {
     match level {
         level if level <= low_at() => RED,
         ..=40 => PEACH,
-        ..=60 => YELLOW,
+        41..=60 => YELLOW,
         _ => GREEN,
     }
 }
@@ -103,7 +103,7 @@ pub enum AlertTier {
 struct DeviceState {
     alerted: Option<AlertTier>,
     dismissed: Option<AlertTier>,
-    seen: Instant,
+    missing: Option<Instant>,
 }
 
 pub struct Monitor {
@@ -174,8 +174,19 @@ impl Monitor {
         let now = Instant::now();
         let mut active_keys = Vec::new();
         let current_ids: HashSet<&str> = batteries.iter().map(|b| b.id.as_str()).collect();
-        self.devices
-            .retain(|id, device| current_ids.contains(id.as_str()) || now - device.seen < FORGET);
+        self.devices.retain(|_, device| {
+            device
+                .missing
+                .is_none_or(|missing| now.duration_since(missing) < FORGET)
+        });
+        for (id, device) in &mut self.devices {
+            if !current_ids.contains(id.as_str()) && device.missing.is_none() {
+                device.missing = Some(now);
+                if device.alerted == Some(AlertTier::Critical) {
+                    device.alerted = None;
+                }
+            }
+        }
 
         for battery in batteries {
             let device = self
@@ -184,9 +195,9 @@ impl Monitor {
                 .or_insert(DeviceState {
                     alerted: None,
                     dismissed: None,
-                    seen: now,
+                    missing: None,
                 });
-            device.seen = now;
+            device.missing = None;
             let tier = if battery.charging {
                 device.alerted = None;
                 device.dismissed = None;

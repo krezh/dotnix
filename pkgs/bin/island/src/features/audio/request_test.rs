@@ -1,6 +1,8 @@
+use std::time::{Duration, Instant};
+
 use libpulse_binding::volume::Volume;
 
-use super::{raw_levels, stepped, volumes};
+use super::{Intents, raw_levels, stepped, volumes};
 
 #[test]
 fn volume_changes_keep_the_balance() {
@@ -67,4 +69,17 @@ fn fast_sweeps_hit_every_step_and_stop_at_the_ends() {
 fn multi_notch_steps_move_by_whole_steps() {
     assert_eq!(stepped(0.5, 3.0 * STEP), 0.65);
     assert_eq!(stepped(0.04, -3.0 * STEP), 0.0);
+}
+
+#[test]
+fn what_was_asked_lapses_once_and_only_after_its_hold() {
+    let mut intents = Intents::default();
+    assert_eq!(intents.next_lapse(), None);
+    assert!(!intents.lapse(Instant::now()));
+    intents.remember("speakers".to_owned()).volume = Some(0.5);
+    let due = intents.next_lapse().unwrap();
+    assert!(!intents.lapse(due - Duration::from_millis(1)));
+    assert!(intents.lapse(due));
+    assert_eq!(intents.next_lapse(), None);
+    assert!(!intents.lapse(due));
 }

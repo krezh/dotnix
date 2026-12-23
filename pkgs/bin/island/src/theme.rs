@@ -1,6 +1,7 @@
 pub const CRUST: u32 = 0x11111b;
 pub const BASE: u32 = 0x1e1e2e;
 pub const SURFACE1: u32 = 0x45475a;
+pub const SURFACE2: u32 = 0x585b70;
 pub const OVERLAY0: u32 = 0x6c7086;
 pub const OVERLAY1: u32 = 0x7f849c;
 pub const OVERLAY2: u32 = 0x9399b2;
@@ -134,6 +135,12 @@ pub fn lifted(rgb: u32) -> u32 {
 
 pub const DEFAULT_OPACITY: f32 = 0.60;
 pub const CARD_ALPHA: u8 = 0x26;
+/// A solid card's fill and edge: the front one of a stack, then those behind it.
+pub const SOLID_CARDS: [(u32, u32); 3] = [
+    (0x29293a, 0x4d5067),
+    (0x242535, 0x44475c),
+    (0x212232, 0x3a3c50),
+];
 /// The crust under a card's glass, and the even shadow it casts.
 pub const CARD_UNDER_ALPHA: u8 = 0x33;
 pub const CARD_SHADOW_ALPHA: u8 = 0x66;

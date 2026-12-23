@@ -23,6 +23,7 @@ fn report(source: Source, used: f64) -> SourceReport {
                 severity: Severity::Ok,
                 exhausts_at: None,
                 expected: None,
+                live_at: None,
             }],
             credits: Some(Credits {
                 count: 2,
@@ -568,24 +569,75 @@ fn the_status_line_moves_known_limits_and_keeps_the_rest_of_the_reading() {
     assert_eq!(provider.limits[0].used, 42.5);
     assert_eq!(provider.limits[0].remaining, 57.5);
     assert_eq!(provider.limits[0].resets_at, Some(NOW + 7_200_000));
-    assert_eq!(provider.fetched_at, later);
-    assert_eq!(provider.freshness, Freshness::Fresh);
+    assert_eq!(provider.fetched_at, NOW);
+    assert_eq!(provider.freshness, Freshness::Stale);
+    assert_eq!(provider.read_at(&provider.limits[0]), later);
+    assert!(provider.freshness_of(&provider.limits[0]).is_fresh());
     assert_eq!(provider.plan, "Pro");
     assert_eq!(provider.credits.as_ref().unwrap().count, 2);
 }
 
 #[test]
-fn the_status_line_leaves_out_readings_from_before_their_reset() {
+fn limits_the_status_line_leaves_out_stay_as_old_as_they_are() {
     let mut state = State::default();
-    state.providers = Arc::new(report(Source::Claude, 20.0).providers);
+    let mut known = report(Source::Claude, 20.0);
+    known.providers[0].freshness = Freshness::Stale;
+    let mut scoped = known.providers[0].limits[0].clone();
+    scoped.id = "weekly_scoped".to_owned();
+    known.providers[0].limits.push(scoped);
+    state.providers = Arc::new(known.providers);
+    state.issues = Arc::new(vec![Issue {
+        source: Source::Claude,
+        account: String::new(),
+        message: "expired".to_owned(),
+    }]);
+    let readings = [reading("five_hour", 42.5, None)];
+    let moved = status_line(&state, &readings, NOW + 60_000).unwrap();
+    let provider = &moved.providers[0];
+    assert!(provider.freshness_of(&provider.limits[0]).is_fresh());
+    assert!(!provider.freshness_of(&provider.limits[1]).is_fresh());
+    assert_eq!(provider.read_at(&provider.limits[1]), NOW);
+    assert_eq!(moved.issues.len(), 1);
+}
+
+#[test]
+fn an_idle_session_cannot_put_older_usage_back() {
+    let resets = Some(NOW + 3_600_000);
+    let mut state = State::default();
+    let mut known = report(Source::Claude, 100.0);
+    known.providers[0].limits[0].resets_at = resets;
+    state.providers = Arc::new(known.providers);
+    let old = [reading("five_hour", 80.0, resets)];
+    assert!(status_line(&state, &old, NOW).is_none());
+
+    let mut said = HashMap::new();
+    let mut say = |session: &str, used| {
+        news(
+            &mut said,
+            session.to_owned(),
+            vec![reading("five_hour", used, resets)],
+        )
+        .len()
+    };
+    assert_eq!(say("a", 80.0), 1);
+    assert_eq!(say("b", 100.0), 1);
+    assert_eq!(say("a", 80.0), 0);
+    assert_eq!(say("a", 81.0), 1);
+}
+
+#[test]
+fn the_status_line_leaves_out_readings_from_before_their_reset() {
+    let state = State {
+        providers: Arc::new(report(Source::Claude, 20.0).providers),
+        ..State::default()
+    };
     let passed = [reading("five_hour", 100.0, Some(NOW - 60_000))];
     assert!(status_line(&state, &passed, NOW).is_none());
     let mixed = [
         reading("five_hour", 100.0, Some(NOW - 60_000)),
         reading("seven_day", 30.0, Some(NOW + 60_000)),
     ];
-    let moved = status_line(&state, &mixed, NOW).unwrap();
-    assert_eq!(moved.providers[0].limits[0].used, 20.0);
+    assert!(status_line(&state, &mixed, NOW).is_none());
 }
 
 #[test]
@@ -744,8 +796,10 @@ fn adding_reset_tokens_notifies_and_spending_them_is_silent() {
 
 #[test]
 fn a_status_line_reading_its_bar_shows_as_full_is_used_up() {
-    let mut state = State::default();
-    state.providers = Arc::new(report(Source::Claude, 90.0).providers);
+    let state = State {
+        providers: Arc::new(report(Source::Claude, 90.0).providers),
+        ..State::default()
+    };
     let resets = Some(NOW + 3_600_000);
 
     let full = status_line(&state, &[reading("five_hour", 99.6, resets)], NOW).unwrap();

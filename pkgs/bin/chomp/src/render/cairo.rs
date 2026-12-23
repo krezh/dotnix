@@ -642,6 +642,13 @@ impl Renderer {
 
     /// Clears a rectangular area in the dimming layer with optional rounded corners.
     fn clear_area(&self, ctx: &CairoContext, rect: Rect) -> Result<()> {
+        self.selection_path(ctx, rect)?;
+        ctx.fill()?;
+        Ok(())
+    }
+
+    /// The selection's outline, rounded as its border is.
+    fn selection_path(&self, ctx: &CairoContext, rect: Rect) -> Result<()> {
         let radius = self.config.border_radius as f64;
         let (x, y, w, h) = rect.as_f64_tuple();
 
@@ -650,7 +657,25 @@ impl Renderer {
         } else {
             ctx.rectangle(x, y, w, h);
         }
+        Ok(())
+    }
+
+    /// Dims what lies in `outer` but outside the selection's outline.
+    fn dim_around(
+        &self,
+        ctx: &CairoContext,
+        rect: Rect,
+        outer: (f64, f64, f64, f64),
+    ) -> Result<()> {
+        ctx.save()?;
+        self.selection_path(ctx, rect)?;
+        let (x, y, w, h) = outer;
+        ctx.rectangle(x, y, w, h);
+        ctx.set_fill_rule(cairo::FillRule::EvenOdd);
+        ctx.set_source_rgba(0.0, 0.0, 0.0, self.config.dim_opacity);
+        ctx.set_operator(cairo::Operator::Over);
         ctx.fill()?;
+        ctx.restore()?;
         Ok(())
     }
 
@@ -684,22 +709,14 @@ impl Renderer {
     ) -> Result<()> {
         let selection_rect = selection.get_selection();
         if frozen.is_some_and(|frame| frame.dimmed.is_some()) {
-            // The dim is already in the pixels; only the border and label remain.
+            // The dim is already in the pixels, but the selection was restored square.
+            if let Some(rect) = selection_rect.filter(|_| self.config.border_radius > 0) {
+                self.dim_around(ctx, rect, rect.as_f64_tuple())?;
+            }
         } else if frozen.is_some() {
             if let Some(rect) = selection_rect {
-                ctx.save()?;
-
-                ctx.rectangle(0.0, 0.0, self.width as f64, self.height as f64);
-                let (x, y, w, h) = rect.as_f64_tuple();
-                ctx.rectangle(x, y, w, h);
-                ctx.set_fill_rule(cairo::FillRule::EvenOdd);
-                ctx.clip();
-
-                ctx.set_source_rgba(0.0, 0.0, 0.0, self.config.dim_opacity);
-                ctx.set_operator(cairo::Operator::Over);
-                ctx.paint()?;
-
-                ctx.restore()?;
+                let whole = (0.0, 0.0, self.width as f64, self.height as f64);
+                self.dim_around(ctx, rect, whole)?;
 
                 log::debug!(
                     "Renderer drawing selection rect {} on surface {}x{} with frozen content",
@@ -803,7 +820,6 @@ impl Renderer {
 
     fn draw_selection_border(&self, ctx: &CairoContext, rect: Rect) -> Result<()> {
         let weight = self.config.border_weight as f64;
-        let radius = self.config.border_radius as f64;
 
         ctx.set_source_rgba(
             self.config.border_color.r,
@@ -813,12 +829,7 @@ impl Renderer {
         );
         ctx.set_line_width(weight);
 
-        let (x, y, w, h) = rect.as_f64_tuple();
-        if radius > 0.0 {
-            self.draw_rounded_rectangle(ctx, x, y, w, h, radius)?;
-        } else {
-            ctx.rectangle(x, y, w, h);
-        }
+        self.selection_path(ctx, rect)?;
         ctx.stroke()?;
 
         if rect.width <= MIN_TEXT_WIDTH || rect.height <= MIN_TEXT_HEIGHT {

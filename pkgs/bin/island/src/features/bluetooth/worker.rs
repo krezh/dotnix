@@ -155,16 +155,16 @@ impl World {
             device.busy = self.busy.get(&device.path).copied();
             device.since = self.since.get(&device.path).copied();
         }
-        if !adapter.discoverable {
+        if !adapter.discoverable && self.state.discoverable {
             self.visible_until = None;
         }
-        *lock(&visible) = adapter.discoverable;
-        *lock(&trusted) = devices
+        *lock(visible) = adapter.discoverable;
+        *lock(trusted) = devices
             .iter()
             .filter(|device| device.trusted)
             .map(|device| device.path.clone())
             .collect();
-        let asking = lock(&asked).current.clone().map(|ask| Asking {
+        let asking = lock(asked).current.clone().map(|ask| Asking {
             id: ask.id,
             device: devices
                 .iter()
@@ -177,7 +177,7 @@ impl World {
             powered: adapter.powered,
             discovering: adapter.discovering,
             discoverable: adapter.discoverable,
-            visible_until: self.visible_until,
+            visible_until: self.visible_until.filter(|_| adapter.discoverable),
             name: adapter.name.clone(),
             address: adapter.address.clone(),
             devices,
@@ -309,13 +309,13 @@ impl World {
                 None => Ok(()),
             },
             Request::Answer(id, yes) => {
-                lock(&asked).answer(id, yes);
+                lock(asked).answer(id, yes);
                 Ok(())
             }
             Request::Done(path) => {
                 self.busy.remove(&path);
                 // A pairing that ended takes its code card with it.
-                let mut asked = lock(&asked);
+                let mut asked = lock(asked);
                 if asked.current.as_ref().is_some_and(|ask| ask.device == path) {
                     asked.clear();
                 }
@@ -338,11 +338,12 @@ pub(super) fn run(
     requests: &Mutex<UnboundedReceiver<Request>>,
     sender: &UnboundedSender<Request>,
 ) -> Ended {
-    let mut requests = lock(&requests);
+    let mut requests = lock(requests);
     block_on(async {
-        let connection = match Connection::system().await {
-            Ok(connection) => connection,
-            Err(error) => {
+        let (connection, listening) = match (Connection::system().await, Connection::system().await)
+        {
+            (Ok(connection), Ok(listening)) => (connection, listening),
+            (Err(error), _) | (_, Err(error)) => {
                 return Ended::Failed(format!("cannot connect to the system bus: {error}"));
             }
         };
@@ -358,12 +359,12 @@ pub(super) fn run(
         if let Err(error) = connection.object_server().at(agent::PATH, agent).await {
             return Ended::Failed(format!("cannot serve the pairing agent: {error}"));
         }
-        let signals = match listen(&connection, "type='signal',sender='org.bluez'").await {
+        let signals = match listen(&listening, "type='signal',sender='org.bluez'").await {
             Ok(signals) => signals,
             Err(error) => return Ended::Failed(format!("cannot follow BlueZ: {error}")),
         };
         let owner = match listen(
-            &connection,
+            &listening,
             "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
         )
         .await
@@ -392,8 +393,17 @@ pub(super) fn run(
                         .header()
                         .member()
                         .is_some_and(|member| member.as_str() == "NameOwnerChanged");
-                    if restarted {
-                        // BlueZ came back or went away: read it afresh and be its agent again.
+                    let gone = restarted
+                        && message
+                            .body()
+                            .deserialize::<(String, String, String)>()
+                            .is_ok_and(|(_, _, owner)| owner.is_empty());
+                    if gone {
+                        world.objects.clear();
+                        lock(&asked).current = None;
+                        true
+                    } else if restarted {
+                        // BlueZ came back: read it afresh and be its agent again.
                         world.reload(&connection).await;
                         if !world.objects.is_empty() && !profile::preview() {
                             let _ = bluez::register_agent(&connection, agent::PATH).await;

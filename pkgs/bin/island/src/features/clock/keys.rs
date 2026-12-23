@@ -76,9 +76,13 @@ fn edit(clock: &Clock, state: &State, view: &mut View, key: &Key) {
         Edit::Send => {
             if form.ready(&state.calendar.editing) {
                 clock.send(Request::Edit(form.changes()));
+                view.retyped.clear();
             }
         }
-        Edit::Changed => form.tidy(),
+        Edit::Changed => {
+            form.tidy();
+            view.retype();
+        }
         Edit::Ignored => {}
     }
 }
@@ -115,6 +119,7 @@ fn add(clock: &Clock, state: &State, view: &mut View, key: &Key) {
                     view,
                     view.new_color(&state.calendar.calendars),
                 ));
+                view.retyped.clear();
             }
         }
         Edit::Changed => {
@@ -123,6 +128,7 @@ fn add(clock: &Clock, state: &State, view: &mut View, key: &Key) {
             }
             view.name = view.name.replace('\n', " ");
             view.country = view.country.replace('\n', " ");
+            view.retype();
         }
         Edit::Ignored => {}
     }

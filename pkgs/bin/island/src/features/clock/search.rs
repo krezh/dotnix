@@ -1,7 +1,7 @@
 //! Finding events by what is typed: in their titles, places, people and notes, and by calendar. A
 //! repeating event is found once among those to come and once among those past.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     facts,
@@ -70,12 +70,20 @@ pub fn find(calendar: &Calendar, query: &str, now: i64) -> Option<Found> {
     if words.is_empty() {
         return None;
     }
+    let mut known: HashMap<&str, bool> = HashMap::new();
     let hits: Vec<&Event> = calendar
         .events
         .iter()
         .filter(|event| {
-            let text = text(event, calendar);
-            words.iter().all(|word| text.contains(word))
+            let holds = || {
+                let text = text(event, calendar);
+                words.iter().all(|word| text.contains(word))
+            };
+            if event.changed {
+                holds()
+            } else {
+                *known.entry(series(&event.key)).or_insert_with(holds)
+            }
         })
         .collect();
     let mut seen = HashSet::new();

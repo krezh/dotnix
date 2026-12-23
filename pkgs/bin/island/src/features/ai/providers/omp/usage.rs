@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use tracing::debug;
 
 use crate::features::ai::providers::dispatch::{
     TIMEOUT, credits, number, percentage, severity, text, timestamp,
@@ -79,7 +80,13 @@ fn parse(value: &Value, now: i64) -> Result<SourceReport, String> {
             item.credits = report.get("resetCredits").and_then(credits);
         }
         for raw in limits {
-            let limit = parse_limit(raw)?;
+            let limit = match parse_limit(raw) {
+                Ok(limit) => limit,
+                Err(error) => {
+                    debug!(provider, "leaving out a limit: {error}");
+                    continue;
+                }
+            };
             if !item.limits.iter().any(|existing| existing.id == limit.id) {
                 item.limits.push(limit);
             }
@@ -163,6 +170,7 @@ fn parse_limit(raw: &Value) -> Result<Limit, String> {
         severity: severity(text(raw, "status"), used),
         exhausts_at: None,
         expected: None,
+        live_at: None,
     })
 }
 

@@ -2,7 +2,7 @@ use super::{runtime::Launcher, state::Local};
 use crate::{
     components::list::ROWS,
     features::PanelCx,
-    panel::{Block, Header, PanelView, RowIcon, SearchRow, SearchView},
+    panel::{Block, EmptyView, Header, PanelView, RowIcon, SearchRow, SearchView},
 };
 
 pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
@@ -47,7 +47,12 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
             glyph: p.glyph("launcher-search"),
             query: search.query.clone().into(),
             placeholder: "Search apps".into(),
-            empty: "No apps found".into(),
+            empty: EmptyView::new(
+                p.glyph("launcher-search"),
+                "No apps found",
+                "Installed apps show here.",
+            ),
+            unmatched: "Try fewer letters, or another name.".into(),
             filters: None,
             rows,
             pictures: false,

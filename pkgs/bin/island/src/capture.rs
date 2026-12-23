@@ -444,6 +444,7 @@ impl Capture {
     }
 
     fn taken(&mut self, id: &str, captured: Captured) {
+        let wants = self.wants(id);
         let Self {
             toplevels,
             shots,
@@ -455,7 +456,7 @@ impl Capture {
             return;
         };
         toplevel.retries = 0;
-        toplevel.due = *live;
+        toplevel.due = wants;
         if !*live {
             toplevel.session.buffer = None;
         }
@@ -567,11 +568,11 @@ impl Capture {
         };
         *news = (*news).max(frame_news(had_picture, generation_changed));
         if !named {
-            shots.named.insert(
-                (toplevel.app.clone(), toplevel.title.clone()),
-                id.to_owned(),
-            );
-            *news = News::Changed;
+            let name = (toplevel.app.clone(), toplevel.title.clone());
+            shots.named.retain(|_, known| known != id);
+            if shots.named.insert(name, id.to_owned()).is_none() {
+                *news = News::Changed;
+            }
         }
     }
 
@@ -697,6 +698,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, String> for Capture {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let wanted = capture.wants(id) || !capture.shots.pictures.contains_key(id.as_str());
         let Some(toplevel) = capture.by_key(id) else {
             return;
         };
@@ -720,6 +722,8 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, String> for Capture {
                 session.formats = std::mem::take(&mut session.arriving);
                 session.shared_formats = std::mem::take(&mut session.arriving_shared);
                 session.ready = true;
+                toplevel.retries = 0;
+                toplevel.due |= wanted;
             }
             ext_image_copy_capture_session_v1::Event::Stopped => {
                 debug!(window = id, "capture stopped");

@@ -8,6 +8,17 @@ use crate::panel::SharedString;
 use crate::{components::list, key::Key, panel::Handler, secret::SecretString};
 
 pub const CARET: &str = "▏";
+/// Before what is in a field.
+pub const PAD_X: f32 = 12.0;
+
+/// How a field folds to its glyph, in a row or a header with little room.
+pub struct Collapsed {
+    pub id: SharedString,
+    /// Once open.
+    pub width: f32,
+    /// Stops the typing there, such as for a click anywhere else while it is popped out.
+    pub on_leave: Handler,
+}
 
 #[derive(Default)]
 pub struct InputView {
@@ -15,9 +26,7 @@ pub struct InputView {
     pub placeholder: SharedString,
     /// The most lines it grows to; past that the oldest scroll out of view.
     pub max_lines: usize,
-    /// As tall as a control, such as one of a few fields in a card, its button there only with a
-    /// glyph.
-    pub slim: bool,
+    /// On the button at its end, there only with this.
     pub send_glyph: Option<PathBuf>,
     /// `None` while there is nothing to send, or sending has to wait.
     pub on_send: Option<Handler>,
@@ -27,6 +36,8 @@ pub struct InputView {
     pub on_stop: Option<Handler>,
     /// Typing goes here, so the caret shows; one of several fields may not have it.
     pub focused: bool,
+    /// What it holds was turned down and has not been typed in since, so its edge is red.
+    pub wrong: bool,
     /// Clicked, such as to take the typing from another field.
     pub on_focus: Option<Handler>,
     /// Before the text, such as a magnifying glass.
@@ -35,6 +46,8 @@ pub struct InputView {
     pub clear: Option<(PathBuf, Handler)>,
     /// Faded out with its place kept, such as on a view it has no use on.
     pub away: bool,
+    /// Only its glyph until it is clicked.
+    pub collapsed: Option<Collapsed>,
 }
 
 /// A dot for each character, for a field whose text must not reach the drawing.
@@ -98,7 +111,10 @@ pub fn edit(text: &mut impl Editable, key: &Key) -> Edit {
         "enter" => Edit::Send,
         "backspace" if key.control => {
             let kept = text.text().trim_end();
-            let start = kept.rfind(char::is_whitespace).map_or(0, |at| at + 1);
+            let start = kept
+                .char_indices()
+                .rfind(|(_, letter)| letter.is_whitespace())
+                .map_or(0, |(at, space)| at + space.len_utf8());
             text.keep(start);
             Edit::Changed
         }

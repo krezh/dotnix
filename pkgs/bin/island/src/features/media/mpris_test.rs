@@ -3,7 +3,30 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use super::{fetchable, oldest};
+use super::{fetchable, leads_here, led_on, oldest};
+
+#[test]
+fn a_redirect_is_followed_from_where_it_was() {
+    let from = "https://a.org/release/1";
+    assert_eq!(
+        led_on(from, "/art.png").as_deref(),
+        Some("https://a.org/art.png")
+    );
+    assert_eq!(
+        led_on(from, "//b.org/x").as_deref(),
+        Some("https://b.org/x")
+    );
+    assert_eq!(
+        led_on(from, "http://c.org").as_deref(),
+        Some("http://c.org")
+    );
+}
+
+#[test]
+fn a_short_way_to_write_this_machine_is_seen_through() {
+    assert!(leads_here("http://127.1/art.png"));
+    assert!(!leads_here("http://192.168.1.20/art.png"));
+}
 
 #[test]
 fn art_comes_only_from_the_web_off_this_machine() {
@@ -16,6 +39,8 @@ fn art_comes_only_from_the_web_off_this_machine() {
         "http://[::1]:9000/art.png",
         "http://0.0.0.0/art.png",
         "http://music.localhost/art.png",
+        "http://localhost./art.png",
+        "http://[::ffff:127.0.0.1]/art.png",
         "ftp://example.com/art.png",
         "httpx://example.com/art.png",
         "https:///art.png",

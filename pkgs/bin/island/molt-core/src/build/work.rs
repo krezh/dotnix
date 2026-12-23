@@ -105,6 +105,8 @@ pub struct WorkSummary {
     pub done: usize,
     pub failed: usize,
     pub in_flight: usize,
+    pub builds_left: usize,
+    pub building: usize,
     /// Mean duration of finished builds, once enough have finished to trust it.
     pub mean_build: Option<Duration>,
 }
@@ -291,6 +293,11 @@ impl WorkPlan {
         };
         let mut builds = Vec::new();
         for (path, item) in &self.items {
+            if path.ends_with(".drv") && !matches!(item.state, WorkState::Done | WorkState::Failed)
+            {
+                summary.builds_left += 1;
+                summary.building += usize::from(item.state == WorkState::Building);
+            }
             match item.state {
                 WorkState::Done => {
                     summary.done += 1;
@@ -329,10 +336,11 @@ fn store_hash(path: &str) -> Option<&str> {
         .get(..7)
 }
 
-/// Time left as remaining work times the mean finished build, once that mean exists.
+/// Time left as the remaining builds, as many at once as now, times the mean finished one, once
+/// that mean exists.
 pub fn remaining_estimate(summary: &WorkSummary) -> Option<Duration> {
-    let remaining = summary.total.saturating_sub(summary.done + summary.failed);
-    Some(summary.mean_build? * u32::try_from(remaining).ok()?)
+    let rounds = summary.builds_left.div_ceil(summary.building.max(1));
+    Some(summary.mean_build? * u32::try_from(rounds).ok()?)
 }
 
 /// Download throughput over a sliding window, plus a per-second history for the sparkline.

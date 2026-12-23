@@ -19,6 +19,7 @@ use crate::{
     components::measure::Measure,
     components::{
         card::{self, Look as FrameLook},
+        empty::PANEL_W,
         item::{self, Item, Lead, Tint, Trail, TrailButton},
         stack::{self, Card as StackCard, Empty, Note, Peeks, Scroll, Stack},
         text,
@@ -30,22 +31,19 @@ use crate::{
         self, Block, ButtonRow, Countdown, EmptyView, FrameView, Handler, IconButton, Mark, Text,
         TextStyle, Tone,
     },
-    spring::SpringConfig,
     theme::{CRITICAL, PEACH, SAPPHIRE, SUBTEXT1, app_color},
-    ui::{CONTROL_H, INSET, TIGHT_INSET},
+    ui::{CONTROL_H, TIGHT_INSET},
     units,
 };
 
 /// A pop-up's width.
 pub const MIN_W: f32 = 520.0;
 /// The panel's lists, filling a panel 760 wide.
-pub const LIST_W: f32 = 760.0 - 2.0 * INSET;
+pub const LIST_W: f32 = PANEL_W;
 /// The most lines of what a card says, in the panel's lists and pop-ups alike.
 pub const LIST_LINES: usize = 5;
 const ICON: f32 = 36.0;
 pub const BODY_LINES: usize = LIST_LINES;
-/// How a dismissed card leaves: fading by halfway, then the room it took closes.
-pub const FOLD: SpringConfig = SpringConfig::new(260.0, 32.2, 1.0);
 
 #[derive(Clone, Copy)]
 pub enum Kind {
@@ -118,7 +116,12 @@ pub(super) fn invoke(
 impl Notifications {
     /// One that timed out settles once no island shows it; any other goes from every island.
     pub(super) fn dismiss_card(&self, cards: &mut Cards, card: u64, reason: Reason) {
-        let Some(notification) = cards.toasts.dismiss(card) else {
+        let dismissed = if reason == Reason::Dismissed {
+            cards.toasts.send_off(card)
+        } else {
+            cards.toasts.dismiss(card)
+        };
+        let Some(notification) = dismissed else {
             return;
         };
         if reason == Reason::Expired {
@@ -135,9 +138,12 @@ impl Notifications {
             .cards()
             .iter()
             .find(|shown| shown.id == card && shown.notification.default_action())
-            .map(|shown| shown.notification.id);
-        if let Some(notification) = target {
+            .map(|shown| (shown.notification.id, shown.notification.resident));
+        if let Some((notification, resident)) = target {
             self.signal(Signal::Action(notification, DEFAULT_ACTION.to_owned()));
+            if resident {
+                return;
+            }
         }
         self.dismiss_card(cards, card, Reason::Dismissed);
     }
@@ -382,8 +388,9 @@ fn message(
     }
     let frame = FrameView {
         id: frame_id,
-        look: FrameLook::Raised {
+        look: FrameLook::Solid {
             urgent: notification.critical,
+            behind: 0,
         },
         on_click: Some(look.activate),
         on_hover: None,
@@ -453,13 +460,14 @@ fn head(app: &str, count: usize, via: Option<&str>, open: bool, look: HeadLook) 
 
 /// `looks` is in the order of `rows.rows()`. States its own size from the cards' known heights
 /// rather than being measured, and scrolls past the most it shows. Cards folded behind another
-/// are drawn first, the furthest back first, so the front one covers them.
+/// are drawn first, the furthest back first, so the front one covers them, and one leaving slides
+/// off over what takes its place.
 pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block {
     let empty = rows.is_empty().then(|| {
         let outgoing = rows
             .rows()
             .iter()
-            .map(|row| row.fold.value().clamp(0.0, 1.0))
+            .map(|row| row.exit.room())
             .fold(0.0, f32::max);
         Empty {
             view: empty,
@@ -469,7 +477,10 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
     let mut looks: Vec<Option<RowLook>> = looks.into_iter().map(Some).collect();
     let drawn = rows.drawn_y();
     let mut order: Vec<usize> = (0..rows.rows().len()).collect();
-    order.sort_by_key(|&index| std::cmp::Reverse(rows.rows()[index].depth));
+    order.sort_by_key(|&index| {
+        let row = &rows.rows()[index];
+        (std::cmp::Reverse(row.depth), row.leaving)
+    });
     let mut cards = Vec::new();
     for index in order {
         let row = &rows.rows()[index];
@@ -478,17 +489,23 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
             continue;
         };
         let shown_height = row.clip;
-        // A leaving one slides out to the right and fades before the room it took closes.
-        let out = row.out();
         let peeks = row
             .notification()
-            .filter(|_| row.peeks > 0)
+            .filter(|_| row.depth == 0)
             .map(|notification| Peeks {
                 id: format!("missed-{}", notification.id).into(),
-                count: row.peeks,
-                out: row.peek.value().clamp(0.0, 1.0),
-                opacity: 1.0 - out,
+                out: row.edges.map(|edge| edge.value().clamp(0.0, 1.0)),
             });
+        // The next of a folded group shows only where the front, sliding off it, no longer is.
+        let covered = row
+            .notification()
+            .filter(|_| !row.leaving && row.depth == 0)
+            .and_then(|card| {
+                rows.rows()[..index].iter().rev().find(|over| {
+                    over.uncovers && over.notification().is_some_and(|over| over.app == card.app)
+                })
+            })
+            .map(|over| over.exit.offset());
         let block = match (&row.body, look) {
             (Body::Card(notification), RowLook::Card(look)) => message(
                 Kind::Missed(notification.id),
@@ -510,8 +527,11 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
         cards.push(StackCard {
             y: drawn[index],
             height: shown_height.unwrap_or(row.height()),
-            opacity: alpha * (1.0 - out),
+            offset: row.exit.offset(),
+            opacity: alpha * row.exit.opacity(),
             peeks,
+            covered,
+            leaving: row.leaving,
             block,
         });
     }
@@ -544,7 +564,7 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
         let outgoing = list
             .rows()
             .iter()
-            .map(|row| 1.0 - row.out())
+            .map(|row| row.exit.room())
             .fold(0.0, f32::max);
         Empty {
             view: empty,
@@ -565,8 +585,11 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
         cards.push(StackCard {
             y: drawn[index],
             height: row.height(),
-            opacity: row.alpha.value().clamp(0.0, 1.0) * (1.0 - row.out()),
+            offset: row.exit.offset(),
+            opacity: row.alpha.value().clamp(0.0, 1.0) * row.exit.opacity(),
             peeks: None,
+            covered: None,
+            leaving: row.leaving,
             block,
         });
     }
@@ -596,12 +619,15 @@ pub fn toasts(stack: &Toasts, looks: Vec<Look>) -> Block {
         let Some(look) = looks.get_mut(index).and_then(Option::take) else {
             continue;
         };
-        // A leaving one rises back the way it came and fades before the room it took closes.
+        // One whose time is up rises back the way it came as it fades.
         cards.push(StackCard {
             y: drawn[index] - shown.lift(),
             height: shown.height(),
-            opacity: alpha * (1.0 - shown.out()),
+            offset: shown.exit.offset(),
+            opacity: alpha * shown.exit.opacity(),
             peeks: None,
+            covered: None,
+            leaving: shown.leaving,
             block: message(Kind::Toast(shown.id), &shown.notification, look, None),
         });
     }

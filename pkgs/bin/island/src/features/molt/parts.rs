@@ -5,6 +5,7 @@ use std::rc::Rc;
 use molt_core::{build::Target, home::present::Tone, units::Hue};
 
 use super::{
+    inputs::{FOOTER_H, body_h},
     runtime::Molt,
     view::{Screen, View},
 };
@@ -12,13 +13,15 @@ use crate::{
     components::card::{Look, Motion},
     features::PanelCx,
     panel::{
-        FrameView, Handler, HeaderLead, HeaderStatus, Mark, SharedString, Trail, TrailButton, Ui,
-        Views, on,
+        Block, EmptyView, FrameView, Handler, HeaderLead, HeaderStatus, Mark, SharedString, Trail,
+        TrailButton, Ui, Views, on,
     },
     theme::{
         BLUE, CRITICAL, GREEN, LAVENDER, MAROON, MAUVE, OVERLAY1, OVERLAY2, PEACH, PINK, RED,
         SAPPHIRE, SKY, TEAL, YELLOW,
     },
+    ui::BLOCK_GAP,
+    units::capitalise,
 };
 
 const LEAD: f32 = 36.0;
@@ -29,6 +32,36 @@ pub(super) fn frame(id: String, min_height: Option<f32>) -> FrameView {
         min_height,
         ..FrameView::new(id, Look::Raised { urgent: false })
     }
+}
+
+/// What a screen shows in place of its whole body, centred in the room that has.
+pub(super) fn instead(view: EmptyView) -> Vec<Block> {
+    vec![Block::Empty(EmptyView {
+        height: Some(body_h() + BLOCK_GAP + FOOTER_H),
+        ..view
+    })]
+}
+
+fn said(glyph: &str, title: &str, text: String, p: &PanelCx<'_>) -> Vec<Block> {
+    instead(EmptyView {
+        min_width: None,
+        glyph: p.glyph(glyph),
+        tint: None,
+        title: title.into(),
+        text: text.into(),
+        action: None,
+        height: None,
+    })
+}
+
+/// A screen whose content is still on its way.
+pub(super) fn reading(glyph: &str, title: &str, p: &PanelCx<'_>) -> Vec<Block> {
+    said(glyph, title, String::new(), p)
+}
+
+/// A screen whose content could not be had, and why.
+pub(super) fn cannot(glyph: &str, title: &str, error: &str, p: &PanelCx<'_>) -> Vec<Block> {
+    said(glyph, title, capitalise(error), p)
 }
 
 pub(super) const fn target_glyph(target: Target) -> &'static str {

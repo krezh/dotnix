@@ -5,9 +5,10 @@
 
 use std::{
     collections::HashMap,
+    panic,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},
     },
@@ -26,7 +27,7 @@ use molt_core::{
     home::flow::{self, Home, Msg},
     inputs::flow as inputs,
     protocol::ActivationMode,
-    report::{flow as review, notes},
+    report::{Report as CoreReport, flow as review, notes},
     search::flow as search,
     watchlist::flow as watchlist,
 };
@@ -35,19 +36,22 @@ use tracing::{debug, info, warn};
 use molt_core::report::notes::Changelog;
 
 use super::{
-    cache::{self, now},
+    cache::{self, Cache, now},
     check::check,
     format::IslandUnits,
-    history,
+    history::{self, Entry},
+    pending,
     saved::{self, History},
-    state::{Updates, changing},
+    state::{Report, Updates, changing},
     view::Reviewed,
 };
 use crate::{
     components::input::{Edit, edit},
     features::Feed,
     key::Key,
+    online,
     supervisor::Ended,
+    sync::lock,
     time,
 };
 
@@ -56,8 +60,10 @@ const TICK: Duration = Duration::from_secs(60);
 
 enum Request {
     Fetch,
+    Online,
     /// Without the network.
     Look,
+    Checked(bool, Result<Report, String>),
     /// Reads Home afresh, as the panel opens.
     OpenHome,
     Home(Msg),
@@ -72,6 +78,7 @@ enum Request {
     StartBuild(Target, AfterBuild),
     Build(Box<build::Msg>),
     Review(review::Msg),
+    Resumed(Box<CoreReport>, ActivationMode),
     OpenNotes(usize, Reviewed),
     Notes(notes::Msg),
     /// Reads the saved builds afresh, showing what was read before until they are.
@@ -81,6 +88,7 @@ enum Request {
     History(saved::Msg),
     /// The build's or switch's end was seen.
     Seen,
+    ShowReview(Target),
     /// A key typed into one of the screens' fields, applied here in order so none is lost.
     Typed(Field, Key),
 }
@@ -104,7 +112,10 @@ pub enum Field {
 /// What Clean up runs, sharing the flag that stops it.
 struct Cleaning {
     cancel: Arc<AtomicBool>,
+    armed_at: Option<Instant>,
 }
+
+const CONFIRM_AFTER: Duration = Duration::from_millis(500);
 
 impl Cleaning {
     fn spawn(&self, effects: Vec<cleanup::Effect>, requests: &Sender<Request>) {
@@ -119,9 +130,22 @@ impl Cleaning {
         }
     }
 
-    fn update(&self, state: &mut Updates, msg: cleanup::Msg, requests: &Sender<Request>) {
+    fn update(&mut self, state: &mut Updates, msg: cleanup::Msg, requests: &Sender<Request>) {
+        let confirms = matches!(msg, cleanup::Msg::Act { armed: true, .. });
+        if confirms && self.armed_at.is_some_and(|at| at.elapsed() < CONFIRM_AFTER) {
+            return;
+        }
         if let Some(screen) = changing(&mut state.cleanup) {
-            self.spawn(screen.update(msg), requests);
+            let was_armed = screen.armed;
+            let was_complete = screen.phase == cleanup::Phase::Complete;
+            let effects = screen.update(msg);
+            if was_complete && !effects.is_empty() {
+                self.cancel = Arc::new(AtomicBool::new(false));
+            }
+            if screen.armed && !was_armed {
+                self.armed_at = Some(Instant::now());
+            }
+            self.spawn(effects, requests);
         }
     }
 
@@ -145,17 +169,60 @@ impl Cleaning {
     }
 }
 
+type CancelBuild = Arc<Mutex<Arc<AtomicBool>>>;
+
 /// What builds, switches and release notes run, and what they keep between runs.
 #[derive(Default)]
 struct Building {
     generation: u64,
-    cancel: Arc<AtomicBool>,
+    cancel: CancelBuild,
     notes: HashMap<String, Changelog>,
 }
 
 /// Whether the reviewed build is now the running system, so Home no longer offers it.
 fn switched(review: &review::Review) -> bool {
     review.done.contains(&ActivationMode::Switch)
+}
+
+fn resume(requests: Sender<Request>) {
+    let Some(pending) = pending::left() else {
+        return;
+    };
+    thread::spawn(move || {
+        let entries = match history::read() {
+            Ok(entries) => entries,
+            Err(error) => {
+                warn!(
+                    ?error,
+                    "cannot read the build whose switch restarted island"
+                );
+                return;
+            }
+        };
+        let report = entries.into_iter().find_map(|entry| match entry {
+            Entry::Built(saved)
+                if saved.report.target == pending.target
+                    && saved.report.output == pending.output =>
+            {
+                Some(saved.report)
+            }
+            _ => None,
+        });
+        if let Some(report) = report {
+            let shown = Box::new(report.clone());
+            let _ = requests.send(Request::Resumed(shown, pending.mode()));
+            let outcome = pending.outcome();
+            if outcome.is_ok() {
+                history::activated(&report, pending.mode());
+            }
+            let _ = requests.send(Request::Review(review::Msg::Activated(
+                pending.mode(),
+                outcome,
+            )));
+            let _ = requests.send(Request::History(saved::Msg::Read(history::read())));
+        }
+        pending::end();
+    });
 }
 
 /// Sends `tick` every `every` until `done` is set.
@@ -183,7 +250,12 @@ impl Building {
         after: AfterBuild,
         requests: &Sender<Request>,
     ) {
-        if state.build.as_deref().is_some_and(build::Build::running) {
+        if state.build.as_deref().is_some_and(build::Build::running)
+            || state
+                .review
+                .as_deref()
+                .is_some_and(review::Review::activating)
+        {
             return;
         }
         let config = match load_config() {
@@ -194,14 +266,14 @@ impl Building {
             }
         };
         self.generation += 1;
-        self.cancel = Arc::new(AtomicBool::new(false));
+        *lock(&self.cancel) = Arc::new(AtomicBool::new(false));
         let (screen, effect) = build::Build::start(config, target, after, self.generation);
         state.build = Some(Arc::new(screen));
         self.run_build(effect, requests);
     }
 
     fn run_build(&self, effect: build::Effect, requests: &Sender<Request>) {
-        let cancel = Arc::clone(&self.cancel);
+        let cancel = Arc::clone(&lock(&self.cancel));
         let requests = requests.clone();
         thread::spawn(move || {
             build::run(effect, &cancel, &|msg| {
@@ -217,7 +289,7 @@ impl Building {
         };
         if matches!(msg, build::Msg::Cancel) {
             if screen.running() {
-                self.cancel.store(true, Ordering::Relaxed);
+                lock(&self.cancel).store(true, Ordering::Relaxed);
                 state.build = None;
             }
             return;
@@ -246,7 +318,8 @@ impl Building {
             });
         }
         if was_running && let build::Stage::Ready(report) = &screen.stage {
-            let switch = screen.after == AfterBuild::Switch;
+            let switch =
+                screen.after == AfterBuild::Switch && !lock(&self.cancel).load(Ordering::Relaxed);
             let target = report.target;
             let saved = (**report).clone();
             let read = requests.clone();
@@ -301,14 +374,16 @@ impl Building {
         thread::spawn(move || {
             let review::Effect::Activate(mode, report) = &effect;
             let (mode, report) = (*mode, report.clone());
+            pending::begin(&report, mode);
             let msg = review::run(effect, &AtomicBool::new(false));
             done.store(true, Ordering::Relaxed);
-            let activated = matches!(msg, review::Msg::Activated(_, Ok(())));
+            let activated = matches!(msg, review::Msg::Activated(_, Ok(_)));
             let _ = requests.send(Request::Review(msg));
             if activated {
                 history::activated(&report, mode);
                 let _ = requests.send(Request::History(saved::Msg::Read(history::read())));
             }
+            pending::end();
         });
     }
 
@@ -321,10 +396,7 @@ impl Building {
     ) {
         let review = match reviewed {
             Reviewed::Build(_) => state.review.as_deref(),
-            Reviewed::Saved => state
-                .history
-                .as_ref()
-                .and_then(|history| history.review()),
+            Reviewed::Saved => state.history.as_ref().and_then(|history| history.review()),
         };
         let Some(review) = review else {
             return;
@@ -372,7 +444,7 @@ impl Building {
 
 fn typed(
     state: &mut Updates,
-    cleaning: &Cleaning,
+    cleaning: &mut Cleaning,
     building: &mut Building,
     field: Field,
     key: &Key,
@@ -535,18 +607,27 @@ fn spawn_inputs(effect: inputs::Effect, directory: PathBuf, requests: Sender<Req
 }
 
 fn open_inputs(state: &mut Updates, requests: &Sender<Request>) {
-    let undo = state.inputs.as_ref().and_then(|screen| screen.undo.clone());
+    let before = state.inputs.as_deref();
+    if before.is_some_and(|screen| screen.busy.is_some()) {
+        return;
+    }
+    let undo = before.and_then(|screen| screen.undo.clone());
+    let generation = before.map_or(0, |screen| screen.history_generation);
     let opened = match load_config() {
         Ok(config) => {
-            let (screen, effect) =
-                inputs::Inputs::open(config.flake_dir, config.home_flake.is_some(), undo);
+            let (screen, effect) = inputs::Inputs::open(
+                config.flake_dir,
+                config.home_flake.is_some(),
+                undo,
+                generation,
+            );
             if let Some(effect) = effect {
                 spawn_inputs(effect, screen.directory.clone(), requests.clone());
             }
             screen
         }
         Err(error) => {
-            let (mut screen, _) = inputs::Inputs::open(PathBuf::new(), false, undo);
+            let (mut screen, _) = inputs::Inputs::open(PathBuf::new(), false, undo, generation);
             screen.load_error = Some(error);
             screen
         }
@@ -558,9 +639,12 @@ fn inputs_msg(state: &mut Updates, msg: inputs::Msg, requests: &Sender<Request>)
     let Some(screen) = changing(&mut state.inputs) else {
         return;
     };
-    let (effect, _) = screen.update(msg);
+    let (effect, outcome) = screen.update(msg);
     if let Some(effect) = effect {
         spawn_inputs(effect, screen.directory.clone(), requests.clone());
+    }
+    if outcome.forget_reports {
+        state.forget_review();
     }
 }
 
@@ -588,39 +672,57 @@ fn publish(feed: &Feed<Updates>, state: &Updates, published: &mut Updates) -> bo
     feed.publish(state.clone())
 }
 
-fn work(
-    feed: &Feed<Updates>,
-    incoming: &mpsc::Receiver<Request>,
-    requests: &Sender<Request>,
-) -> Ended {
-    let mut cache = cache::load();
-    let mut state = Updates {
-        report: cache.report.clone(),
-        checked_at: (cache.attempted_at > 0).then_some(cache.attempted_at),
-        ..Updates::default()
-    };
-    let mut published = Updates::default();
-    if !publish(feed, &state, &mut published) {
-        return Ended::Unwanted;
-    }
-    let mut cleaning = Cleaning {
-        cancel: Arc::new(AtomicBool::new(false)),
-    };
-    let mut building = Building::default();
-    let mut forced = false;
-    loop {
+#[derive(Default)]
+struct Checking {
+    running: Option<bool>,
+    next: Option<bool>,
+}
+
+impl Checking {
+    fn ask(
+        &mut self,
+        forced: bool,
+        state: &mut Updates,
+        cache: &mut Cache,
+        requests: &Sender<Request>,
+    ) {
+        match self.running {
+            Some(true) if forced => {
+                state.refreshing = true;
+                return;
+            }
+            Some(_) => {
+                self.next = Some(forced || self.next.unwrap_or(false));
+                return;
+            }
+            None => {}
+        }
         let fetch = forced || now().saturating_sub(cache.attempted_at) >= INTERVAL.as_secs();
         if fetch {
             state.checking = true;
             state.refreshing = forced;
-            if !publish(feed, &state, &mut published) {
-                return Ended::Unwanted;
-            }
             cache.attempted_at = now();
             state.checked_at = Some(cache.attempted_at);
         }
         debug!(forced, fetch, "checking for updates");
-        let checked = check(fetch);
+        self.running = Some(fetch);
+        let requests = requests.clone();
+        thread::spawn(move || {
+            let checked = panic::catch_unwind(|| check(fetch))
+                .unwrap_or_else(|_| Err("cannot finish the update check".to_owned()));
+            let _ = requests.send(Request::Checked(fetch, checked));
+        });
+    }
+
+    fn done(
+        &mut self,
+        fetch: bool,
+        checked: Result<Report, String>,
+        state: &mut Updates,
+        cache: &mut Cache,
+        requests: &Sender<Request>,
+    ) {
+        self.running = None;
         let changed = match checked {
             Ok(report) => {
                 if fetch {
@@ -634,118 +736,196 @@ fn work(
             }
             Err(error) => {
                 let changed = state.error.as_ref() != Some(&error);
-                if fetch || changed {
+                if (fetch || changed) && online::now() {
                     warn!(fetch, "update check failed: {error}");
                 } else {
-                    debug!("update check failed again: {error}");
+                    debug!(fetch, "update check failed: {error}");
                 }
                 state.error = Some(error);
                 changed
             }
         };
-        if fetch || changed {
+        if fetch {
             state.checking = false;
             state.refreshing = false;
-            cache::save(&cache);
-            if !publish(feed, &state, &mut published) {
-                return Ended::Unwanted;
-            }
         }
-        let due = Instant::now() + TICK;
-        forced = loop {
-            match incoming.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Ok(Request::Fetch) => break true,
-                Ok(Request::Look) | Err(RecvTimeoutError::Timeout) => break false,
-                Ok(Request::OpenHome) => {
-                    let reviewed = state
-                        .review
-                        .iter()
-                        .filter(|review| !switched(review))
-                        .map(|review| review.report.target)
-                        .collect();
-                    let (opened, effect) = Home::load(reviewed);
-                    if let Some(effect) = effect {
-                        spawn(effect, opened.clone(), requests.clone());
-                    }
-                    state.home = Some(Arc::new(opened));
-                    read_history(&mut state, requests);
+        if fetch || changed {
+            cache::save(cache);
+        }
+        if let Some(forced) = self.next.take() {
+            self.ask(forced, state, cache, requests);
+        }
+    }
+}
+
+fn work(
+    feed: &Feed<Updates>,
+    incoming: &mpsc::Receiver<Request>,
+    requests: &Sender<Request>,
+    cancel: CancelBuild,
+) -> Ended {
+    let mut cache = cache::load();
+    let mut state = Updates {
+        report: cache.report.clone(),
+        checked_at: (cache.attempted_at > 0).then_some(cache.attempted_at),
+        ..Updates::default()
+    };
+    let mut published = Updates::default();
+    let mut cleaning = Cleaning {
+        cancel: Arc::new(AtomicBool::new(false)),
+        armed_at: None,
+    };
+    let mut building = Building {
+        cancel,
+        ..Building::default()
+    };
+    let mut checking = Checking::default();
+    resume(requests.clone());
+    checking.ask(false, &mut state, &mut cache, requests);
+    if !publish(feed, &state, &mut published) {
+        return Ended::Unwanted;
+    }
+    let mut due = Instant::now() + TICK;
+    loop {
+        match incoming.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            Ok(Request::Fetch) => checking.ask(true, &mut state, &mut cache, requests),
+            Ok(Request::Online) => {
+                if state.error.is_some() {
+                    cache.attempted_at = 0;
+                    checking.ask(false, &mut state, &mut cache, requests);
                 }
-                Ok(Request::ReadHistory) => read_history(&mut state, requests),
-                Ok(Request::Unlock) => {
-                    crate::db::ask_again();
-                    history_msg(&mut state, saved::Msg::Reading);
-                    read_history(&mut state, requests);
-                }
-                Ok(Request::History(msg)) => history_msg(&mut state, msg),
-                Ok(Request::OpenInputs) => open_inputs(&mut state, requests),
-                Ok(Request::OpenWatchlist) => {
-                    state.watchlist = Some(Arc::new(watchlist::Watchlist::open()));
-                }
-                Ok(Request::Watchlist(msg)) => watchlist_msg(&mut state, msg, requests),
-                Ok(Request::OpenSearch) => {
-                    let (screen, effects) = search::Search::open(load_config().ok());
-                    state.search = Some(Arc::new(screen));
-                    spawn_search(effects, requests);
-                }
-                Ok(Request::Search(msg)) => search_msg(&mut state, msg, requests),
-                Ok(Request::OpenCleanup) => cleaning.open(&mut state, requests),
-                Ok(Request::Cleanup(msg)) => cleaning.update(&mut state, msg, requests),
-                Ok(Request::StartBuild(target, after)) => {
-                    building.start(&mut state, target, after, requests);
-                }
-                Ok(Request::Build(msg)) => building.build(&mut state, *msg, requests),
-                Ok(Request::Review(msg)) => building.review(&mut state, msg, requests),
-                Ok(Request::OpenNotes(index, reviewed)) => {
-                    building.open_notes(&mut state, index, reviewed, requests);
-                }
-                Ok(Request::Notes(msg)) => building.notes(&mut state, msg),
-                Ok(Request::Seen) => {
-                    if let Some(build) = &state.build
-                        && !build.running()
-                    {
-                        state.seen_build = build.generation;
-                    }
-                    if state
-                        .review
-                        .as_ref()
-                        .is_some_and(|review| !review.activating())
-                    {
-                        state.seen_activation = true;
-                    }
-                }
-                Ok(Request::Typed(field, key)) => {
-                    typed(&mut state, &cleaning, &mut building, field, &key, requests);
-                }
-                Ok(Request::Inputs(msg)) => inputs_msg(&mut state, msg, requests),
-                Ok(Request::Home(msg)) => {
-                    let pulled = matches!(msg, Msg::Pulled(Ok(_)));
-                    home(&mut state, msg, requests);
-                    if pulled {
-                        if !publish(feed, &state, &mut published) {
-                            return Ended::Unwanted;
-                        }
-                        break false;
-                    }
-                }
-                Err(RecvTimeoutError::Disconnected) => return Ended::Unwanted,
             }
-            if !state.unchanged(&published) && !publish(feed, &state, &mut published) {
-                return Ended::Unwanted;
+            Ok(Request::Look) | Err(RecvTimeoutError::Timeout) => {
+                checking.ask(false, &mut state, &mut cache, requests);
+                due = Instant::now() + TICK;
             }
-        };
+            Ok(Request::Checked(fetch, checked)) => {
+                checking.done(fetch, checked, &mut state, &mut cache, requests);
+            }
+            Ok(Request::OpenHome) => {
+                let reviewed = state
+                    .review
+                    .iter()
+                    .filter(|review| !switched(review))
+                    .map(|review| review.report.target)
+                    .collect();
+                let (mut opened, effect) = Home::load(reviewed);
+                let pulling = state.home.as_deref().and_then(Home::pulling);
+                if let Some(pulling) = pulling {
+                    opened.repository = pulling;
+                } else if let Some(effect) = effect {
+                    spawn(effect, opened.clone(), requests.clone());
+                }
+                state.home = Some(Arc::new(opened));
+                read_history(&mut state, requests);
+            }
+            Ok(Request::ReadHistory) => read_history(&mut state, requests),
+            Ok(Request::Unlock) => {
+                crate::db::ask_again();
+                history_msg(&mut state, saved::Msg::Reading);
+                read_history(&mut state, requests);
+            }
+            Ok(Request::History(msg)) => history_msg(&mut state, msg),
+            Ok(Request::OpenInputs) => open_inputs(&mut state, requests),
+            Ok(Request::OpenWatchlist) => {
+                state.watchlist = Some(Arc::new(watchlist::Watchlist::open()));
+            }
+            Ok(Request::Watchlist(msg)) => watchlist_msg(&mut state, msg, requests),
+            Ok(Request::OpenSearch) => {
+                let (screen, effects) = search::Search::open(load_config().ok());
+                state.search = Some(Arc::new(screen));
+                spawn_search(effects, requests);
+            }
+            Ok(Request::Search(msg)) => search_msg(&mut state, msg, requests),
+            Ok(Request::OpenCleanup) => cleaning.open(&mut state, requests),
+            Ok(Request::Cleanup(msg)) => cleaning.update(&mut state, msg, requests),
+            Ok(Request::StartBuild(target, after)) => {
+                building.start(&mut state, target, after, requests);
+            }
+            Ok(Request::Build(msg)) => building.build(&mut state, *msg, requests),
+            Ok(Request::Review(msg)) => building.review(&mut state, msg, requests),
+            Ok(Request::Resumed(report, mode)) if state.review.is_none() => {
+                let mut screen = review::Review::open(*report, Vec::new());
+                screen.activation = Some(review::Activation {
+                    mode,
+                    started: Instant::now(),
+                    outcome: None,
+                });
+                state.review = Some(Arc::new(screen));
+                state.seen_activation = false;
+            }
+            Ok(Request::Resumed(..)) => {}
+            Ok(Request::OpenNotes(index, reviewed)) => {
+                building.open_notes(&mut state, index, reviewed, requests);
+            }
+            Ok(Request::Notes(msg)) => building.notes(&mut state, msg),
+            Ok(Request::ShowReview(target)) => {
+                if state
+                    .build
+                    .as_deref()
+                    .is_some_and(|build| build.target == target && !build.running())
+                {
+                    state.build = None;
+                }
+            }
+            Ok(Request::Seen) => {
+                if let Some(build) = &state.build
+                    && !build.running()
+                {
+                    state.seen_build = build.generation;
+                }
+                if state
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| !review.activating())
+                {
+                    state.seen_activation = true;
+                }
+            }
+            Ok(Request::Typed(field, key)) => {
+                typed(
+                    &mut state,
+                    &mut cleaning,
+                    &mut building,
+                    field,
+                    &key,
+                    requests,
+                );
+            }
+            Ok(Request::Inputs(msg)) => inputs_msg(&mut state, msg, requests),
+            Ok(Request::Home(msg)) => {
+                let pulled = matches!(msg, Msg::Pulled(Ok(_)));
+                home(&mut state, msg, requests);
+                if pulled {
+                    checking.ask(false, &mut state, &mut cache, requests);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return Ended::Unwanted,
+        }
+        if !state.unchanged(&published) && !publish(feed, &state, &mut published) {
+            return Ended::Unwanted;
+        }
     }
 }
 
 pub struct Molt {
     requests: Sender<Request>,
+    cancel: CancelBuild,
 }
 
 impl Molt {
     pub(super) fn start(feed: Feed<Updates>) -> Self {
+        molt_core::build::release_abandoned();
         let (requests, incoming) = mpsc::channel();
         let own = requests.clone();
-        feed.supervise(move |feed| work(feed, &incoming, &own));
-        Self { requests }
+        let online = requests.clone();
+        online::listen(move || {
+            let _ = online.send(Request::Online);
+        });
+        let cancel = CancelBuild::default();
+        let cancelled = cancel.clone();
+        feed.supervise(move |feed| work(feed, &incoming, &own, cancelled.clone()));
+        Self { requests, cancel }
     }
 
     pub(super) fn refresh(&self) {
@@ -805,6 +985,9 @@ impl Molt {
     }
 
     pub(super) fn build(&self, msg: build::Msg) {
+        if matches!(msg, build::Msg::Cancel) {
+            lock(&self.cancel).store(true, Ordering::Relaxed);
+        }
         let _ = self.requests.send(Request::Build(Box::new(msg)));
     }
 
@@ -826,6 +1009,10 @@ impl Molt {
 
     pub(super) fn history(&self, msg: saved::Msg) {
         let _ = self.requests.send(Request::History(msg));
+    }
+
+    pub(super) fn show_review(&self, target: Target) {
+        let _ = self.requests.send(Request::ShowReview(target));
     }
 
     pub(super) fn seen(&self) {

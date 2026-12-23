@@ -370,3 +370,50 @@ fn renderer_rejects_stale_size_and_incompatible_pixel_format() {
     assert!(renderer.render(&mut alpha, overlay()).is_err());
     renderer.render(&mut surface, overlay()).unwrap();
 }
+
+#[test]
+fn a_rounded_selection_leaves_its_corners_dimmed() {
+    let config = RenderConfig {
+        border_radius: 16,
+        ..RenderConfig::default()
+    };
+    let renderer = Renderer::new(64, 64, config);
+    let image = CapturedImage::new(
+        [0, 0, 255, 255].repeat(64 * 64),
+        64,
+        64,
+        256,
+        crate::capture::buffer::PixelFormat::Argb8888,
+    )
+    .unwrap();
+    let dimmed = crate::render::dim_argb(&image, 0.5);
+    let selection = Selection::from_rect(Rect::new(10, 10, 44, 44));
+    let hud = SelectionHud {
+        purpose: SelectionPurpose::Screenshot,
+        to_clipboard: false,
+        visible: false,
+    };
+    for dimmed in [Some(&dimmed), None] {
+        let mut surface = ImageSurface::create(Format::ARgb32, 64, 64).unwrap();
+        renderer
+            .render(
+                &mut surface,
+                Overlay::Selection {
+                    selection: &selection,
+                    frozen: Some(FrozenFrame {
+                        image: &image,
+                        dimmed,
+                    }),
+                    hud,
+                },
+            )
+            .unwrap();
+        let stride = surface.stride() as usize;
+        let slot = surface.data().unwrap();
+        let red = |x: usize, y: usize| slot[y * stride + x * 4 + 2];
+        for (x, y) in [(11, 11), (52, 11), (11, 52), (52, 52)] {
+            assert!((126..=128).contains(&red(x, y)), "{x},{y}: {}", red(x, y));
+        }
+        assert_eq!(red(32, 16), 255);
+    }
+}

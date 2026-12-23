@@ -17,6 +17,10 @@ const NEAR_SIGMA: f32 = 1.0;
 const FAR_SHADOW: f32 = 0.22;
 const FAR_SIGMA: f32 = 4.0;
 const FAR_DROP: f32 = 3.0;
+const CARD_FAR: f32 = 0.6;
+const CARD_FAR_SIGMA: f32 = 7.0;
+const CARD_FAR_DROP: f32 = 5.0;
+const CARD_NEAR: f32 = 0.67;
 const BUTTON_SHADOW: f32 = 0.3;
 const BUTTON_LIGHT_ALPHA: u8 = 0x17;
 const BEAD_SHADOW: f32 = 0.5;
@@ -31,8 +35,14 @@ pub enum Depth {
     /// What is picked in a strip, standing on the track with this under its glass, so the groove
     /// does not show through. The glass gives it its light along the top.
     Raised([f32; 4]),
-    /// A button beside a strip, standing a little off the panel.
+    /// A small tag standing a little off what it sits on.
     Proud,
+    /// A solid card in this fill and edge, casting a shadow unless it lies behind another.
+    Card {
+        fill: [f32; 4],
+        edge: [f32; 4],
+        casts: bool,
+    },
     /// Something small in a solid color, such as a check box, lit along its top.
     Bead,
 }
@@ -66,6 +76,23 @@ impl Depth {
                 NEAR_SIGMA,
                 1.0,
             )],
+            Self::Card { fill, casts, .. } => {
+                let mut under = Vec::with_capacity(3);
+                if casts {
+                    under.extend([
+                        Sprite::drop_shadow(
+                            rect,
+                            black(CARD_FAR),
+                            radius,
+                            CARD_FAR_SIGMA,
+                            CARD_FAR_DROP,
+                        ),
+                        Sprite::drop_shadow(rect, black(CARD_NEAR), radius, NEAR_SIGMA, 1.0),
+                    ]);
+                }
+                under.push(Sprite::shape(rect, fill, radius, 2.0));
+                under
+            }
             Self::Bead => vec![Sprite::drop_shadow(
                 rect,
                 black(BEAD_SHADOW),
@@ -84,6 +111,7 @@ impl Depth {
                 Sprite::ring(rect, tinted(CRUST, TRACK_RING_ALPHA), radius, 2.0),
             ],
             Self::Raised(_) => Vec::new(),
+            Self::Card { edge, .. } => vec![Sprite::ring(rect, edge, radius, 2.0)],
             Self::Proud => vec![Sprite::inner_shadow(
                 rect,
                 tinted(TINT, BUTTON_LIGHT_ALPHA),

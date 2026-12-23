@@ -1,6 +1,6 @@
 use std::{
-    collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    collections::{HashMap, HashSet, hash_map},
+    time::Instant,
 };
 
 use super::{
@@ -14,11 +14,13 @@ use crate::{
         stack::{self, PEEKS},
     },
     spring::Spring,
-    stage::{CONTENT_IN, SHAPE_SPRING},
+    stage::{CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
 };
 
-/// How long a card coming to the front of its group waits as the one it replaces starts sliding out.
-const PROMOTE_AFTER: Duration = Duration::from_millis(60);
+/// How far out the front of a group leaving whole is as the edges below it go.
+const EDGES_GO_AT: f32 = 0.4;
+/// Below a group, besides the gap between cards.
+const GROUP_GAP: f32 = 4.0;
 /// A group's heading over its cards.
 pub const HEAD_H: f32 = 24.0;
 const HEAD_GAP: f32 = 6.0;
@@ -56,8 +58,15 @@ pub struct Folded {
     pub depth: usize,
     pub clip: Option<f32>,
     pub peeks: usize,
-    /// How far out those edges are: 1 while folded, 0 once spread out.
-    pub peek: Spring,
+    /// How far out each of those edges is, nearest first: 1 while folded, 0 once spread out.
+    pub edges: [Spring; PEEKS.len()],
+    /// Leaving, with the next of its group showing where it no longer covers it.
+    pub uncovers: bool,
+}
+
+/// How far out the edge at `index` is with `peeks` of them showing.
+fn shows(index: usize, peeks: usize) -> f32 {
+    if index < peeks { 1.0 } else { 0.0 }
 }
 
 /// Those folded behind another are out of sight until spread out.
@@ -87,70 +96,91 @@ impl Kind for Groups {
         faded(place.depth)
     }
 
+    fn slides(body: &Body) -> bool {
+        matches!(body, Body::Card(_))
+    }
+
     fn enter(place: &Stacked, animate: bool, reveal_at: Instant) -> Folded {
-        let mut peek = Spring::new(
-            if place.peeks > 0 && !animate {
-                1.0
-            } else {
-                0.0
-            },
-            SHAPE_SPRING,
-            0.002,
-        );
-        if animate && place.peeks > 0 {
-            peek.retarget_at(1.0, SHAPE_SPRING, reveal_at);
-        }
+        let edges = std::array::from_fn(|index| {
+            let out = shows(index, place.peeks);
+            let mut edge = Spring::new(if animate { 0.0 } else { out }, SHAPE_SPRING, 0.002);
+            if animate {
+                edge.retarget_at(out, SHAPE_SPRING, reveal_at);
+            }
+            edge
+        });
         Folded {
             depth: place.depth,
             clip: place.clip,
             peeks: place.peeks,
-            peek,
+            edges,
+            uncovers: false,
         }
     }
 
-    /// The front of a folded group gives no room back: the next card of the group takes its
-    /// place.
-    fn leave(row: &mut Row) {
-        if row.peeks > 0 && row.peek.target() > 0.5 {
+    /// The front of a folded group gives no room back while others of it stay: the next of them is
+    /// already there under it, and takes over the edges showing below.
+    fn leave(row: &mut Row, placed: &[Place<Self>]) {
+        let stays = |app: &str| {
+            placed
+                .iter()
+                .any(|place| matches!(&place.body, Body::Card(card) if card.app == app))
+        };
+        if row.depth == 0
+            && row.peeks > 0
+            && row.notification().is_some_and(|front| stays(&front.app))
+        {
             row.room = 0.0;
-            row.extra.peek.reset(0.0);
+            row.extra.uncovers = true;
+            for edge in &mut row.extra.edges {
+                edge.reset(0.0);
+            }
         }
     }
 
     fn kept(row: &mut Row, place: &Place<Self>, kept: Kept) {
         let alpha = faded(place.extra.depth);
-        let peek = if place.extra.peeks > 0 { 1.0 } else { 0.0 };
-        // Coming to the front in place of one folding away, it shows once that one has.
+        let peeks = place.extra.peeks;
+        // Uncovered by the one in front of it leaving.
         let promoted = row.depth > 0 && place.extra.depth == 0 && kept.left > 0;
         if kept.animate && promoted {
-            // Already where the leaving one was, under it, so the edges below stay.
-            row.alpha
-                .retarget_at(alpha, CONTENT_IN, kept.now + PROMOTE_AFTER);
+            row.alpha.reset(alpha);
             row.y.reset(place.y);
-            row.extra.peek.reset(peek);
+            for (index, edge) in row.extra.edges.iter_mut().enumerate() {
+                edge.reset(shows(index, peeks + 1));
+                edge.retarget(shows(index, peeks), SHAPE_SPRING);
+            }
         } else if kept.animate {
             row.alpha.retarget(alpha, CONTENT_IN);
-            row.extra.peek.retarget(peek, SHAPE_SPRING);
+            for (index, edge) in row.extra.edges.iter_mut().enumerate() {
+                edge.retarget(shows(index, peeks), SHAPE_SPRING);
+            }
         } else {
             row.alpha.reset(alpha);
-            row.extra.peek.reset(peek);
+            for (index, edge) in row.extra.edges.iter_mut().enumerate() {
+                edge.reset(shows(index, peeks));
+            }
         }
     }
 
     fn assign(row: &mut Row, place: Stacked) {
         row.extra.depth = place.depth;
         row.extra.clip = place.clip;
-        if place.peeks > 0 {
-            row.extra.peeks = place.peeks;
+        row.extra.peeks = place.peeks;
+    }
+
+    fn advance(folded: &mut Folded, out: f32, dt: f32, now: Instant) {
+        for edge in &mut folded.edges {
+            // With all of a group going, its edges stay until the front is on its way.
+            if out > EDGES_GO_AT && edge.target() > 0.0 {
+                edge.retarget(0.0, CONTENT_OUT);
+            }
+            edge.advance(dt, now);
         }
     }
 
-    fn advance(folded: &mut Folded, dt: f32, now: Instant) {
-        folded.peek.advance(dt, now);
-    }
-
     fn settled(folded: &Folded) -> bool {
-        folded.peek.is_settled()
+        folded.edges.iter().all(Spring::is_settled)
     }
 }
 
@@ -159,7 +189,7 @@ pub type Row = rows::Row<Groups>;
 impl Row {
     /// The front of a group with cards folded behind it, which opens the group when clicked.
     pub fn folded_front(&self) -> bool {
-        !self.leaving && self.depth == 0 && self.peeks > 0 && self.peek.target() > 0.5
+        !self.leaving && self.depth == 0 && self.peeks > 0
     }
 
     pub fn notification(&self) -> Option<&Notification> {
@@ -244,9 +274,9 @@ impl MissedList {
     pub fn measure(&mut self, measure: &Measure<'_>) -> bool {
         let mut measured = false;
         for item in &self.items {
-            if !self.lines.contains_key(&item.id) {
+            if let hash_map::Entry::Vacant(place) = self.lines.entry(item.id) {
                 let lines = card::body_lines(&item.body, card::LIST_W, card::LIST_LINES, measure);
-                self.lines.insert(item.id, lines);
+                place.insert(lines);
                 measured = true;
             }
         }
@@ -312,6 +342,7 @@ impl MissedList {
                 y += HEAD_H + HEAD_GAP;
             }
             if open || group.len() == 1 {
+                let below = if group.len() > 1 { GROUP_GAP } else { 0.0 };
                 for item in group {
                     let height = self.card_height(item);
                     placed.push(Place {
@@ -323,11 +354,12 @@ impl MissedList {
                     });
                     y += height + stack::GAP;
                 }
+                y += below;
                 continue;
             }
             let front = self.card_height(group[0]);
             let peeks = (group.len() - 1).min(PEEKS.len());
-            let below: f32 = PEEKS[..peeks].iter().sum();
+            let below = PEEKS[..peeks].iter().sum::<f32>() + GROUP_GAP;
             for (depth, item) in group.into_iter().enumerate() {
                 placed.push(Place {
                     body: Body::Card(item.clone()),

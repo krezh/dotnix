@@ -20,7 +20,7 @@ pub(super) fn panel(which_key: &WhichKey, p: &PanelCx<'_>) -> Option<PanelView> 
     let Some(Level { path, entries }) = menu::level(&settings, name, &local.keys) else {
         return Some(PanelView {
             header: Header::Path(vec![capitalise(name).into()]),
-            blocks: vec![Block::empty(
+            blocks: vec![Block::empty_panel(
                 None,
                 format!("No menu named {name}"),
                 "Add it to the which-key menus in your config.",

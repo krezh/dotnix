@@ -1,4 +1,4 @@
-use super::{REMEMBERED, Style, blocks, parse, plain};
+use super::{Block, REMEMBERED, Style, blocks, parse, plain, styled_text, table_row};
 
 #[test]
 fn remembered_results_match_a_fresh_read() {
@@ -274,4 +274,34 @@ fn a_failed_link_does_not_hide_a_later_one() {
     let text = parse("[a] [b](https://example.com)");
     assert_eq!(text.links, vec!["https://example.com".to_owned()]);
     assert_eq!(text.text, "[a] b");
+}
+
+#[test]
+fn a_link_address_may_hold_parentheses_or_a_title() {
+    let text = styled_text("[Rust](https://x.org/Rust_(language)) and [a](https://x.y \"title\").");
+    assert_eq!(text.text, "Rust and a.");
+    assert_eq!(text.links, ["https://x.org/Rust_(language)", "https://x.y"]);
+}
+
+#[test]
+fn a_link_without_words_adds_nothing_to_the_plain_text() {
+    assert_eq!(
+        plain("[é](https://a.b) then [` `](https://c.d) é"),
+        "é (https://a.b) then  é"
+    );
+}
+
+#[test]
+fn deep_headings_rules_and_longer_fences_are_read() {
+    let read = blocks("#### Deep\n---\n````md\n```\ncode\n```\n````\nafter");
+    assert!(matches!(&read[0], Block::Heading(text) if text.text == "Deep"));
+    assert!(matches!(&read[1], Block::Code { lines, .. } if lines == &["```", "code", "```"]));
+    assert!(matches!(&read[2], Block::Paragraph(text) if text.text == "after"));
+    assert_eq!(read.len(), 3);
+}
+
+#[test]
+fn an_escaped_bar_stays_in_its_cell() {
+    assert_eq!(table_row(r"| a \| b | c |"), ["a | b", "c"]);
+    assert_eq!(table_row("| a | |"), ["a", ""]);
 }

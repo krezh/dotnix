@@ -8,10 +8,13 @@ use super::{
     words,
 };
 use crate::{
-    components::card::{Size, Title},
+    components::{
+        card::{Size, Title},
+        empty::PANEL_H,
+    },
     features::{PanelCx, Surface},
-    panel::{Block, on},
-    theme::{MAUVE, OVERLAY1, SUBTEXT0},
+    panel::{Block, EmptyView, on},
+    theme::{MAUVE, SUBTEXT0},
     time,
 };
 
@@ -54,7 +57,14 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
         }
     }
     if blocks.is_empty() {
-        blocks.push(Block::caption("Nothing coming up", OVERLAY1));
+        blocks.push(Block::Empty(
+            EmptyView::new(
+                p.glyph("calendar-free"),
+                "Nothing coming up",
+                "Your next events show here.",
+            )
+            .high(PANEL_H),
+        ));
     }
     if calendar
         .events

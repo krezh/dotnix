@@ -100,6 +100,7 @@ fn limit(label: &str) -> Limit {
         severity: Severity::Ok,
         exhausts_at: None,
         expected: None,
+        live_at: None,
     }
 }
 

@@ -5,9 +5,13 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
-use image::RgbaImage;
+use image::{
+    RgbaImage,
+    imageops::{self, FilterType},
+};
 use resvg::{tiny_skia, usvg};
 
 use crate::{icons, share::Image, sync::lock, theme};
@@ -77,13 +81,52 @@ impl Picture {
 
 /// Turns pixels blue first from red first, or back.
 pub fn swap_red_blue(pixels: &mut [u8]) {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
 }
 
+/// Its longer side made `size`. Filtering runs on premultiplied color, so transparent pixels do not
+/// bleed a dark fringe into the edges.
+pub fn fitted(mut buffer: RgbaImage, size: u32) -> RgbaImage {
+    let (width, height) = buffer.dimensions();
+    let longer = u64::from(width.max(height));
+    if longer == u64::from(size) {
+        return buffer;
+    }
+    let fit = |side: u32| {
+        let fitted = (u64::from(side) * u64::from(size)).div_ceil(longer).max(1);
+        u32::try_from(fitted).unwrap_or(size)
+    };
+    for pixel in buffer.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    buffer = imageops::resize(&buffer, fit(width), fit(height), FilterType::Lanczos3);
+    for pixel in buffer.pixels_mut() {
+        let alpha = u16::from(pixel.0[3]);
+        for channel in &mut pixel.0[..3] {
+            if let Some(straight) = (u16::from(*channel) * 255 + alpha / 2).checked_div(alpha) {
+                *channel = straight.min(255) as u8;
+            }
+        }
+    }
+    buffer
+}
+
 /// SVGs are drawn at twice their own size, so they stay sharp shown larger.
 const SVG_DETAIL: f32 = 2.0;
+const MOST_SVG: f32 = 4096.0;
+
+pub fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    if path.starts_with("/nix/store") {
+        return None;
+    }
+    let found = std::fs::metadata(path).ok()?;
+    Some((found.modified().ok()?, found.len()))
+}
 
 /// The picture in the file at `path`, red first.
 pub fn decode(path: &Path) -> Option<RgbaImage> {
@@ -103,16 +146,17 @@ pub fn decode(path: &Path) -> Option<RgbaImage> {
     )
     .ok()?;
     let size = tree.size();
-    let (width, height) = (size.width() * SVG_DETAIL, size.height() * SVG_DETAIL);
-    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)?;
+    let detail = SVG_DETAIL.min(MOST_SVG / size.width().max(size.height()));
+    let (width, height) = (size.width() * detail, size.height() * detail);
+    let mut pixmap = tiny_skia::Pixmap::new((width as u32).max(1), (height as u32).max(1))?;
     resvg::render(
         &tree,
-        tiny_skia::Transform::from_scale(SVG_DETAIL, SVG_DETAIL),
+        tiny_skia::Transform::from_scale(detail, detail),
         &mut pixmap.as_mut(),
     );
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut rgba = pixmap.take();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         if pixel[3] > 0 {
             let alpha = f32::from(pixel[3]) / 255.0;
             for channel in &mut pixel[..3] {

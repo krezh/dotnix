@@ -19,6 +19,7 @@ fn provider(source: Source, id: &str, used: f64) -> Provider {
             severity: Severity::Ok,
             exhausts_at: None,
             expected: None,
+            live_at: None,
         }],
         credits: None,
         fetched_at: 1000,
@@ -260,10 +261,55 @@ fn questions_move_on_with_a_pick_or_skipped() {
     assert_eq!(view.picks(7).step, 1);
 
     view.next_question(7);
+    assert_eq!(view.picks(7).step, 1, "a double click moves on once");
+    view.moved = Instant::now().checked_sub(STEADY);
+    view.next_question(7);
     assert_eq!(view.picks(7).step, 2);
 
     view.pick(7, 0, true);
     view.pick(7, 2, true);
     view.pick(7, 0, true);
     assert_eq!(view.picks(7).chosen, vec![vec![2], vec![], vec![2]]);
+}
+
+fn request(id: u64) -> Request {
+    Request {
+        id,
+        session: "s".to_owned(),
+        project: "p".to_owned(),
+        ask: crate::features::ai::sessions::session::Ask::Permission {
+            tool: "Bash".to_owned(),
+            subject: Vec::new(),
+            reason: String::new(),
+            suggestion: None,
+            input: serde_json::Value::Null,
+        },
+        received_at: 0,
+        expires_at: 0,
+        lifetime: 0,
+    }
+}
+
+#[test]
+fn an_answered_card_keeps_its_place_and_holds_presses_back() {
+    let mut state = State {
+        requests: Arc::new(vec![request(1), request(2)]),
+        ..State::default()
+    };
+    let mut view = View::default();
+    view.sync(&state, false);
+    assert!(!view.steady(), "just appeared");
+    view.moved = Instant::now().checked_sub(STEADY);
+    assert!(view.steady());
+
+    state.requests = Arc::new(vec![request(2)]);
+    view.sync(&state, false);
+    let cards: Vec<_> = view
+        .cards(&state)
+        .iter()
+        .map(|(request, leaving)| (request.id, *leaving))
+        .collect();
+    assert_eq!(cards, [(1, true), (2, false)]);
+    view.moved = Instant::now().checked_sub(STEADY);
+    assert!(!view.steady(), "the first is still sliding out");
 }

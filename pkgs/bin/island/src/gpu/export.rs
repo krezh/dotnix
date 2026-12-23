@@ -5,7 +5,6 @@
 use std::{
     os::fd::{FromRawFd, OwnedFd},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use ash::{ext, khr, vk};
@@ -21,7 +20,6 @@ use crate::{
 /// Blue first in memory, as both DRM formats it takes are.
 const FORMAT: vk::Format = vk::Format::B8G8R8A8_UNORM;
 const HANDLE: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
-const ACQUIRE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ModifierSupport {
@@ -236,36 +234,19 @@ fn acquire_sync(raw: &ExportedBacking, lease: Option<&LeaseGuard>) -> Result<(),
         .alloc
         .record_transfer(Transfer::Acquire)
         .ok_or("cannot record dma-buf acquire barrier")?;
-    let Some(index) = raw.queue.submit([acquire]) else {
+    if raw.queue.submit([acquire]).is_none() {
         if let Some(lease) = lease {
             lease.poison();
         }
         return Err("dma-buf acquire submission failed".to_owned());
-    };
+    }
     let keep_alloc = Arc::clone(&raw.alloc);
     let keep_lease = lease.cloned();
     raw.queue.on_submitted_work_done(move || {
         drop(keep_alloc);
         drop(keep_lease);
     });
-    match raw.alloc.device.poll(wgpu::PollType::Wait {
-        submission_index: Some(index),
-        timeout: Some(ACQUIRE_TIMEOUT),
-    }) {
-        Ok(status) if status.wait_finished() => Ok(()),
-        Ok(_) => {
-            if let Some(lease) = lease {
-                lease.poison();
-            }
-            Err("dma-buf acquire did not finish".to_owned())
-        }
-        Err(error) => {
-            if let Some(lease) = lease {
-                lease.poison();
-            }
-            Err(format!("dma-buf acquire failed: {error}"))
-        }
-    }
+    Ok(())
 }
 
 impl Exported for ExportedBacking {

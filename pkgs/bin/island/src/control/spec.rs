@@ -141,16 +141,6 @@ pub const CORE: &[Command] = &[
         takes: Takes::Nothing,
         examples: &[],
     },
-    Command {
-        name: "log",
-        about: "Change what is logged until island restarts",
-        group: Group::System,
-        takes: Takes::Word("spec"),
-        examples: &[
-            "island ctl log debug",
-            "island ctl log audio=debug,tray=trace",
-        ],
-    },
 ];
 
 /// Every command, island's own first, each with the feature that answers it, or `None` for

@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -35,17 +36,19 @@ use super::{
         cache, format, history,
         model::{self, Notice, Tracker},
         notify::Posted,
+        told::Told,
     },
 };
 use crate::{
     features::{Current, Feed},
+    online, paths,
     supervisor::{self, Ended},
     time,
 };
 
-/// Claude's usage comes from Claude Code's status line while it runs; the usage API is asked at
-/// the start, and then only once nothing has been heard of Claude's usage for this long.
-const CLAUDE_QUIET: Duration = Duration::from_secs(30 * 60);
+/// Claude's usage comes from Claude Code's status line while it runs, but for the limits that
+/// leaves out; the usage API is asked for them all at the start, and then this often.
+const CLAUDE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How long to leave the usage API alone after it asks for that without saying how long: this
 /// at first, doubling each time it asks again, up to `BACKOFF_MOST`.
 const BACKOFF_FIRST: Duration = Duration::from_secs(5 * 60);
@@ -77,6 +80,7 @@ enum Message {
     Unfail,
     /// The settings changed.
     Reloaded,
+    Online,
 }
 
 enum ChatMessage {
@@ -213,10 +217,11 @@ fn redeem(state: &mut State, sender: &Sender<Message>, provider: &str) -> bool {
     state.redeem.busy = true;
     state.redeem.failed = None;
     let replies = sender.clone();
+    let provider = provider.to_owned();
     if let Err(error) = thread::Builder::new()
         .name("ai-redeem".to_owned())
         .spawn(move || {
-            let _ = replies.send(Message::Redeemed(providers::redeem(&grant)));
+            let _ = replies.send(Message::Redeemed(providers::redeem(&provider, &grant)));
         })
     {
         state.redeem.busy = false;
@@ -446,7 +451,14 @@ fn work(
     let mut waiting = Waiting::default();
     let mut alerts = Alerts::default();
     let mut posted = Posted::default();
-    let mut conversation = Conversation::default();
+    let mut told = Told::open(paths::state().map(|state| state.join("ai-failures.json")));
+    let mut conversation = Conversation::open(
+        paths::state().map(|state| state.join("chats.json")),
+        Programs {
+            claude: &settings.claude,
+            agy: &settings.agy,
+        },
+    );
     let mut chatted = Instant::now();
     let mut in_flight = begin(&mut state, &settings, &settings.sources, sender);
     let mut next_poll = Instant::now() + interval;
@@ -454,14 +466,15 @@ fn work(
     // Refresh asked for by hand, which asks the usage API whenever it allows.
     let mut by_hand = false;
     let mut fetched = Instant::now();
-    // When Claude's usage was last heard of, from the usage API or the status line.
-    let mut claude_heard = fetched;
+    let mut claude_asked = fetched;
+    let mut claude_said: HashMap<String, Vec<hook::Reading>> = HashMap::new();
     // The status line's latest reading of each window, and when it came.
     let mut claude_live: Vec<(Instant, hook::Reading)> = Vec::new();
     // While the usage API asked to be left alone.
     let mut claude_wait: Option<Instant> = None;
     // The latest passed reset the usage API was asked about, so each reset asks it only once.
     let mut claude_reset: Option<i64> = None;
+    let mut claude_again: Option<Instant> = None;
     let mut backoff = BACKOFF_FIRST;
     // How many islands have its panel open.
     let mut watched = 0usize;
@@ -485,12 +498,16 @@ fn work(
                     + Duration::from_millis(u64::try_from(at - time::now_ms()).unwrap_or(0))
             });
         // A reply waiting to be seen is kept however long that takes.
-        let idle_chat = (!state.chat.busy && !state.chat.lines.is_empty() && !state.away.waits())
+        let idle_chat = (!state.chat.busy
+            && !state.chat.lines.is_empty()
+            && (!state.away.waits() || conversation.can_rest())
+            && watched == 0)
             .then_some(chatted + CHAT_IDLE);
         let timeout = due
             .into_iter()
             .chain(idle_chat)
             .chain([next_poll])
+            .chain(claude_again.filter(|_| in_flight == 0))
             .min()
             .unwrap_or(next_poll)
             .saturating_duration_since(Instant::now());
@@ -508,10 +525,14 @@ fn work(
                     queued = true;
                 }
             }
-            Ok(Message::Closed) => watched = watched.saturating_sub(1),
+            Ok(Message::Closed) => {
+                watched = watched.saturating_sub(1);
+                chatted = Instant::now();
+            }
             Ok(Message::Seen) => {
                 if !state.chat.busy && state.away.waits() {
                     state.away = Away::Seen;
+                    chatted = Instant::now();
                     changed = true;
                 }
             }
@@ -552,25 +573,29 @@ fn work(
                 if let (Source::Claude, Ok(report)) = (source, &mut result) {
                     let live: Vec<hook::Reading> = claude_live
                         .iter()
-                        .filter(|(heard, _)| heard.elapsed() < CLAUDE_QUIET)
+                        .filter(|(heard, _)| heard.elapsed() < CLAUDE_EVERY)
                         .map(|(_, reading)| reading.clone())
                         .collect();
                     model::keep_live(report, &live);
                 }
                 match &result {
-                    Ok(report) => debug!(
-                        source = source.name(),
-                        providers = report.providers.len(),
-                        issues = report.issues.len(),
-                        "AI usage refreshed"
-                    ),
+                    Ok(report) => {
+                        told.forget(source.name());
+                        debug!(
+                            source = source.name(),
+                            providers = report.providers.len(),
+                            issues = report.issues.len(),
+                            "AI usage refreshed"
+                        );
+                    }
                     Err(failure) => {
-                        let repeated = source == Source::Claude
-                            && state.issues.iter().any(|issue| {
-                                issue.source == source && issue.message == failure.message
-                            });
-                        if !repeated {
+                        if online::now() && told.is_news(source.name(), &failure.message) {
                             warn!(
+                                source = source.name(),
+                                "AI usage refresh failed: {}", failure.message
+                            );
+                        } else {
+                            debug!(
                                 source = source.name(),
                                 "AI usage refresh failed: {}", failure.message
                             );
@@ -585,11 +610,17 @@ fn work(
                         let wait = asked.unwrap_or(backoff).min(WAIT_MOST);
                         backoff = (backoff * 2).min(BACKOFF_MOST);
                         claude_wait = Some(Instant::now() + wait);
+                        claude_again = claude_wait;
                         Some(wait)
                     }
                     Ok(_) if source == Source::Claude => {
                         backoff = BACKOFF_FIRST;
                         claude_wait = None;
+                        claude_again = None;
+                        None
+                    }
+                    Err(_) if source == Source::Claude => {
+                        claude_again = Some(Instant::now() + interval);
                         None
                     }
                     _ => None,
@@ -608,8 +639,8 @@ fn work(
                         .find(|issue| issue.source == source)
                     {
                         issue.message = format!(
-                            "The usage API asked island to slow down; it asks again in {}",
-                            format::countdown(again, at)
+                            "The usage API asked island to slow down; it asks again at {}",
+                            format::clock(again)
                         );
                     }
                 }
@@ -618,10 +649,11 @@ fn work(
                 state.refreshing = in_flight > 0;
                 changed = true;
             }
-            Ok(Message::Call(Call::Tell(Hook::Usage { readings, .. }, _))) => {
+            Ok(Message::Call(Call::Tell(Hook::Usage { from, readings }, _))) => {
                 let now = time::now_ms();
+                let readings = model::news(&mut claude_said, from.session, readings);
                 if let Some(report) = model::status_line(&state, &readings, now) {
-                    claude_heard = Instant::now();
+                    let claude_heard = Instant::now();
                     for reading in readings
                         .iter()
                         .filter(|reading| reading.resets_at.is_none_or(|at| at > now))
@@ -685,6 +717,12 @@ fn work(
                 }
                 changed = true;
             }
+            Ok(Message::Online) => {
+                if claude_wait.is_none() && claude_again.is_some() {
+                    claude_again = Some(Instant::now());
+                }
+                queued |= !state.issues.is_empty();
+            }
             Ok(Message::Unfail) => {
                 changed = state.redeem.failed.take().is_some();
             }
@@ -703,24 +741,29 @@ fn work(
         // repeats it until Claude Code asks again, so the usage API is asked for the new window.
         let reset = model::passed_reset(&state, at)
             .filter(|reset| claude_reset.is_none_or(|asked| *reset > asked));
-        if reset.is_some() && claude_allowed {
+        let retry = claude_again.is_some_and(|again| instant >= again);
+        if (reset.is_some() || retry) && claude_allowed {
             queued = true;
         }
         if in_flight == 0 && (queued || instant >= next_poll) {
-            // Claude's usage API only when it allows, and when the status line has gone quiet,
-            // a reset has passed or a refresh was asked for by hand.
+            // Claude's usage API only when it allows, and when it is due, a reset has passed or a
+            // refresh was asked for by hand.
             let claude = claude_allowed
                 && (by_hand
                     || reset.is_some()
-                    || instant.duration_since(claude_heard) >= CLAUDE_QUIET);
+                    || retry
+                    || instant.duration_since(claude_asked) >= CLAUDE_EVERY);
             let asking: Vec<Source> = settings
                 .sources
                 .iter()
                 .copied()
                 .filter(|source| *source != Source::Claude || claude)
                 .collect();
+            if claude || !settings.sources.contains(&Source::Claude) {
+                claude_again = None;
+            }
             if asking.contains(&Source::Claude) {
-                claude_heard = instant;
+                claude_asked = instant;
                 claude_reset = reset.or(claude_reset);
             }
             in_flight = begin(&mut state, &settings, &asking, sender);
@@ -742,15 +785,20 @@ fn work(
         }
         if !state.chat.busy
             && !state.chat.lines.is_empty()
-            && !state.away.waits()
+            && watched == 0
             && instant >= chatted + CHAT_IDLE
         {
-            let programs = Programs {
-                claude: &settings.claude,
-                agy: &settings.agy,
-            };
-            conversation.clear(Arc::make_mut(&mut state.chat), programs);
-            changed = true;
+            if !state.away.waits() {
+                let programs = Programs {
+                    claude: &settings.claude,
+                    agy: &settings.agy,
+                };
+                conversation.clear(Arc::make_mut(&mut state.chat), programs);
+                changed = true;
+            } else if conversation.can_rest() {
+                debug!("stopping the chat's process until its reply is seen");
+                conversation.rest();
+            }
         }
         let away = state
             .away
@@ -796,6 +844,10 @@ pub(super) fn start(feed: Feed<State, Event>) -> Ai {
         .enable
         .then(|| serve_hooks(&feed, &requests));
     let kept = feed.clone();
+    let back = requests.clone();
+    online::listen(move || {
+        let _ = back.send(Message::Online);
+    });
     let worker_sender = requests.clone();
     let worker_settings = settings.clone();
     let worker_pending = pending.clone();

@@ -1,11 +1,13 @@
 //! island serves the StatusNotifierWatcher when no other app does.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
 };
@@ -28,7 +30,7 @@ use crate::{
     features::{Current, Feed},
     icons,
     menu::MenuNode,
-    supervisor::Ended,
+    supervisor::{self, Ended},
     sync::lock,
 };
 
@@ -77,6 +79,7 @@ pub const PIN_ROW: i32 = -1;
 enum Msg {
     Registered(String, Option<String>),
     Changed(String, String),
+    Loaded(u64, Result<Box<Entry>, String>),
     Gone(String),
     Command(Command),
     /// The settings changed, so what is shown may have.
@@ -191,6 +194,7 @@ fn item_key(service: &str, sender: Option<&str>) -> String {
     format!("{bus}{path}")
 }
 
+#[derive(Clone)]
 struct Entry {
     bus: String,
     owner: String,
@@ -202,6 +206,87 @@ struct Entry {
     passive: bool,
 }
 
+struct Slot {
+    number: u64,
+    key: String,
+    bus: String,
+    path: String,
+    entry: Option<Entry>,
+    loading: bool,
+    again: Option<bool>,
+}
+
+impl Slot {
+    fn new(bus: String, path: String) -> Self {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        Self {
+            number: NUMBER.fetch_add(1, Ordering::Relaxed),
+            key: format!("{bus}{path}"),
+            bus,
+            path,
+            entry: None,
+            loading: false,
+            again: None,
+        }
+    }
+
+    fn is_of(&self, owner: &str) -> bool {
+        self.bus == owner
+            || self
+                .entry
+                .as_ref()
+                .is_some_and(|entry| entry.owner == owner)
+    }
+
+    fn begin(&mut self, afresh: bool) -> bool {
+        if self.loading {
+            self.again = Some(afresh || self.again == Some(true));
+            return false;
+        }
+        self.loading = true;
+        true
+    }
+
+    fn load(&mut self, afresh: bool, connection: &Connection, sender: &Sender<Msg>) {
+        if !self.begin(afresh) {
+            return;
+        }
+        let previous = self.entry.clone().filter(|_| !afresh);
+        let (number, key) = (self.number, self.key.clone());
+        let (bus, path) = (self.bus.clone(), self.path.clone());
+        let (connection, sender) = (connection.clone(), sender.clone());
+        supervisor::spawn("island-tray-item", move || {
+            let loaded = panic::catch_unwind(AssertUnwindSafe(|| {
+                block_on(load(&connection, &bus, &path, key, previous.as_ref()))
+            }))
+            .unwrap_or_else(|_| Err("reading it broke off".to_owned()));
+            let _ = sender.send(Msg::Loaded(number, loaded.map(Box::new)));
+        });
+    }
+
+    fn loaded(&mut self, loaded: Result<Box<Entry>, String>) -> Option<bool> {
+        self.loading = false;
+        match loaded {
+            Ok(entry) => {
+                if self.entry.is_none() {
+                    debug!(
+                        item = self.key,
+                        title = entry.item.title,
+                        passive = entry.passive,
+                        "tray item added"
+                    );
+                }
+                self.entry = Some(*entry);
+            }
+            Err(error) if self.entry.is_some() => {
+                debug!(item = self.key, "tray item kept as it was: {error}");
+            }
+            Err(error) => warn!(item = self.key, "cannot read a tray item: {error}"),
+        }
+        self.again.take()
+    }
+}
+
 fn source_key(source: &impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     source.hash(&mut hasher);
@@ -210,9 +295,10 @@ fn source_key(source: &impl Hash) -> u64 {
 
 /// What the tray shows: every item that is neither passive nor `hidden`, each knowing whether it
 /// is among the `pins`.
-fn visible(entries: &[Entry], pins: &[String], hidden: &Settings) -> Vec<TrayItem> {
-    entries
+fn visible(slots: &[Slot], pins: &[String], hidden: &Settings) -> Vec<TrayItem> {
+    slots
         .iter()
+        .filter_map(|slot| slot.entry.as_ref())
         .filter(|entry| !entry.passive && !hidden.hides(&entry.item.id, &entry.item.title))
         .map(|entry| TrayItem {
             pinned: pins.contains(&entry.item.id),
@@ -390,7 +476,10 @@ async fn load(
     let menu: Option<OwnedObjectPath> = property(&proxy, "Menu")
         .await
         .filter(|menu: &OwnedObjectPath| menu.as_str() != "/");
-    let item_is_menu = property(&proxy, "ItemIsMenu").await.unwrap_or(false);
+    let item_is_menu = match property(&proxy, "ItemIsMenu").await {
+        Some(only) => only,
+        None => menu.is_some() && !activates(connection, bus, path).await,
+    };
     Ok(Entry {
         bus: bus.to_owned(),
         owner,
@@ -527,6 +616,25 @@ fn click(connection: &Connection, entry: &Entry, id: i32) {
     }
 }
 
+async fn activates(connection: &Connection, bus: &str, path: &str) -> bool {
+    let described = async {
+        uncached(
+            connection,
+            bus.to_owned(),
+            path.to_owned(),
+            "org.freedesktop.DBus.Introspectable",
+        )
+        .await?
+        .call::<_, _, String>("Introspect", &())
+        .await
+    };
+    described.await.map_or(true, |xml| offers_activate(&xml))
+}
+
+fn offers_activate(xml: &str) -> bool {
+    !xml.contains(ITEM) || xml.contains("\"Activate\"") || xml.contains("'Activate'")
+}
+
 /// The item may place a window of its own at `x`, `y`.
 fn activate(connection: &Connection, entry: &Entry, method: &str, x: i32, y: i32) {
     debug!(item = entry.item.key, method, x, y, "tray item activated");
@@ -581,29 +689,95 @@ fn registered(
     .unwrap_or_default()
 }
 
+fn command(connection: &Connection, slots: &[Slot], pins: &[String], command: Command) {
+    let find = |key: &str| {
+        slots
+            .iter()
+            .find(|slot| slot.key == key)
+            .and_then(|slot| slot.entry.clone())
+    };
+    let connection = connection.clone();
+    let apart = |run: Box<dyn FnOnce() + Send>| supervisor::spawn("island-tray-command", run);
+    match command {
+        Command::Activate(key) => {
+            if let Some(entry) = find(&key) {
+                apart(Box::new(move || {
+                    activate(&connection, &entry, "Activate", 0, 0);
+                }));
+            }
+        }
+        Command::Secondary(key) => {
+            if let Some(entry) = find(&key) {
+                apart(Box::new(move || {
+                    activate(&connection, &entry, "SecondaryActivate", 0, 0);
+                }));
+            }
+        }
+        Command::ContextMenu(key, x, y) => {
+            if let Some(entry) = find(&key) {
+                apart(Box::new(move || {
+                    activate(&connection, &entry, "ContextMenu", x, y);
+                }));
+            }
+        }
+        Command::Menu(key, reply) => {
+            let Some(entry) = find(&key) else {
+                warn!(item = key, "cannot open the tray menu: the item is gone");
+                let _ = reply.send(None);
+                return;
+            };
+            let pinned = pins.contains(&entry.item.id);
+            apart(Box::new(move || {
+                let menu = fetch_menu(&connection, &entry)
+                    .inspect_err(|error| warn!(item = key, "cannot open the tray menu: {error}"))
+                    .ok()
+                    .map(|menu| with_pin_row(menu, pinned));
+                let _ = reply.send(menu);
+            }));
+        }
+        Command::Click(key, id) => {
+            if let Some(entry) = find(&key) {
+                apart(Box::new(move || click(&connection, &entry, id)));
+            }
+        }
+        Command::Pin(_) => {}
+    }
+}
+
+struct Links<'a> {
+    connection: &'a Connection,
+    receiver: &'a Receiver<Msg>,
+    sender: &'a Sender<Msg>,
+    items: &'a Mutex<Vec<String>>,
+    own_watcher: bool,
+}
+
 fn worker(
-    connection: &Connection,
-    receiver: &Receiver<Msg>,
-    items: &Mutex<Vec<String>>,
+    links: &Links<'_>,
     feed: &Feed<Vec<TrayItem>>,
     settings: &Current<Settings>,
-    own_watcher: bool,
     restarted: bool,
 ) -> Ended {
-    let mut entries: Vec<Entry> = Vec::new();
+    let &Links {
+        connection,
+        receiver,
+        sender,
+        items,
+        own_watcher,
+    } = links;
+    let mut slots: Vec<Slot> = Vec::new();
     let mut pins = pins::load();
-    let shown = |entries: &[Entry], pins: &[String]| visible(entries, pins, &settings.get());
+    let shown = |slots: &[Slot], pins: &[String]| visible(slots, pins, &settings.get());
     if restarted {
         for service in registered(connection, items, own_watcher) {
             let (bus, path) = split(&service, None);
-            match block_on(load(connection, &bus, &path, format!("{bus}{path}"), None)) {
-                Ok(entry) => entries.push(entry),
-                Err(error) => warn!(item = service, "cannot read a tray item: {error}"),
-            }
+            let mut slot = Slot::new(bus, path);
+            slot.load(true, connection, sender);
+            slots.push(slot);
         }
-    }
-    if restarted && !feed.publish(shown(&entries, &pins)) {
-        return Ended::Unwanted;
+        if slots.is_empty() && !feed.publish(Vec::new()) {
+            return Ended::Unwanted;
+        }
     }
     let emit_unregistered = |key: &str| {
         if !own_watcher {
@@ -618,68 +792,50 @@ fn worker(
             &(key,),
         ));
     };
-    let mut waiting: VecDeque<Msg> = VecDeque::new();
-    while let Some(msg) = waiting.pop_front().or_else(|| receiver.recv().ok()) {
-        if let Msg::Changed(owner, path) = &msg {
-            waiting.extend(receiver.try_iter());
-            waiting.retain(|later| !matches!(later, Msg::Changed(o, p) if o == owner && p == path));
-        }
+    for msg in receiver {
         let changed = match msg {
-            Msg::Registered(service, sender) => {
-                let (bus, path) = split(&service, sender.as_deref());
+            Msg::Registered(service, from) => {
+                let (bus, path) = split(&service, from.as_deref());
                 let key = format!("{bus}{path}");
-                entries.retain(|entry| entry.item.key != key);
-                match block_on(load(connection, &bus, &path, key.clone(), None)) {
-                    Ok(entry) => {
-                        if entry.passive {
-                            debug!(item = key, "tray item added, passive for now");
-                        } else {
-                            debug!(item = key, title = entry.item.title, "tray item added");
-                        }
-                        entries.push(entry);
-                    }
-                    Err(error) => warn!(item = key, "cannot read a tray item: {error}"),
-                }
-                true
+                let at = slots
+                    .iter()
+                    .position(|slot| slot.key == key)
+                    .unwrap_or_else(|| {
+                        slots.push(Slot::new(bus, path));
+                        slots.len() - 1
+                    });
+                slots[at].load(true, connection, sender);
+                false
             }
             Msg::Changed(owner, path) => {
-                let Some(index) = entries
-                    .iter()
-                    .position(|entry| entry.owner == owner && entry.path == path)
-                else {
+                if let Some(slot) = slots
+                    .iter_mut()
+                    .find(|slot| slot.path == path && slot.is_of(&owner))
+                {
+                    slot.load(false, connection, sender);
+                }
+                false
+            }
+            Msg::Loaded(number, loaded) => {
+                let Some(slot) = slots.iter_mut().find(|slot| slot.number == number) else {
                     continue;
                 };
-                let old = entries.remove(index);
-                match block_on(load(
-                    connection,
-                    &old.bus,
-                    &old.path,
-                    old.item.key.clone(),
-                    Some(&old),
-                )) {
-                    Ok(entry) => entries.insert(index, entry),
-                    Err(error) => {
-                        debug!(item = old.item.key, "tray item kept as it was: {error}");
-                        entries.insert(index, old);
-                    }
+                if let Some(afresh) = slot.loaded(loaded) {
+                    slot.load(afresh, connection, sender);
                 }
                 true
             }
             Msg::Gone(name) => {
-                let before = entries.len();
-                entries.retain(|entry| {
-                    let gone = entry.owner == name || entry.bus == name;
+                let before = slots.len();
+                slots.retain(|slot| {
+                    let gone = slot.is_of(&name);
                     if gone {
-                        debug!(
-                            item = entry.item.key,
-                            title = entry.item.title,
-                            "tray item removed"
-                        );
-                        emit_unregistered(&entry.item.key);
+                        debug!(item = slot.key, "tray item removed");
+                        emit_unregistered(&slot.key);
                     }
                     !gone
                 });
-                entries.len() != before
+                slots.len() != before
             }
             Msg::Stop => {
                 // Gives up the watcher's name and ends whatever listens on the connection.
@@ -690,76 +846,35 @@ fn worker(
             }
             Msg::Reloaded => true,
             Msg::Icons => {
-                for entry in &mut entries {
-                    let key = entry.item.key.clone();
-                    match block_on(load(connection, &entry.bus, &entry.path, key, None)) {
-                        Ok(fresh) => *entry = fresh,
-                        Err(error) => {
-                            debug!(item = entry.item.key, "tray icon kept as it was: {error}")
-                        }
-                    }
-                }
-                true
-            }
-            Msg::Command(command) => {
-                let find = |key: &str| entries.iter().find(|entry| entry.item.key == key);
-                match command {
-                    Command::Activate(key) => {
-                        if let Some(entry) = find(&key) {
-                            activate(connection, entry, "Activate", 0, 0);
-                        }
-                    }
-                    Command::Secondary(key) => {
-                        if let Some(entry) = find(&key) {
-                            activate(connection, entry, "SecondaryActivate", 0, 0);
-                        }
-                    }
-                    Command::ContextMenu(key, x, y) => {
-                        if let Some(entry) = find(&key) {
-                            activate(connection, entry, "ContextMenu", x, y);
-                        }
-                    }
-                    Command::Menu(key, reply) => {
-                        let menu = match find(&key) {
-                            Some(entry) => fetch_menu(connection, entry)
-                                .inspect_err(|error| {
-                                    warn!(item = key, "cannot open the tray menu: {error}")
-                                })
-                                .ok()
-                                .map(|menu| with_pin_row(menu, pins.contains(&entry.item.id))),
-                            None => {
-                                warn!(item = key, "cannot open the tray menu: the item is gone");
-                                None
-                            }
-                        };
-                        let _ = reply.send(menu);
-                    }
-                    Command::Click(key, id) => {
-                        if let Some(entry) = find(&key) {
-                            click(connection, entry, id);
-                        }
-                    }
-                    Command::Pin(key) => {
-                        if let Some(entry) = find(&key) {
-                            let id = entry.item.id.clone();
-                            let pinned = !pins.contains(&id);
-                            debug!(item = key, id, pinned, "tray item pinned");
-                            if pinned {
-                                pins.push(id.clone());
-                            } else {
-                                pins.retain(|pin| *pin != id);
-                            }
-                            pins::save(&id, pinned);
-                            if !feed.publish(shown(&entries, &pins)) {
-                                return Ended::Unwanted;
-                            }
-                        }
-                    }
+                for slot in &mut slots {
+                    slot.load(true, connection, sender);
                 }
                 false
             }
+            Msg::Command(Command::Pin(key)) => {
+                let id = slots
+                    .iter()
+                    .find(|slot| slot.key == key)
+                    .and_then(|slot| Some(slot.entry.as_ref()?.item.id.clone()));
+                let Some(id) = id else {
+                    continue;
+                };
+                let pinned = !pins.contains(&id);
+                debug!(item = key, id, pinned, "tray item pinned");
+                if pinned {
+                    pins.push(id.clone());
+                } else {
+                    pins.retain(|pin| *pin != id);
+                }
+                pins::save(&id, pinned);
+                true
+            }
+            Msg::Command(asked) => {
+                command(connection, &slots, &pins, asked);
+                false
+            }
         };
-        if changed && !feed.publish(shown(&entries, &pins)) {
+        if changed && !feed.publish(shown(&slots, &pins)) {
             return Ended::Unwanted;
         }
     }
@@ -836,16 +951,16 @@ pub fn start(feed: Feed<Vec<TrayItem>>) -> Result<Client, String> {
     let settings = feed.current();
     let latest = settings.clone();
     let mut restarted = false;
+    let loads = sender.clone();
     feed.supervise(move |feed| {
-        let ended = worker(
-            &connection,
-            &receiver,
-            &items,
-            feed,
-            &latest,
+        let links = Links {
+            connection: &connection,
+            receiver: &receiver,
+            sender: &loads,
+            items: &items,
             own_watcher,
-            restarted,
-        );
+        };
+        let ended = worker(&links, feed, &latest, restarted);
         restarted = true;
         ended
     });
@@ -855,3 +970,7 @@ pub fn start(feed: Feed<Vec<TrayItem>>) -> Result<Client, String> {
         settings,
     })
 }
+
+#[cfg(test)]
+#[path = "sni_test.rs"]
+mod tests;

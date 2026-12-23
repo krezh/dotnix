@@ -48,6 +48,7 @@ fn line(
         Line::Holiday(day) => holidays::line(&calendar.holidays, *day, p),
         Line::NoEvents(day) => Some(empty(calendar, *day, height, p)),
         Line::NothingFound => Some(Block::Empty(EmptyView {
+            min_width: None,
             tint: None,
             glyph: None,
             title: "Nothing found".into(),
@@ -96,6 +97,7 @@ pub fn list(
                 opacity: shown,
                 from_bottom: false,
                 drawn: None,
+                cut: (0.0, 0.0),
                 leaving: row.leaving,
             };
             Some((place, line(row, height, &events, state, p)?))
@@ -109,6 +111,8 @@ pub fn list(
         visible: Some(room),
         still: height,
         rewind: None,
+        aside: 0.0,
+        spill: 0.0,
         list: Some(Listed {
             scroll: list.scroll.clone().into(),
             glass: live.then(|| Glass {

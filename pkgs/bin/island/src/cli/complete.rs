@@ -1,7 +1,7 @@
 //! What can come next on an `island` command line, worked out from the same descriptions its help
 //! and checks come from, for the shells' completion scripts to ask.
 
-use super::program::{self, Kind, Opt, Sub, Takes};
+use super::program::{self, Kind, Opt, Sub, Takes, Words};
 use crate::control::{self, Command};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,6 +21,7 @@ enum At {
     Panel,
     Views(&'static [&'static str]),
     Options(&'static [Opt]),
+    Words(&'static Words, Vec<String>),
     One(&'static [&'static str]),
     /// After an option that takes this.
     OptionValue(Kind),
@@ -75,6 +76,10 @@ fn step(at: At, token: &str, resume: &mut Option<At>) -> At {
                     ..
                 }) => At::Options(opts),
                 Some(Sub {
+                    takes: Takes::Words(words),
+                    ..
+                }) => At::Words(words, Vec::new()),
+                Some(Sub {
                     takes: Takes::One(_, values),
                     ..
                 }) => At::One(values),
@@ -116,12 +121,23 @@ fn step(at: At, token: &str, resume: &mut Option<At>) -> At {
             Some(next) => next,
             None => At::Done,
         },
+        At::Words(words, mut before) => {
+            match after_option(words.options, token, At::Done) {
+                Some(At::OptionValue(kind)) => {
+                    *resume = Some(At::Words(words, before));
+                    return At::OptionValue(kind);
+                }
+                Some(_) => {}
+                None => before.push(token.to_owned()),
+            }
+            At::Words(words, before)
+        }
         At::OptionValue(_) => resume.take().unwrap_or(At::Done),
         At::Views(_) | At::One(_) | At::Done => At::Done,
     }
 }
 
-fn offered(at: At) -> Answer {
+fn offered(at: At, current: &str) -> Answer {
     let words = match at {
         At::Island => program::commands()
             .iter()
@@ -150,6 +166,10 @@ fn offered(at: At) -> Answer {
             .collect(),
         At::Views(views) | At::One(views) => views.iter().map(|view| word(view, "")).collect(),
         At::Options(opts) => options(opts),
+        At::Words(words, before) => (words.complete)(&before, current)
+            .into_iter()
+            .chain(options(words.options))
+            .collect(),
         At::OptionValue(Kind::Path) => return Answer::Files,
         At::OptionValue(Kind::OneOf(values)) => {
             values.iter().map(|value| word(value, "")).collect()
@@ -162,6 +182,29 @@ fn offered(at: At) -> Answer {
     Answer::Words(words)
 }
 
+fn attached(at: &At, current: &str) -> Option<Answer> {
+    let (name, _) = current
+        .split_once('=')
+        .filter(|(name, _)| name.starts_with("--"))?;
+    let opts = match at {
+        At::Island => program::ISLAND,
+        At::Options(opts) => opts,
+        At::Words(words, _) => words.options,
+        _ => return None,
+    };
+    let (_, kind) = opts.iter().find(|opt| opt.is(name))?.value?;
+    let Answer::Words(values) = offered(At::OptionValue(kind), "") else {
+        return None;
+    };
+    Some(Answer::Words(
+        values
+            .into_iter()
+            .map(|(value, about)| (format!("{name}={value}"), about))
+            .filter(|(word, _)| word.starts_with(current))
+            .collect(),
+    ))
+}
+
 /// What can follow the words after `island`, the last of which is the one being typed.
 pub fn candidates(words: &[String]) -> Answer {
     let (current, before) = match words.split_last() {
@@ -172,7 +215,10 @@ pub fn candidates(words: &[String]) -> Answer {
     let at = before
         .iter()
         .fold(At::Island, |at, token| step(at, token, &mut resume));
-    match offered(at) {
+    if let Some(answer) = attached(&at, current) {
+        return answer;
+    }
+    match offered(at, current) {
         Answer::Words(words) => Answer::Words(
             words
                 .into_iter()

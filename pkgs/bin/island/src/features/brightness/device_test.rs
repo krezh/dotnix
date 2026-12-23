@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 use super::{
-    Connector, I2C_M_RD, I2cMsg, connector_for, connector_name, model_name, transfer_succeeded,
+    Connector, I2C_M_RD, I2cMsg, connector_for, connector_name, is_plugged, model_name,
+    transfer_succeeded,
 };
 
 fn connector(name: &str, edid: Vec<u8>, adapter: Option<&str>) -> Connector {
@@ -43,7 +44,7 @@ fn identical_monitors_get_their_own_connectors() {
         connector("DP-2", same.clone(), None),
     ];
     let first = connector_for(&unlinked, "i2c-5", &same, &[]).unwrap();
-    let second = connector_for(&unlinked, "i2c-6", &same, &[first.clone()]);
+    let second = connector_for(&unlinked, "i2c-6", &same, std::slice::from_ref(&first));
     assert_eq!(first, "DP-1");
     assert_eq!(second.as_deref(), Some("DP-2"));
 
@@ -106,4 +107,16 @@ fn i2c_messages_borrow_the_requested_buffers_and_reject_oversized_transfers() {
     let mut oversized = vec![0u8; usize::from(u16::MAX) + 1];
     assert!(I2cMsg::read(0x50, &mut oversized).is_none());
     assert!(I2cMsg::write(0x50, &mut oversized).is_none());
+}
+
+#[test]
+fn a_monitor_asleep_is_still_plugged_in() {
+    let connectors = vec![
+        connector("DP-1", Vec::new(), None),
+        connector("DP-2", vec![0; 128], None),
+    ];
+    assert!(is_plugged(&connectors, "DP-1", "DELL U2723QE"));
+    assert!(is_plugged(&connectors, "DP-2", ""));
+    assert!(!is_plugged(&connectors, "DP-2", "DELL U2723QE"));
+    assert!(!is_plugged(&connectors, "DP-3", ""));
 }

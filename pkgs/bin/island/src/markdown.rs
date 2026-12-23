@@ -5,6 +5,7 @@
 use std::{cell::RefCell, collections::HashMap, ops::Range, thread::LocalKey};
 
 const REMEMBERED: usize = 256;
+const REMEMBERED_BYTES: usize = 512 * 1024;
 /// How many styles may open one inside another.
 const DEEPEST: usize = 8;
 /// The most a custom emoji's `name:id>` takes: a 32-character name and a 20-digit id.
@@ -24,7 +25,8 @@ fn remembered<T: Clone>(
         if let Some(found) = known.get(markdown) {
             return found.clone();
         }
-        if known.len() >= REMEMBERED {
+        let bytes: usize = known.keys().map(String::len).sum();
+        if known.len() >= REMEMBERED || bytes >= REMEMBERED_BYTES {
             known.clear();
         }
         let found = read(markdown);
@@ -160,7 +162,30 @@ fn table_row(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
     let line = line.strip_suffix('|').unwrap_or(line);
-    line.split('|').map(|cell| cell.trim().to_owned()).collect()
+    let mut cells = vec![String::new()];
+    for part in line.split('|') {
+        let last = cells.len() - 1;
+        if let Some(escaped) = part.strip_suffix('\\') {
+            cells[last].push_str(escaped);
+            cells[last].push('|');
+        } else {
+            cells[last].push_str(part);
+            cells.push(String::new());
+        }
+    }
+    if cells.len() > 1 {
+        cells.pop();
+    }
+    cells.iter().map(|cell| cell.trim().to_owned()).collect()
+}
+
+const HEADINGS: [&str; 6] = ["###### ", "##### ", "#### ", "### ", "## ", "# "];
+
+fn rule(line: &str) -> bool {
+    let marks: Vec<char> = line.chars().filter(|char| !char.is_whitespace()).collect();
+    marks.len() >= 3
+        && matches!(marks[0], '-' | '*' | '_')
+        && marks.iter().all(|mark| *mark == marks[0])
 }
 
 fn table_rule(line: &str) -> bool {
@@ -245,12 +270,16 @@ fn read_blocks(markdown: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut open = Open::None;
     let mut code: Option<(String, Vec<String>)> = None;
+    let mut fence = 0;
     for raw in markdown.lines() {
-        if let Some(rest) = raw.trim_start().strip_prefix("```") {
+        let rest = raw.trim_start().trim_start_matches('`');
+        let ticks = raw.trim_start().len() - rest.len();
+        if ticks >= 3 && (code.is_none() || ticks >= fence) {
             match code.take() {
                 Some((language, lines)) => blocks.push(Block::Code { language, lines }),
                 None => {
                     close(&mut open, &mut blocks);
+                    fence = ticks;
                     code = Some((rest.trim().to_owned(), Vec::new()));
                 }
             }
@@ -269,10 +298,11 @@ fn read_blocks(markdown: &str) -> Vec<Block> {
             }
             continue;
         }
-        if let Some(heading) = ["### ", "## ", "# "]
-            .iter()
-            .find_map(|marker| line.strip_prefix(marker))
-        {
+        if rule(line) {
+            close(&mut open, &mut blocks);
+            continue;
+        }
+        if let Some(heading) = HEADINGS.iter().find_map(|marker| line.strip_prefix(marker)) {
             close(&mut open, &mut blocks);
             blocks.push(Block::Heading(styled_text(heading.trim())));
             continue;
@@ -345,7 +375,7 @@ fn unmarked(text: &Text) -> String {
     let mut plain = text.text.clone();
     // From the end, so the ranges before stay where they are.
     for (range, url) in text.link_ranges().into_iter().zip(&text.links).rev() {
-        if text.text[range.clone()] != *url {
+        if !range.is_empty() && text.text[range.clone()] != *url {
             plain.insert_str(range.end, &format!(" ({url})"));
         }
     }
@@ -387,7 +417,7 @@ pub fn plain(markdown: &str) -> String {
 
 fn unblock(line: &str) -> (&str, bool) {
     let trimmed = line.trim_start();
-    for marker in ["### ", "## ", "# "] {
+    for marker in HEADINGS {
         if let Some(rest) = trimmed.strip_prefix(marker) {
             return (rest, true);
         }
@@ -612,6 +642,23 @@ fn nest(source: &str, style: Style, text: &mut Text, depth: usize) {
     flush(&mut plain, text);
 }
 
+fn address_end(after: &str) -> Option<usize> {
+    let start = after.len() - after.trim_start().len();
+    let mut depth = 0usize;
+    for (at, char) in after[start..].char_indices() {
+        match char {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(start + at),
+            ')' => depth -= 1,
+            _ if char.is_whitespace() => {
+                return after[start + at..].find(')').map(|end| start + at + end);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `[label](url)`: its label, its URL and its length. Not one: where in `rest` the `]` it tried
 /// is, before which no `[` makes a link either, or `None` when no `]` or `)` follows at all.
 fn link(rest: &str) -> Result<(&str, &str, usize), Option<usize>> {
@@ -624,9 +671,12 @@ fn link(rest: &str) -> Result<(&str, &str, usize), Option<usize>> {
         return Err(tried);
     }
     let after = &inner[label_end + 2..];
-    let url_end = after.find(')').ok_or(None)?;
+    let first = after.find(')').ok_or(None)?;
+    let url_end = address_end(after).unwrap_or(first);
     let url = after[..url_end]
-        .trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
         .trim_start_matches('<')
         .trim_end_matches('>');
     let label = &inner[..label_end];

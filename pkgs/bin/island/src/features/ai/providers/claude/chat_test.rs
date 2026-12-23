@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{Streamed, command, parse, project_folder, question};
-use crate::features::ai::settings::ClaudePermissions;
+use crate::features::ai::{chat::converse::Which, settings::ClaudePermissions};
 
 #[test]
 fn a_question_is_one_user_message_line() {
@@ -107,7 +107,7 @@ fn command_applies_configured_tool_permissions() {
             "claude",
             "haiku",
             "low",
-            None,
+            Which::New,
             Path::new("/tmp"),
             "prompt",
             permissions,

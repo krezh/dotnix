@@ -53,7 +53,7 @@ fn a_dismissed_one_slides_out_before_the_room_it_took_closes() {
     let full = list.visible_height();
     list.sync(vec![kept(2, 0)], true, Instant::now());
     let leaving = list.rows().iter().find(|row| row.leaving).unwrap();
-    assert_eq!(leaving.out(), 0.0, "it starts where it was");
+    assert_eq!(leaving.exit.out(), 0.0, "it starts where it was");
     assert_eq!(
         list.visible_height(),
         full,
@@ -84,7 +84,7 @@ fn a_swap_keeps_what_both_show_and_the_rest_leave_together() {
     let gone: Vec<_> = list.rows().iter().filter(|row| row.leaving).collect();
     assert_eq!(gone.len(), 38, "every card not in both");
     assert!(
-        gone.iter().all(|row| row.fold.target() == 0.0),
+        gone.iter().all(|row| row.exit.is_closing()),
         "all on their way out at once, none waiting its turn"
     );
     let mut alone = EarlierList::default();

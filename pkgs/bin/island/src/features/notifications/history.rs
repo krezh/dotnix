@@ -2,6 +2,7 @@
 //! then writes as notifications arrive or are forgotten.
 
 use std::{
+    cmp::Reverse,
     collections::HashSet,
     path::PathBuf,
     sync::{Arc, OnceLock, mpsc::Receiver},
@@ -272,7 +273,12 @@ impl Notifications {
                     && (origin.is_none() || kept.origin() != origin.as_ref())
                     && !aged(kept.notification.received, days)
             });
-            history.insert(0, earlier);
+            let received = earlier.notification.received;
+            let at = history
+                .iter()
+                .position(|kept| kept.notification.received <= received)
+                .unwrap_or(history.len());
+            history.insert(at, earlier);
             history.truncate(MOST_KEPT);
         });
     }
@@ -281,6 +287,9 @@ impl Notifications {
     pub(super) fn load_history(&self, read: Vec<Earlier>) {
         self.change(|store| {
             let mut merged = read;
+            let posted: HashSet<_> = store.history.iter().filter_map(Earlier::origin).collect();
+            merged.retain(|kept| kept.origin().is_none_or(|origin| !posted.contains(origin)));
+            drop(posted);
             let known: HashSet<(i64, u32)> = merged.iter().map(Earlier::key).collect();
             merged.extend(
                 store
@@ -289,7 +298,7 @@ impl Notifications {
                     .filter(|kept| !known.contains(&kept.key()))
                     .cloned(),
             );
-            merged.sort_by(|a, b| b.notification.received.cmp(&a.notification.received));
+            merged.sort_by_key(|kept| Reverse(kept.notification.received));
             merged.truncate(MOST_KEPT);
             store.history = Arc::new(merged);
         });

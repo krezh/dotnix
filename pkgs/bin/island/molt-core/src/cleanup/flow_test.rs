@@ -8,6 +8,7 @@ fn policy() -> CleanupPolicy {
     CleanupPolicy {
         keep_generations: 3,
         journal_max_age: "7d".to_owned(),
+        keep_caches: vec!["kept".to_owned()],
     }
 }
 
@@ -60,6 +61,13 @@ fn scanned() -> Cleanup {
     screen
 }
 
+fn press(screen: &mut Cleanup) -> Vec<Effect> {
+    screen.update(Msg::Act {
+        phase: screen.phase,
+        armed: screen.armed,
+    })
+}
+
 #[test]
 fn first_scan_selects_what_it_finds_but_prefixes() {
     let screen = scanned();
@@ -90,9 +98,9 @@ fn superseded_scans_are_dropped() {
 #[test]
 fn cleaning_takes_two_presses() {
     let mut screen = scanned();
-    assert!(screen.update(Msg::Act).is_empty());
+    assert!(press(&mut screen).is_empty());
     assert!(screen.armed);
-    let effects = screen.update(Msg::Act);
+    let effects = press(&mut screen);
     let [Effect::Clean { groups, policy, .. }] = effects.as_slice() else {
         panic!("expected a cleanup, got {effects:?}");
     };
@@ -104,9 +112,23 @@ fn cleaning_takes_two_presses() {
 }
 
 #[test]
+fn a_press_on_a_button_that_has_changed_does_nothing() {
+    let mut screen = scanned();
+    let arm = Msg::Act {
+        phase: Phase::Review,
+        armed: false,
+    };
+    assert!(screen.update(arm.clone()).is_empty());
+    assert!(screen.armed);
+    assert!(screen.update(arm).is_empty());
+    assert!(screen.armed);
+    assert_eq!(screen.phase, Phase::Review);
+}
+
+#[test]
 fn a_change_disarms() {
     let mut screen = scanned();
-    screen.update(Msg::Act);
+    press(&mut screen);
     screen.update(Msg::Toggle(CleanupKind::Trash));
     assert!(!screen.armed);
 }
@@ -158,8 +180,8 @@ fn generations_stay_between_none_and_a_hundred() {
 #[test]
 fn a_finished_cleanup_reports_what_it_freed() {
     let mut screen = scanned();
-    screen.update(Msg::Act);
-    screen.update(Msg::Act);
+    press(&mut screen);
+    press(&mut screen);
     let serial = screen.serial;
     screen.update(Msg::Started(serial, CleanupKind::Nix));
     assert_eq!(screen.running, vec![CleanupKind::Nix]);
@@ -188,11 +210,28 @@ fn a_finished_cleanup_reports_what_it_freed() {
 }
 
 #[test]
+fn scanning_again_keeps_the_retention_of_what_was_left_out() {
+    let mut screen = scanned();
+    screen.update(Msg::Toggle(CleanupKind::Nix));
+    press(&mut screen);
+    press(&mut screen);
+    assert_eq!(screen.phase, Phase::Cleaning);
+    screen.phase = Phase::Complete;
+    let effects = press(&mut screen);
+    let [Effect::Scan { policy: kept, .. }] = effects.as_slice() else {
+        panic!("expected a scan, got {effects:?}");
+    };
+    assert_eq!(kept, &policy());
+    assert_eq!(screen.generations, "3");
+    assert_eq!(screen.journals, "7d");
+}
+
+#[test]
 fn scanning_again_starts_over() {
     let mut screen = scanned();
     screen.phase = Phase::Complete;
     let before = screen.serial;
-    let effects = screen.update(Msg::Act);
+    let effects = press(&mut screen);
     assert!(matches!(
         effects.as_slice(),
         [Effect::Scan { serial, kinds, .. }] if *serial == before + 1 && kinds.len() == 8

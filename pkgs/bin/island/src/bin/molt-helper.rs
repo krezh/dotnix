@@ -21,6 +21,8 @@ const MAX_REQUEST_BYTES: usize = 4096;
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const UNITS_FAILED: i32 = 4;
+const REBOOT_NEEDED: i32 = 100;
 const PROFILE: &str = "/nix/var/nix/profiles/system";
 const STORE: &str = "/nix/store";
 const ACTIVATION_LOCK: &str = "/run/molt-helper.lock";
@@ -104,14 +106,12 @@ fn handle_request() -> Result<Option<String>, String> {
             output,
             ActivationMode::Switch,
             &paths,
-        )
-        .map(|()| None),
+        ),
         OwnedHelperRequest::ActivateOnBoot {
             request_id,
             baseline,
             output,
-        } => activate_request(&request_id, baseline, output, ActivationMode::Boot, &paths)
-            .map(|()| None),
+        } => activate_request(&request_id, baseline, output, ActivationMode::Boot, &paths),
         OwnedHelperRequest::Analyze { request_id, output } => {
             analyze_request(&request_id, output, &paths).map(Some)
         }
@@ -136,13 +136,95 @@ fn handle_request() -> Result<Option<String>, String> {
     }
 }
 
+fn switch_to(
+    system: &Path,
+    action: &str,
+    timeout: Duration,
+    cancellation: &AtomicBool,
+) -> Result<Option<String>, String> {
+    let label = "activation";
+    let output = command::run_to_exit(
+        Command::new(system.join("bin/switch-to-configuration")).arg(action),
+        label,
+        cancellation,
+        timeout,
+        OutputLimits {
+            stdout: MAX_OUTPUT_BYTES,
+            stderr: MAX_OUTPUT_BYTES,
+        },
+    )?;
+    let detail = bounded_output(if output.stderr.is_empty() {
+        &output.stdout
+    } else {
+        &output.stderr
+    });
+    let warning = match output.status.code() {
+        Some(0) => None,
+        Some(UNITS_FAILED) => Some(match failed_units(&detail) {
+            Some(units) => format!("Some units failed: {units}\n{detail}"),
+            None => format!("Some units failed\n{detail}"),
+        }),
+        Some(REBOOT_NEEDED) => Some(format!("Takes effect after a reboot\n{detail}")),
+        _ => return Err(format!("{label} failed:\n{detail}")),
+    };
+    log_command_output(label, &output);
+    Ok(warning)
+}
+
+fn failed_units(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find_map(|line| line.split_once("the following units failed: "))
+        .map(|(_, units)| units)
+}
+
+fn roll_back(prior: &Path, paths: &HelperPaths, cancellation: &AtomicBool) -> String {
+    let deadline = Instant::now() + ROLLBACK_TIMEOUT;
+    if let Err(error) = set_profile(
+        &paths.nix_env,
+        &paths.profile,
+        prior,
+        "restoring the prior system profile",
+        ROLLBACK_TIMEOUT,
+        cancellation,
+    ) {
+        eprintln!(
+            "molt-helper: rollback outcome=failure target={} error={error}",
+            prior.display()
+        );
+        return format!("rollback to {} failed: {error}", prior.display());
+    }
+    let restored = format!("restored prior system profile {}", prior.display());
+    match switch_to(
+        prior,
+        ActivationMode::Boot.action(),
+        deadline.saturating_duration_since(Instant::now()),
+        cancellation,
+    ) {
+        Ok(_) => {
+            eprintln!(
+                "molt-helper: rollback outcome=success target={}",
+                prior.display()
+            );
+            format!("{restored} and its boot entry")
+        }
+        Err(error) => {
+            eprintln!(
+                "molt-helper: rollback outcome=partial target={} error={error}",
+                prior.display()
+            );
+            format!("{restored}, but cannot restore its boot entry: {error}")
+        }
+    }
+}
+
 fn activate_request(
     request_id: &str,
     baseline: PathBuf,
     requested: PathBuf,
     mode: ActivationMode,
     paths: &HelperPaths,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let cancellation =
         cancellation::OperationCancellation::start(request_id, &paths.cancellation_directory)?;
     let closure = fs::canonicalize(&requested)
@@ -188,55 +270,32 @@ fn activate_request(
         deadline.saturating_duration_since(Instant::now()),
         &committed,
     )?;
-    let mut activation = Command::new(closure.join("bin/switch-to-configuration"));
-    activation.arg(mode.action());
-    if let Err(activation_error) = run_command(
-        &mut activation,
-        "activation",
+    let warning = switch_to(
+        &closure,
+        mode.action(),
         deadline.saturating_duration_since(Instant::now()),
         &committed,
-    ) {
+    )
+    .map_err(|error| {
         eprintln!(
-            "molt-helper: activation mode={} outcome=failure error={activation_error}",
+            "molt-helper: activation mode={} outcome=failure error={error}",
             mode.action()
         );
-        return match set_profile(
-            &paths.nix_env,
-            &paths.profile,
-            &prior,
-            "restoring the prior system profile",
-            ROLLBACK_TIMEOUT,
-            &committed,
-        ) {
-            Ok(()) => {
-                eprintln!(
-                    "molt-helper: rollback outcome=success target={}",
-                    prior.display()
-                );
-                Err(format!(
-                    "{activation_error}; restored prior system profile {}",
-                    prior.display()
-                ))
-            }
-            Err(rollback_error) => {
-                eprintln!(
-                    "molt-helper: rollback outcome=failure target={} error={rollback_error}",
-                    prior.display()
-                );
-                Err(format!(
-                    "{activation_error}; rollback to {} failed: {rollback_error}",
-                    prior.display()
-                ))
-            }
-        };
-    }
+        format!("{error}; {}", roll_back(&prior, paths, &committed))
+    })?;
 
     eprintln!(
-        "molt-helper: activation mode={} outcome=success",
-        mode.action()
+        "molt-helper: activation mode={} outcome={}",
+        mode.action(),
+        if warning.is_some() {
+            "warning"
+        } else {
+            "success"
+        }
     );
-    Ok(())
+    Ok(warning)
 }
+
 fn analyze_request(
     request_id: &str,
     requested: PathBuf,
@@ -389,356 +448,5 @@ fn bounded_output(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use molt_core::protocol::{HelperRequest, OwnedHelperRequest};
-    use molt_core::test_support::write_executable_script;
-    use std::os::unix::fs::symlink;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static FIXTURE_ID: AtomicU64 = AtomicU64::new(0);
-
-    struct ActivationFixture {
-        root: PathBuf,
-        paths: HelperPaths,
-        prior: PathBuf,
-        requested: PathBuf,
-    }
-
-    impl ActivationFixture {
-        fn new(activation_succeeds: bool, rollback_succeeds: bool) -> Self {
-            let id = FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
-            let root =
-                std::env::temp_dir().join(format!("molt-helper-test-{}-{id}", std::process::id()));
-            if root.exists() {
-                fs::remove_dir_all(&root).unwrap();
-            }
-            let store = root.join("store");
-            let prior = store.join("prior-system");
-            let requested = store.join("requested-system");
-            fs::create_dir_all(prior.join("bin")).unwrap();
-            fs::create_dir_all(requested.join("bin")).unwrap();
-            let arguments = root.join("activation-arguments");
-            write_executable_script(
-                &requested.join("bin/switch-to-configuration"),
-                &format!(
-                    "printf '%s\\n' \"$*\" > \"{}\"\n{}",
-                    arguments.display(),
-                    if activation_succeeds {
-                        "exit 0"
-                    } else {
-                        "printf 'activation fixture failed\\n' >&2\nexit 7"
-                    }
-                ),
-            );
-            let profile = root.join("profiles/system");
-            fs::create_dir_all(profile.parent().unwrap()).unwrap();
-            symlink(&prior, &profile).unwrap();
-            let nix_env = root.join("nix-env");
-            let script = if rollback_succeeds {
-                "ln -sfnT \"$4\" \"$2\"\nexit 0".to_owned()
-            } else {
-                let counter = root.join("nix-env-called");
-                format!(
-                    "if [ -e \"{}\" ]; then exit 9; fi\n: > \"{}\"\nln -sfnT \"$4\" \"$2\"\nexit 0",
-                    counter.display(),
-                    counter.display()
-                )
-            };
-            write_executable_script(&nix_env, &script);
-            let paths = HelperPaths {
-                profile,
-                store,
-                lock: root.join("activation.lock"),
-                nix_env,
-                nix: root.join("nix"),
-                journalctl: root.join("journalctl"),
-                cancellation_directory: root.join("cancel"),
-            };
-            Self {
-                root,
-                paths,
-                prior,
-                requested,
-            }
-        }
-
-        fn activate(&self) -> Result<(), String> {
-            self.activate_with(ActivationMode::Switch)
-        }
-
-        fn activate_with(&self, mode: ActivationMode) -> Result<(), String> {
-            activate_request(
-                "f1a-1",
-                self.prior.clone(),
-                self.requested.clone(),
-                mode,
-                &self.paths,
-            )
-        }
-
-        /// Arguments the last `switch-to-configuration` run received.
-        fn activation_arguments(&self) -> String {
-            fs::read_to_string(self.root.join("activation-arguments"))
-                .unwrap()
-                .trim_end()
-                .to_owned()
-        }
-    }
-
-    impl Drop for ActivationFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    #[test]
-    fn parses_service_requests() {
-        let encoded = serde_json::to_vec(&HelperRequest::ActivateOnBoot {
-            request_id: "abc-123",
-            baseline: Path::new("/nix/store/old-system"),
-            output: Path::new("/nix/store/new-system"),
-        })
-        .unwrap();
-        let request = parse_request(&encoded).unwrap();
-        let OwnedHelperRequest::ActivateOnBoot {
-            request_id,
-            baseline,
-            output,
-        } = request
-        else {
-            panic!("expected boot activation request");
-        };
-        assert_eq!(request_id, "abc-123");
-        assert_eq!(baseline, Path::new("/nix/store/old-system"));
-        assert_eq!(output, Path::new("/nix/store/new-system"));
-
-        let cleanup = parse_request(
-            br#"{"operation":"cleanup","request_id":"abc-123","nix":true,"journals":false,"keep_generations":3,"journal_max_age":"14d"}"#,
-        )
-        .unwrap();
-        assert!(matches!(
-            cleanup,
-            OwnedHelperRequest::Cleanup {
-                nix: true,
-                journals: false,
-                keep_generations: 3,
-                ..
-            }
-        ));
-    }
-
-    /// Helpers ignore unknown fields, so boot must never ride on an `activate` request: an older
-    /// helper would drop the extra field and switch immediately instead of failing.
-    #[test]
-    fn boot_is_a_distinct_operation_from_switch() {
-        let encoded = serde_json::to_value(HelperRequest::ActivateOnBoot {
-            request_id: "a",
-            baseline: Path::new("/nix/store/old"),
-            output: Path::new("/nix/store/new"),
-        })
-        .unwrap();
-        assert_eq!(encoded["operation"], "activate_on_boot");
-
-        let switch = parse_request(
-            br#"{"operation":"activate","request_id":"a","baseline":"/nix/store/old","output":"/nix/store/new"}"#,
-        )
-        .unwrap();
-        assert!(matches!(switch, OwnedHelperRequest::Activate { .. }));
-    }
-
-    #[test]
-    fn rejects_invalid_requests() {
-        assert!(
-            parse_request(br#"{"operation":"activate","output":"/nix/store/new-system"}"#).is_err()
-        );
-        assert!(parse_request(br#"{"operation":"activate","baseline":1,"output":2}"#).is_err());
-        assert!(parse_request(br#"{"operation":"cleanup","nix":false}"#).is_err());
-    }
-
-    #[test]
-    fn rejects_oversized_requests() {
-        let input = vec![b'a'; MAX_REQUEST_BYTES + 1];
-        assert!(parse_request(&input).is_err());
-    }
-
-    #[test]
-    fn identifies_only_top_level_store_paths() {
-        let store = Path::new("/nix/store");
-        assert!(is_store_path(Path::new("/nix/store/hash-system"), store));
-        assert!(!is_store_path(Path::new("/nix/store"), store));
-        assert!(!is_store_path(
-            Path::new("/nix/store/hash-system/bin"),
-            store
-        ));
-        assert!(!is_store_path(Path::new("/tmp/hash-system"), store));
-        assert!(!is_store_path(Path::new("nix/store/hash-system"), store));
-    }
-    #[test]
-    fn truncates_command_output() {
-        let output = bounded_output(&vec![b'a'; MAX_OUTPUT_BYTES + 1]);
-        assert_eq!(
-            output.len(),
-            MAX_OUTPUT_BYTES + "\n[output truncated]".len()
-        );
-        assert!(output.ends_with("[output truncated]"));
-    }
-
-    #[test]
-    fn activation_sets_the_requested_profile() {
-        let fixture = ActivationFixture::new(true, true);
-        fixture.activate().unwrap();
-        assert_eq!(fixture.activation_arguments(), "switch");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.requested
-        );
-    }
-
-    #[test]
-    fn boot_activation_sets_the_requested_profile() {
-        let fixture = ActivationFixture::new(true, true);
-        fixture.activate_with(ActivationMode::Boot).unwrap();
-        assert_eq!(fixture.activation_arguments(), "boot");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.requested
-        );
-    }
-
-    #[test]
-    fn failed_boot_activation_restores_the_prior_profile() {
-        let fixture = ActivationFixture::new(false, true);
-        let error = fixture.activate_with(ActivationMode::Boot).unwrap_err();
-        assert_eq!(fixture.activation_arguments(), "boot");
-        assert!(error.contains("restored prior system profile"), "{error}");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.prior
-        );
-    }
-
-    #[test]
-    fn changed_profile_is_rejected_before_activation() {
-        let fixture = ActivationFixture::new(true, true);
-        let replacement = fixture.paths.store.join("replacement-system");
-        fs::create_dir_all(&replacement).unwrap();
-        fs::remove_file(&fixture.paths.profile).unwrap();
-        symlink(&replacement, &fixture.paths.profile).unwrap();
-
-        let error = fixture.activate().unwrap_err();
-        assert!(error.contains("active profile changed"));
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            replacement
-        );
-    }
-
-    #[test]
-    fn closure_staged_for_reboot_can_still_be_switched_to() {
-        let fixture = ActivationFixture::new(true, true);
-        fs::remove_file(&fixture.paths.profile).unwrap();
-        symlink(&fixture.requested, &fixture.paths.profile).unwrap();
-
-        fixture.activate().unwrap();
-        assert_eq!(fixture.activation_arguments(), "switch");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.requested
-        );
-    }
-
-    #[test]
-    fn failed_activation_restores_the_prior_profile() {
-        let fixture = ActivationFixture::new(false, true);
-        let error = fixture.activate().unwrap_err();
-        assert!(error.contains("restored prior system profile"), "{error}");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.prior
-        );
-    }
-
-    #[test]
-    fn rollback_failure_is_reported_and_leaves_the_requested_profile() {
-        let fixture = ActivationFixture::new(false, false);
-        let error = fixture.activate().unwrap_err();
-        assert!(error.contains("rollback to"));
-        assert!(error.contains("failed"));
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.requested
-        );
-    }
-
-    #[test]
-    fn cancelled_before_activation_leaves_the_profile() {
-        let fixture = ActivationFixture::new(true, true);
-        cancellation::cancel("f1a-1", &fixture.paths.cancellation_directory).unwrap();
-        let error = fixture.activate().unwrap_err();
-        assert_eq!(error, command::CANCELLED);
-        assert!(!fixture.root.join("activation-arguments").exists());
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.prior
-        );
-    }
-
-    #[test]
-    fn cancel_during_activation_lets_it_finish() {
-        let fixture = ActivationFixture::new(true, true);
-        let marker = fixture.paths.cancellation_directory.join("f1a-1");
-        write_executable_script(
-            &fixture.requested.join("bin/switch-to-configuration"),
-            &format!(
-                "printf '%s\\n' \"$*\" > \"{}\"\n: > \"{}\"\nsleep 0.3\nexit 0",
-                fixture.root.join("activation-arguments").display(),
-                marker.display()
-            ),
-        );
-        fixture.activate().unwrap();
-        assert_eq!(fixture.activation_arguments(), "switch");
-        assert_eq!(
-            fs::canonicalize(&fixture.paths.profile).unwrap(),
-            fixture.requested
-        );
-    }
-
-    #[test]
-    fn activation_lock_rejects_concurrent_requests() {
-        let fixture = ActivationFixture::new(true, true);
-        let _first = acquire_activation_lock(&fixture.paths.lock).unwrap();
-        let error = acquire_activation_lock(&fixture.paths.lock).unwrap_err();
-        assert!(error.contains("another privileged Molt operation is already running"));
-    }
-
-    #[test]
-    fn helper_rejects_excessive_command_output() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "yes x | head -c 32769"]);
-        let error = run_command(
-            &mut command,
-            "noisy fixture",
-            Duration::from_secs(2),
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
-        assert!(error.contains("stdout exceeded"));
-    }
-
-    #[test]
-    fn helper_times_out_commands_and_descendants() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 2 & wait"]);
-        let started = Instant::now();
-        let error = run_command(
-            &mut command,
-            "slow fixture",
-            Duration::from_millis(100),
-            &AtomicBool::new(false),
-        )
-        .unwrap_err();
-        assert!(error.contains("timed out"));
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-}
+#[path = "molt_helper/helper_test.rs"]
+mod tests;

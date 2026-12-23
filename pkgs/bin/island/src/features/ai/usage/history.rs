@@ -2,6 +2,9 @@ use std::sync::Arc;
 
 use crate::features::ai::state::State;
 
+pub(in crate::features::ai) const SAME_WINDOW_MS: i64 = 60_000;
+const SAME_EVERY: i64 = 5 * 60_000;
+
 /// How much of one limit's current window was used, as each refresh saw it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -18,12 +21,12 @@ pub struct Window {
 pub(in crate::features::ai) fn record(state: &mut State) -> Vec<Window> {
     let mut windows = state.windows.as_ref().clone();
     let mut changed = Vec::new();
-    for provider in state
-        .providers
-        .iter()
-        .filter(|provider| provider.freshness.is_fresh())
-    {
-        for limit in &provider.limits {
+    for provider in state.providers.iter() {
+        for limit in provider
+            .limits
+            .iter()
+            .filter(|limit| provider.freshness_of(limit).is_fresh())
+        {
             let (Some(reset), Some(duration)) = (limit.resets_at, limit.duration_ms) else {
                 continue;
             };
@@ -31,13 +34,15 @@ pub(in crate::features::ai) fn record(state: &mut State) -> Vec<Window> {
                 continue;
             }
             let start = reset - duration;
-            let sample = (provider.fetched_at, limit.used);
+            let sample = (provider.read_at(limit), limit.used);
             match windows
                 .iter_mut()
                 .find(|window| window.provider == provider.id && window.limit == limit.id)
             {
-                Some(window) if window.start == start => {
-                    if window.samples.last().is_none_or(|last| last.0 < sample.0) {
+                Some(window) if (window.start - start).abs() < SAME_WINDOW_MS => {
+                    if window.samples.last().is_none_or(|last| {
+                        last.0 < sample.0 && (last.1 != sample.1 || sample.0 - last.0 >= SAME_EVERY)
+                    }) {
                         window.samples.push(sample);
                         changed.push(window.clone());
                     }

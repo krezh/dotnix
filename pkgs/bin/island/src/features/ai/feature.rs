@@ -100,7 +100,7 @@ impl Surface for Ai {
         ("ai-search", &["search"]),
         ("ai-chat", &["message-circle"]),
         ("ai-usage", &["gauge"]),
-        ("ai-refresh", &["rotate-cw", "refresh-cw"]),
+        ("ai-refresh", &["refresh-cw"]),
         ("ai-chevron", &["chevron-right"]),
     ];
 

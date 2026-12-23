@@ -4,10 +4,13 @@
 
 - Build and test only with `nix build .#island` from the repo root; its check phase runs the tests.
   Never run cargo directly, not even through `nix develop`.
+- Lint with `nix build .#island.clippy`, which fails on any warning. Lints island goes without are
+  turned off under `[workspace.lints.clippy]` in `Cargo.toml`.
 
 ## Structure
 
-- `mod.rs` only collects: `mod` lines and `pub use` re-exports, nothing else. No `impl` blocks
+- A module with submodules is `<name>.rs` beside its folder `<name>/`, never `<name>/mod.rs`.
+- Such a `<name>.rs` only collects: `mod` lines and `pub use` re-exports, nothing else. No `impl` blocks
   (not even `impl Feature`), structs, consts, functions or macros. Code goes in small files named
   for what they do (`widget.rs`, `panel.rs`, `state.rs`, …); a feature's `impl Feature` goes in its
   `feature.rs`.

@@ -82,3 +82,12 @@ fn hears_a_file_replaced_but_not_read_or_its_neighbors() {
     fs::rename(folder.0.join("new"), &path).unwrap();
     assert!(heard.recv_timeout(Duration::from_secs(10)).is_ok());
 }
+
+#[test]
+fn a_file_that_cannot_be_read_leaves_the_others() {
+    let folder = Folder::new("odd");
+    fs::write(folder.0.join("a.ics"), b"\xe5").unwrap();
+    assert!(read(&folder.0).is_err());
+    folder.write("b.ics", "BEGIN:VCALENDAR");
+    assert_eq!(read(&folder.0).unwrap().files.len(), 1);
+}

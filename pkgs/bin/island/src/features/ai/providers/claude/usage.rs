@@ -27,6 +27,7 @@ const JUNIPER: &str = "juniper_tide";
 const FIVE_HOURS: i64 = 5 * 60 * 60 * 1000;
 const SEVEN_DAYS: i64 = 7 * 24 * 60 * 60 * 1000;
 
+#[derive(Clone)]
 struct Login {
     token: String,
     account_id: String,
@@ -90,19 +91,21 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-/// The profile's ids for the last token that needed them, so each refresh does not ask again.
-static PROFILED: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+/// The last login the profile had to name, so each refresh does not ask again.
+static PROFILED: Mutex<Option<Login>> = Mutex::new(None);
 
 /// Fills in the account and organization from the profile when the login itself does not name them.
 fn identify(agent: &ureq::Agent, login: &mut Login) -> Result<(), Failure> {
     if login.identity().is_some() {
         return Ok(());
     }
-    if let Some((token, account_id, organization_id)) = sync::lock(&PROFILED).as_ref()
-        && *token == login.token
+    if let Some(known) = sync::lock(&PROFILED).as_ref()
+        && known.token == login.token
     {
-        login.account_id.clone_from(account_id);
-        login.organization_id.clone_from(organization_id);
+        login.account_id.clone_from(&known.account_id);
+        login.organization_id.clone_from(&known.organization_id);
+        login.account.clone_from(&known.account);
+        login.plan.clone_from(&known.plan);
         return Ok(());
     }
     let profile = get(agent, PROFILE_URL, &login.token)?;
@@ -114,11 +117,7 @@ fn identify(agent: &ureq::Agent, login: &mut Login) -> Result<(), Failure> {
                 .into(),
         );
     }
-    *sync::lock(&PROFILED) = Some((
-        login.token.clone(),
-        login.account_id.clone(),
-        login.organization_id.clone(),
-    ));
+    *sync::lock(&PROFILED) = Some(login.clone());
     Ok(())
 }
 
@@ -187,12 +186,11 @@ fn discover() -> Result<Login, String> {
     } else {
         home.join(".claude.json")
     };
-    if let Ok(bytes) = fs::read(config) {
-        if let Ok(config) = serde_json::from_slice::<Value>(&bytes) {
-            if let Some(account) = config.get("oauthAccount") {
-                apply_account(&mut login, account);
-            }
-        }
+    if let Ok(bytes) = fs::read(config)
+        && let Ok(config) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(account) = config.get("oauthAccount")
+    {
+        apply_account(&mut login, account);
     }
     Ok(login)
 }
@@ -232,13 +230,12 @@ fn parse_oauth(oauth: &Value) -> Result<Login, String> {
         "Claude OAuth login has no access token; sign in to Claude Code again".to_owned()
     })?;
     validate_token(token)?;
-    if let Some(scopes) = oauth.get("scopes").and_then(Value::as_array) {
-        if !scopes
+    if let Some(scopes) = oauth.get("scopes").and_then(Value::as_array)
+        && !scopes
             .iter()
             .any(|scope| scope.as_str() == Some("user:profile"))
-        {
-            return Err("Claude OAuth login lacks user:profile permission for usage; sign in to Claude Code again".to_owned());
-        }
+    {
+        return Err("Claude OAuth login lacks user:profile permission for usage; sign in to Claude Code again".to_owned());
     }
     Ok(Login {
         token: token.to_owned(),
@@ -337,7 +334,7 @@ fn user_agent() -> String {
     {
         return agent.clone();
     }
-    let agent = path
+    let version = path
         .to_str()
         .ok_or_else(|| "Claude Code path is not UTF-8".to_owned())
         .and_then(|program| run::output(program, &["--version"], TIMEOUT))
@@ -345,18 +342,18 @@ fn user_agent() -> String {
             claude_version(&output.stdout)
                 .map(str::to_owned)
                 .ok_or(output.stderr)
-        })
-        .map_or_else(
-            |error| {
-                tracing::warn!(
-                    "cannot read Claude Code version; saved resets stay hidden: {error}"
-                );
-                own.to_owned()
-            },
-            |version| format!("claude-cli/{version} (external, cli)"),
-        );
-    *client = Some((path, agent.clone()));
-    agent
+        });
+    match version {
+        Ok(version) => {
+            let agent = format!("claude-cli/{version} (external, cli)");
+            *client = Some((path, agent.clone()));
+            agent
+        }
+        Err(error) => {
+            tracing::warn!("cannot read Claude Code version; saved resets stay hidden: {error}");
+            own.to_owned()
+        }
+    }
 }
 
 fn claude_version(output: &str) -> Option<&str> {
@@ -435,6 +432,7 @@ fn parse(value: &Value, login: &Login, now: i64) -> Result<SourceReport, String>
     }
     if let Some(limits) = object.get("limits").filter(|limits| !limits.is_null()) {
         recognized = true;
+        let mut skipped = false;
         for raw in limits.as_array().ok_or_else(invalid_usage)? {
             if !raw.is_object() {
                 return Err(invalid_usage());
@@ -443,14 +441,18 @@ fn parse(value: &Value, login: &Login, now: i64) -> Result<SourceReport, String>
                 continue;
             }
             let model = raw.pointer("/scope/model").unwrap_or(&Value::Null);
-            let name = text(model, "display_name")
-                .or_else(|| text(model, "id"))
-                .ok_or_else(invalid_usage)?;
+            let Some(name) = text(model, "display_name").or_else(|| text(model, "id")) else {
+                skipped = true;
+                continue;
+            };
             let id = format!(
                 "seven_day_{}",
                 text(model, "id").unwrap_or(name).to_lowercase()
             );
-            let used = number(raw, "percent").ok_or_else(invalid_usage)?;
+            let Some(used) = number(raw, "percent") else {
+                skipped = true;
+                continue;
+            };
             let limit = make_limit(
                 &id,
                 format!("7 Day · {name}"),
@@ -467,6 +469,9 @@ fn parse(value: &Value, login: &Login, now: i64) -> Result<SourceReport, String>
             } else {
                 provider.limits.push(limit);
             }
+        }
+        if skipped && provider.limits.is_empty() {
+            return Err(invalid_usage());
         }
     }
     if let Some(extra) = object.get("extra_usage").filter(|extra| !extra.is_null()) {
@@ -529,6 +534,7 @@ fn make_limit(
         severity: severity(None, used),
         exhausts_at: None,
         expected: None,
+        live_at: None,
     })
 }
 
@@ -550,7 +556,7 @@ fn reset_credits(value: &Value, now: i64) -> Option<Credits> {
         .filter(|inventory| !inventory.is_null())
     else {
         let offer = value.get("juniper_tide")?;
-        if offer.get("eligible")?.as_bool()? != true || text(offer, "arm") != Some("reset") {
+        if !offer.get("eligible")?.as_bool()? || text(offer, "arm") != Some("reset") {
             return None;
         }
         return offer.get("available")?.as_bool()?.then(|| Credits {
@@ -566,7 +572,7 @@ fn reset_credits(value: &Value, now: i64) -> Option<Credits> {
             }),
         });
     };
-    if inventory.get("eligible")?.as_bool()? != true {
+    if !inventory.get("eligible")?.as_bool()? {
         return None;
     }
     let grants = inventory.get("grants")?.as_array()?;
@@ -664,11 +670,16 @@ fn request_id() -> String {
     format!("island-{nanos:x}-{:x}-{count:x}", std::process::id())
 }
 
-/// Spends `grant`, saying why not when Claude refuses it.
-pub(in crate::features::ai) fn redeem(grant: &Grant) -> Result<(), String> {
+static SENT: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Spends `grant` of the account `provider` names, saying why not when Claude refuses it.
+pub(in crate::features::ai) fn redeem(provider: &str, grant: &Grant) -> Result<(), String> {
     let mut login = discover()?;
     identify(&AGENT, &mut login).map_err(|failure| failure.message)?;
     login.check_expiry(time::now_ms())?;
+    if login.identity().as_deref() != Some(provider) {
+        return Err("cannot use the reset: another account is signed in now".to_owned());
+    }
     if !valid_id(&login.organization_id, 128) {
         return Err("cannot use the reset: this Claude login names no organization".to_owned());
     }
@@ -676,7 +687,13 @@ pub(in crate::features::ai) fn redeem(grant: &Grant) -> Result<(), String> {
         if !valid_id(&grant.id, 40) {
             return Err("cannot use the reset: Claude named it oddly".to_owned());
         }
-        serde_json::json!({"program": CEDAR, "grant_id": grant.id, "request_id": request_id()})
+        let mut sent = sync::lock(&SENT);
+        let request = match sent.as_ref().filter(|(id, _)| *id == grant.id) {
+            Some((_, request)) => request.clone(),
+            None => request_id(),
+        };
+        *sent = Some((grant.id.clone(), request.clone()));
+        serde_json::json!({"program": CEDAR, "grant_id": grant.id, "request_id": request})
     } else {
         serde_json::json!({"program": JUNIPER})
     };
@@ -705,6 +722,9 @@ pub(in crate::features::ai) fn redeem(grant: &Grant) -> Result<(), String> {
         return Err(format!("cannot use the reset: {}", http_error(status)));
     }
     let answer = answer.unwrap_or(Value::Null);
+    if text(&answer, "result").is_some() {
+        *sync::lock(&SENT) = None;
+    }
     match text(&answer, "result") {
         Some("reset") => Ok(()),
         Some("already_used") => Err("cannot use the reset: it was already used".to_owned()),

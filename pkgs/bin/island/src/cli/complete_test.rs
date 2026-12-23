@@ -41,6 +41,32 @@ fn options_and_their_values_complete() {
 }
 
 #[test]
+fn what_to_log_completes_with_its_level() {
+    let first = next("logs ");
+    for word in ["level", "audio", "debug", "--since"] {
+        assert!(first.contains(&word.to_owned()), "{word}");
+    }
+    assert_eq!(next("logs audio=d"), ["audio=debug"]);
+    assert_eq!(
+        next("logs tray audio=error,media=t"),
+        ["audio=error,media=trace"]
+    );
+    assert!(next("logs audio").contains(&"audio=debug".to_owned()));
+    assert!(!next("logs audio ").contains(&"level".to_owned()));
+    assert!(next("logs --errors au").contains(&"audio".to_owned()));
+    assert_eq!(next("logs --since y"), ["yesterday"]);
+    assert_eq!(next("logs --level=de"), ["--level=debug"]);
+    assert!(next("logs --since 1h med").contains(&"media".to_owned()));
+}
+
+#[test]
+fn changing_what_is_logged_completes_too() {
+    assert_eq!(next("logs level res"), ["reset", "resume"]);
+    assert_eq!(next("logs level audio=o"), ["audio=off"]);
+    assert!(!next("logs level audio=debug ").contains(&"reset".to_owned()));
+}
+
+#[test]
 fn what_other_programs_run_is_not_offered() {
     let top = next("");
     assert!(top.contains(&"ctl".to_owned()) && top.contains(&"logs".to_owned()));

@@ -162,6 +162,12 @@ impl SearchClient {
     }
 }
 
+impl Default for SearchClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Exact names first, then names that start with the query, program names, whole words, word
 /// prefixes and finally names that contain every word in order.
 fn query_body(request: &SearchRequest) -> Value {

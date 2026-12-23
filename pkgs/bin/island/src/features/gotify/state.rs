@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::runtime::Gotify;
 use crate::features::{
@@ -117,8 +117,13 @@ pub struct RawMessage {
     pub priority: i64,
     #[serde(default)]
     pub date: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "extras")]
     pub extras: Extras,
+}
+
+fn extras<'de, D: Deserializer<'de>>(from: D) -> Result<Extras, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(Extras::deserialize(value).unwrap_or_default())
 }
 
 /// What of a message's extras island uses: <https://gotify.net/docs/msgextras>.

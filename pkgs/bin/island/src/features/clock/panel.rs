@@ -138,6 +138,7 @@ fn place(shift: f32, drop: f32, height: f32, opacity: f32) -> Place {
         opacity,
         from_bottom: false,
         drawn: None,
+        cut: (0.0, 0.0),
         leaving: false,
     }
 }
@@ -149,6 +150,8 @@ pub fn placed(width: f32, height: f32, blocks: Vec<(Place, Block)>) -> Block {
         visible: None,
         still: height,
         rewind: None,
+        aside: 0.0,
+        spill: 0.0,
         list: None,
         blocks,
     })
@@ -278,7 +281,14 @@ fn note(
 
 /// What the day's space shows with no events in it, centred down `height`.
 pub fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> Block {
-    let (glyph, title, text, action) = if calendar.calendars.is_empty() {
+    let (glyph, title, text, action) = if calendar.calendars.is_empty() && calendar.unread {
+        (
+            "calendar-error",
+            calendars::UNREAD,
+            calendars::UNREAD_WHY.to_owned(),
+            None,
+        )
+    } else if calendar.calendars.is_empty() {
         if calendar.allow_adding {
             (
                 "calendar-none",
@@ -317,6 +327,7 @@ pub fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) 
         )
     };
     Block::Empty(EmptyView {
+        min_width: None,
         tint: None,
         glyph: p.glyph(glyph),
         title: title.into(),

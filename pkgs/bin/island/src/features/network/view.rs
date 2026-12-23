@@ -18,6 +18,8 @@ pub struct Prompt {
     pub text: SecretString,
     /// The password shows as typed rather than as dots.
     pub shown: bool,
+    /// Typed in since it was last sent.
+    pub typed: bool,
 }
 
 #[derive(Default)]
@@ -32,15 +34,17 @@ impl View {
             ssid: ssid.to_owned(),
             text: SecretString::default(),
             shown: false,
+            typed: false,
         });
     }
 
     /// Joins the network with what was typed; the card stays up until it is joined.
-    pub fn submit(&self, network: &Network) {
-        if let Some(prompt) = &self.prompt
+    pub fn submit(&mut self, network: &Network) {
+        if let Some(prompt) = &mut self.prompt
             && !prompt.text.is_empty()
         {
             network.send(Request::Join(prompt.ssid.clone(), prompt.text.clone()));
+            prompt.typed = false;
         }
     }
 

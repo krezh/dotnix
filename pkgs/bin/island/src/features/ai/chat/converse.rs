@@ -1,13 +1,17 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     path::Path,
-    process::{Child, ChildStdin, Stdio},
+    process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
     },
     thread,
+    time::Duration,
 };
+
+use serde::{Deserialize, Serialize};
 
 use crate::{
     features::ai::{
@@ -18,6 +22,7 @@ use crate::{
     sync,
 };
 
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// Says only what a quick question needs, so a chat stays a chat.
 const SYSTEM_PROMPT: &str = "You are answering a quick question in a small chat window on the \
 user's desktop. Answer directly and briefly in Markdown. Use a fenced code block for commands \
@@ -29,7 +34,7 @@ line saying Sources: followed by the pages in that order as a list of Markdown l
 /// Marks the chat's own CLI process, so island's hooks leave it out of the sessions.
 pub(in crate::features::ai) const CHAT_ENV: &str = "ISLAND_CHAT";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
     #[default]
     Claude,
@@ -84,24 +89,19 @@ pub fn question(backend: Backend, text: &str) -> String {
 pub struct Running {
     backend: Backend,
     child: Arc<Mutex<Child>>,
-    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    questions: Sender<String>,
     /// A question is waiting for its `result`.
     asking: Arc<AtomicBool>,
 }
 
 impl Running {
     pub fn ask(&self, text: &str) -> Result<(), String> {
-        let name = self.backend.program_name();
-        let mut stdin = sync::lock(&self.stdin);
-        let stdin = stdin
-            .as_mut()
-            .ok_or_else(|| format!("{name} has stopped"))?;
         self.asking.store(true, Ordering::SeqCst);
-        writeln!(stdin, "{}", question(self.backend, text))
-            .and_then(|()| stdin.flush())
-            .map_err(|error| {
+        self.questions
+            .send(question(self.backend, text))
+            .map_err(|_| {
                 self.asking.store(false, Ordering::SeqCst);
-                format!("cannot ask {name}: {error}")
+                format!("{} has stopped", self.backend.program_name())
             })
     }
 
@@ -110,12 +110,27 @@ impl Running {
     }
 
     pub fn stop(&self) {
-        sync::lock(&self.stdin).take();
         let _ = sync::lock(&self.child).kill();
     }
 }
 
-/// Starts `program` for `backend` in `dir`, following up `resume` if given, waiting for
+#[derive(Clone, Copy, Debug)]
+pub enum Which<'a> {
+    New,
+    Named(&'a str),
+    Resume(&'a str),
+}
+
+pub fn new_id(backend: Backend) -> Option<String> {
+    match backend {
+        Backend::Claude => std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+            .ok()
+            .map(|id| id.trim().to_owned()),
+        Backend::Agy => None,
+    }
+}
+
+/// Starts `program` for `backend` in `dir`, answering in `which` conversation, waiting for
 /// questions on its input. Each line it streams goes to `each` on a thread of its own; every
 /// question ends with [`Streamed::Done`], also when the process stops before answering.
 pub fn start(
@@ -124,9 +139,9 @@ pub fn start(
     agy: &AgySettings,
     model: &str,
     effort: &str,
-    resume: Option<&str>,
+    which: Which<'_>,
     dir: &Path,
-    each: impl Fn(Streamed) + Send + 'static,
+    each: impl Fn(Streamed) + Send + Sync + 'static,
 ) -> Result<Running, String> {
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("cannot make the chat folder: {error}"))?;
@@ -136,7 +151,7 @@ pub fn start(
             &claude.command,
             model,
             effort,
-            resume,
+            which,
             dir,
             SYSTEM_PROMPT,
             &claude.permissions,
@@ -145,7 +160,10 @@ pub fn start(
             &agy.command,
             model,
             effort,
-            resume,
+            match which {
+                Which::Resume(session) => Some(session),
+                Which::New | Which::Named(_) => None,
+            },
             dir,
             SYSTEM_PROMPT,
             &agy.permissions,
@@ -165,12 +183,26 @@ pub fn start(
         .stdin
         .take()
         .ok_or_else(|| format!("{name} takes no input"))?;
+    let (questions, asked) = mpsc::channel();
     let running = Running {
         backend,
         child: Arc::new(Mutex::new(child)),
-        stdin: Arc::new(Mutex::new(Some(stdin))),
+        questions,
         asking: Arc::new(AtomicBool::new(false)),
     };
+    let each = Arc::new(each);
+    let failed = Arc::clone(&each);
+    let waits = Arc::clone(&running.asking);
+    thread::Builder::new()
+        .name("ai-chat-ask".to_owned())
+        .spawn(move || {
+            if let Err(error) = write(&asked, stdin)
+                && waits.swap(false, Ordering::SeqCst)
+            {
+                failed(Streamed::Done(Err(format!("cannot ask {name}: {error}"))));
+            }
+        })
+        .map_err(|error| format!("cannot ask {name}: {error}"))?;
     let child = Arc::clone(&running.child);
     let asking = Arc::clone(&running.asking);
     thread::Builder::new()
@@ -199,7 +231,9 @@ pub fn start(
                     }
                 }
             }
-            let _ = sync::lock(&child).wait();
+            while matches!(sync::lock(&child).try_wait(), Ok(None)) {
+                thread::sleep(LOOK_AGAIN);
+            }
             if asking.swap(false, Ordering::SeqCst) {
                 let message = match backend {
                     Backend::Claude => "Claude stopped before answering",
@@ -210,6 +244,14 @@ pub fn start(
         })
         .map_err(|error| format!("cannot follow {name}: {error}"))?;
     Ok(running)
+}
+
+fn write(questions: &Receiver<String>, mut stdin: impl Write) -> io::Result<()> {
+    for question in questions {
+        writeln!(stdin, "{question}")?;
+        stdin.flush()?;
+    }
+    Ok(())
 }
 
 /// Removes what the backend saved of the conversation, so a chat leaves nothing behind.

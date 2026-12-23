@@ -5,7 +5,7 @@ use super::{
     form::{Form, How},
     parts::{field, foot, hint, labelled, stack},
     runtime::{Clock, Request},
-    state::Calendar,
+    state::{Calendar, Check, Fault},
     view::{Field, View},
     words,
 };
@@ -68,18 +68,16 @@ fn every(form: &Form, p: &PanelCx<'_>) -> Block {
 }
 
 /// What its server asks for, opening under the choice.
-fn fields(form: &Form, width: f32, view: &View, p: &PanelCx<'_>) -> Block {
+fn fields(form: &Form, check: &Check, width: f32, view: &View, p: &PanelCx<'_>) -> Block {
+    let username = InputView {
+        wrong: view.wrong(Field::Username, Fault::Username, check),
+        ..field(&form.username, "User name", Field::Username, view, p)
+    };
     let username = Unfolding {
         width,
         open: view.motion.unfolded(USERNAME, form.asks == How::Password),
         below: FIELD_GAP,
-        blocks: vec![Block::Input(field(
-            &form.username,
-            "User name",
-            Field::Username,
-            view,
-            p,
-        ))],
+        blocks: vec![Block::Input(username)],
         ..Default::default()
     };
     let placeholder = match form.asks {
@@ -89,6 +87,7 @@ fn fields(form: &Form, width: f32, view: &View, p: &PanelCx<'_>) -> Block {
     };
     let secret = InputView {
         text: masked(form.secret.as_str()),
+        wrong: view.wrong(Field::Secret, Fault::Secret, check),
         ..field("", placeholder, Field::Secret, view, p)
     };
     Block::Unfolding(Unfolding {
@@ -138,6 +137,7 @@ pub fn blocks(
 ) -> Vec<Block> {
     let link = InputView {
         busy: calendar.editing.busy,
+        wrong: view.wrong(Field::EditLink, Fault::Link, &calendar.editing),
         ..field(&form.link, "Link or path", Field::EditLink, view, p)
     };
     let how = How::ALL
@@ -166,7 +166,7 @@ pub fn blocks(
             0.0,
             vec![
                 labelled("Sign in", vec![picks(how)]),
-                fields(form, width, view, p),
+                fields(form, &calendar.editing, width, view, p),
             ],
         ),
         hint(format!("calendar-edit-about-{}", form.key), words, color),
@@ -183,6 +183,7 @@ pub fn ends(form: &Form, calendar: &Calendar, p: &PanelCx<'_>) -> Block {
         p.on_local::<Clock>(|clock, view: &mut View| {
             if let Some(form) = &view.form {
                 clock.send(Request::Edit(form.changes()));
+                view.retyped.clear();
             }
         })
     });

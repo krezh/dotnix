@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -6,8 +7,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
-use super::Freed;
 use super::model::{CleanupGroup, CleanupItem};
+use super::run::Freed;
 
 pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
@@ -41,6 +42,7 @@ pub fn inside_home(path: &Path, home: &Path) -> bool {
 
 pub fn directory_size(path: &Path, cancellation: &AtomicBool) -> io::Result<u64> {
     let mut total = 0_u64;
+    let mut linked = HashSet::new();
     let mut pending = vec![path.to_owned()];
     while let Some(directory) = pending.pop() {
         if cancellation.load(Ordering::Relaxed) {
@@ -61,7 +63,9 @@ pub fn directory_size(path: &Path, cancellation: &AtomicBool) -> io::Result<u64>
                 Ok(_) => entry.metadata(),
                 Err(error) => Err(error),
             };
-            if let Ok(metadata) = metadata {
+            if let Ok(metadata) = metadata
+                && (metadata.nlink() == 1 || linked.insert((metadata.dev(), metadata.ino())))
+            {
                 total = total.saturating_add(metadata.len());
             }
         }

@@ -26,6 +26,7 @@ use crate::{
 const POLL_EVERY: Duration = Duration::from_secs(2);
 /// For monitors to wake and answer after a plug, a resume or an unlock.
 const SETTLE: Duration = Duration::from_secs(2);
+const LOOK_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Brightness {
     messages: Sender<Message>,
@@ -184,6 +185,7 @@ struct Worker {
     levels: Levels,
     /// When island last talked to the monitors.
     talked: Instant,
+    looked: Instant,
     due: Option<Due>,
 }
 
@@ -196,6 +198,7 @@ fn run(feed: &Feed<Levels>, arrived: &Receiver<Message>, watchers: &Watchers) ->
         },
         devices,
         talked: Instant::now(),
+        looked: Instant::now(),
         due: None,
     };
     if !feed.publish(worker.levels.clone()) {
@@ -252,7 +255,12 @@ impl Worker {
                     self.due = Some(postpone(self.due, Instant::now() + SETTLE, Look::Find));
                 }
                 Message::Unlocked => {
-                    self.due = Some(postpone(self.due, Instant::now() + SETTLE, Look::Read));
+                    let look = if self.misses() {
+                        Look::Find
+                    } else {
+                        Look::Read
+                    };
+                    self.due = Some(postpone(self.due, Instant::now() + SETTLE, look));
                 }
             }
         }
@@ -269,10 +277,20 @@ impl Worker {
                 return false;
             }
         }
-        if watch && self.talked.elapsed() >= POLL_EVERY {
+        if watch && self.looked.elapsed() >= LOOK_EVERY && self.misses() {
+            self.find();
+        } else if watch && self.talked.elapsed() >= POLL_EVERY {
             self.reread();
         }
         true
+    }
+
+    fn misses(&self) -> bool {
+        device::connectors().iter().any(|connector| {
+            self.devices
+                .iter()
+                .all(|device| device.name != connector.name)
+        })
     }
 
     /// A deadline passed: a look that was due, or a poll while the dashboard is open.
@@ -303,6 +321,7 @@ impl Worker {
         debug!("looking for the screens again");
         refind(&mut self.devices, &mut self.levels);
         self.talked = Instant::now();
+        self.looked = self.talked;
     }
 
     fn backlight(&mut self) {
@@ -335,8 +354,25 @@ fn read(device: &mut Device) -> Screen {
 }
 
 fn refind(devices: &mut Vec<Device>, levels: &mut Levels) {
-    *devices = device::find();
-    levels.screens = devices.iter_mut().map(read).collect();
+    let mut found = device::find();
+    let mut screens: Vec<Screen> = found.iter_mut().map(read).collect();
+    let connectors = device::connectors();
+    let known = std::mem::take(devices);
+    for (at, old) in known.into_iter().enumerate() {
+        if found.iter().any(|device| device.name == old.name)
+            || !device::is_plugged(&connectors, &old.name, &old.model)
+        {
+            continue;
+        }
+        let Some(screen) = levels.screens.iter().find(|screen| screen.name == old.name) else {
+            continue;
+        };
+        let at = at.min(found.len());
+        screens.insert(at, screen.clone());
+        found.insert(at, old);
+    }
+    *devices = found;
+    levels.screens = screens;
 }
 
 /// Requests queued one after another for the same screens, joined into one, since DDC/CI is slow.
@@ -393,6 +429,7 @@ fn attempt(
 ) -> Result<Report, String> {
     let chosen = choose(devices, &request.target)?;
     let mut changed = Vec::new();
+    let mut answered = false;
     for index in chosen.iter().copied() {
         let device = &mut devices[index];
         let level = match request.change {
@@ -405,6 +442,10 @@ fn attempt(
         if level.is_some() && request.change.is_some() {
             changed.push(device.name.clone());
         }
+        if level.is_none() {
+            continue;
+        }
+        answered = true;
         if let Some(screen) = levels
             .screens
             .iter_mut()
@@ -421,7 +462,7 @@ fn attempt(
         })
         .map(|screen| row(screen, levels.screens.len()))
         .collect();
-    if rows.iter().all(|row| matches!(row.value, Shown::Text(_))) {
+    if !answered || rows.iter().all(|row| matches!(row.value, Shown::Text(_))) {
         return Err(match chosen.as_slice() {
             [index] => format!("{} does not answer", devices[*index].name),
             _ => "No screen answers".to_owned(),

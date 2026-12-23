@@ -15,16 +15,20 @@ use zbus::{
 use tracing::{debug, info};
 
 use crate::{
-    control::{self, Asked, Control, Report, Row},
-    logging, profile, supervisor,
+    control::{self, Asked},
+    profile, supervisor,
 };
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// For workers calling other apps: zbus waits forever for an app that never answers.
 pub async fn session_with_timeout() -> zbus::Result<Connection> {
+    session_within(CALL_TIMEOUT).await
+}
+
+pub async fn session_within(timeout: Duration) -> zbus::Result<Connection> {
     connection::Builder::session()
-        .method_timeout(CALL_TIMEOUT)
+        .method_timeout(timeout)
         .build()
         .await
 }
@@ -132,8 +136,6 @@ impl Controller {
     async fn run(&self, args: Vec<String>) -> String {
         debug!(?args, "control command");
         let answer = match control::parse(&args) {
-            Ok(Control::Log(spec)) => logging::set(&spec)
-                .map(|()| Report::did(Row::said(format!("Logging {spec} until island restarts")))),
             Ok(control) => {
                 let (answer, answered) = oneshot::channel();
                 match self.controls.unbounded_send(Asked { control, answer }) {

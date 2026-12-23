@@ -143,10 +143,25 @@ impl Intents {
         intent
     }
 
-    /// Puts what was just asked for over a fresh state from the server.
-    pub fn honour(&mut self, state: &mut AudioState) {
+    pub fn lapse(&mut self, now: Instant) -> bool {
+        let before = self.0.len();
+        self.0.retain(|_, intent| {
+            intent
+                .at
+                .is_some_and(|at| now.duration_since(at) < INTENT_HOLD)
+        });
+        self.0.len() < before
+    }
+
+    pub fn next_lapse(&self) -> Option<Instant> {
         self.0
-            .retain(|_, intent| intent.at.is_some_and(|at| at.elapsed() < INTENT_HOLD));
+            .values()
+            .filter_map(|intent| Some(intent.at? + INTENT_HOLD))
+            .min()
+    }
+
+    /// Puts what was just asked for over a fresh state from the server.
+    pub fn honour(&self, state: &mut AudioState) {
         let devices = state
             .sinks
             .iter_mut()

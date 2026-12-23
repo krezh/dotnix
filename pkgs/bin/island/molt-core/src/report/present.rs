@@ -149,6 +149,10 @@ pub struct ReviewView {
     pub steps: Vec<Step>,
 }
 
+fn summary(message: &str) -> String {
+    message.lines().next().unwrap_or_default().to_owned()
+}
+
 /// Switching or applying on reboot, as the last step's card shows it.
 fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
     let target = review.report.target;
@@ -182,13 +186,20 @@ fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
             format!("{}…", text.running),
             StepProgress::Unknown,
         ),
-        Some((Outcome::Done(generation), took)) => (
+        Some((
+            Outcome::Done {
+                generation,
+                warning,
+            },
+            took,
+        )) => (
             StepState::Done,
             *took,
-            generation.map_or_else(
-                || text.done.to_owned(),
-                |generation| format!("Generation {generation}"),
-            ),
+            match (warning, generation) {
+                (Some(warning), _) => summary(warning),
+                (None, Some(generation)) => format!("Generation {generation}"),
+                (None, None) => text.done.to_owned(),
+            },
             StepProgress::Share {
                 done: 1.0,
                 running: 0.0,
@@ -197,7 +208,7 @@ fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
         Some((Outcome::Failed(error), took)) => (
             StepState::Failed,
             *took,
-            error.lines().next().unwrap_or_default().to_owned(),
+            summary(error),
             StepProgress::Share {
                 done: 1.0,
                 running: 0.0,
@@ -247,7 +258,7 @@ fn status(review: &Review, now: Instant, units: &dyn Units) -> Status {
         },
         Some((_, Some((outcome, took)))) => Status {
             label: match outcome {
-                Outcome::Done(_) => "Done in",
+                Outcome::Done { .. } => "Done in",
                 Outcome::Failed(_) => "After",
             },
             figure: units.elapsed(built + *took),
@@ -307,6 +318,7 @@ pub const fn mode_text(mode: ActivationMode) -> ModeText {
 }
 
 pub const FAILED_CONDUIT: &str = "ACTIVATION ENCOUNTERED AN ERROR";
+pub const WARNED_CONDUIT: &str = "DONE WITH A WARNING";
 
 /// A rebuild without a version change, e.g. after a dependency changed.
 fn is_rebuild(change: &Change) -> bool {
@@ -647,15 +659,25 @@ fn activation(review: &Review) -> Option<ActivationCard> {
             error: None,
             copy: None,
         },
-        Some((Outcome::Done(generation), took)) => ActivationCard {
+        Some((
+            Outcome::Done {
+                generation,
+                warning,
+            },
+            took,
+        )) => ActivationCard {
             title: text.complete_title.to_owned(),
             elapsed: format!("✓ in {:.1}s", took.as_secs_f64()),
-            capsule: text.conduit_done,
+            capsule: if warning.is_some() {
+                WARNED_CONDUIT
+            } else {
+                text.conduit_done
+            },
             state: CapsuleState::Done,
             note: None,
             chip: generation.map(|generation| format!("Generation {generation}")),
-            error: None,
-            copy: None,
+            error: warning.clone(),
+            copy: warning.as_ref().map(|_| "Copy warning"),
         },
         Some((Outcome::Failed(error), _)) => ActivationCard {
             title: text.failed_title.to_owned(),
@@ -840,7 +862,7 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
     let activation = review.activation.as_ref()?;
     let last = match &activation.outcome {
         None => (StepState::Now, 0.0),
-        Some((Outcome::Done(_), _)) => (StepState::Done, 1.0),
+        Some((Outcome::Done { .. }, _)) => (StepState::Done, 1.0),
         Some((Outcome::Failed(_), _)) => (StepState::Failed, 1.0),
     };
     let steps: Vec<(StepState, f32)> = review
@@ -863,11 +885,14 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
             ready: false,
             steps,
         },
-        Some((Outcome::Done(_), took)) => crate::build::present::Mini {
+        Some((Outcome::Done { warning, .. }, took)) => crate::build::present::Mini {
             step: text.done,
             title: text.done.to_owned(),
             brief: String::new(),
-            note: format!("{} #{}", report.target.name(), report.flake),
+            note: match warning {
+                Some(warning) => summary(warning),
+                None => format!("{} #{}", report.target.name(), report.flake),
+            },
             elapsed: *took,
             progress: Some(1.0),
             failed: false,
@@ -878,7 +903,7 @@ pub fn mini(review: &Review, now: Instant) -> Option<crate::build::present::Mini
             step: text.step,
             title: text.failed.to_owned(),
             brief: String::new(),
-            note: error.lines().next().unwrap_or_default().to_owned(),
+            note: summary(error),
             elapsed: *took,
             progress: None,
             failed: true,

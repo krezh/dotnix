@@ -127,8 +127,8 @@ pub fn listen(heard: &Sender<Heard>) {
     });
 }
 
-pub fn suspend() {
-    supervisor::spawn("island-idle-suspend", || {
+pub fn suspend(heard: Sender<Heard>) {
+    supervisor::spawn("island-idle-suspend", move || {
         let asked = block_on(async {
             let connection = Connection::system().await?;
             uncached(
@@ -143,7 +143,10 @@ pub fn suspend() {
         });
         match asked {
             Ok(()) => info!("suspending, as nothing was touched"),
-            Err(error) => warn!("cannot suspend: {error}"),
+            Err(error) => {
+                warn!("cannot suspend: {error}");
+                let _ = heard.send(Heard::SuspendRefused);
+            }
         }
     });
 }

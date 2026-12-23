@@ -107,8 +107,22 @@ fn asked_to_lock_it_locks_even_while_kept_awake() {
 fn waking_turns_the_screens_on() {
     let mut plan = Plan::new(steps());
     plan.hear(Heard::Idled(Step::ScreensOff));
-    assert_eq!(plan.hear(Heard::Woke), vec![Do::ScreensOn]);
+    assert_eq!(
+        plan.hear(Heard::Woke),
+        vec![Do::ScreensOn, Do::Arm(steps())]
+    );
     assert_eq!(plan.hear(Heard::Touched), vec![]);
+    plan.hear(Heard::Apps(vec![app("zen")]));
+    assert_eq!(plan.hear(Heard::Woke), vec![Do::ScreensOn]);
+}
+
+#[test]
+fn a_refused_suspend_is_tried_again_after_the_same_wait() {
+    let mut plan = Plan::new(steps());
+    plan.hear(Heard::Idled(Step::Suspend));
+    assert_eq!(plan.hear(Heard::SuspendRefused), vec![Do::Arm(steps())]);
+    plan.hear(Heard::Apps(vec![app("zen")]));
+    assert_eq!(plan.hear(Heard::SuspendRefused), vec![]);
 }
 
 #[test]

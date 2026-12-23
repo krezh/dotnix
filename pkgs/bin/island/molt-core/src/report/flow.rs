@@ -14,8 +14,11 @@ use crate::report::{ChangeStatus, Report};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The generation it made, when it could be read.
-    Done(Option<u64>),
+    Done {
+        /// The one it made, when it could be read.
+        generation: Option<u64>,
+        warning: Option<String>,
+    },
     Failed(String),
 }
 
@@ -70,7 +73,7 @@ pub enum Msg {
     ToggleOutput,
     /// A press of Switch now or Apply on reboot.
     Activate(ActivationMode),
-    Activated(ActivationMode, Result<(), String>),
+    Activated(ActivationMode, Result<Option<String>, String>),
     /// Time moves on while it activates.
     Tick,
 }
@@ -162,13 +165,16 @@ impl Review {
                 {
                     let took = activation.started.elapsed();
                     let outcome = match result {
-                        Ok(()) => {
+                        Ok(warning) => {
                             self.done.push(mode);
                             let status = system_status();
-                            Outcome::Done(match mode {
-                                ActivationMode::Switch => status.generation,
-                                ActivationMode::Boot => status.staged.or(status.generation),
-                            })
+                            Outcome::Done {
+                                generation: match mode {
+                                    ActivationMode::Switch => status.generation,
+                                    ActivationMode::Boot => status.staged.or(status.generation),
+                                },
+                                warning,
+                            }
                         }
                         Err(error) => Outcome::Failed(error),
                     };

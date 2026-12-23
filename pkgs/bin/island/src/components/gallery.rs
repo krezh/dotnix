@@ -4,7 +4,7 @@
 //! keys do. Past a few rows the grid scrolls to keep what is picked in view, its edges fading.
 
 use crate::{
-    components::{badge::Mark, search::Scroll},
+    components::{badge::Mark, empty::EmptyView, search::Scroll},
     panel::{Handler, SharedString},
     picture::Picture,
 };
@@ -58,7 +58,7 @@ pub struct GalleryView {
     /// Lines the caption takes, as its owner measured it at [`width`].
     pub caption_lines: usize,
     /// Shown when there are no cards.
-    pub empty: SharedString,
+    pub empty: EmptyView,
     /// Told how many rows the wheel turned over it.
     pub on_rows: Scroll,
     /// What each key does, as a line under the caption, such as `("Tab", "next")`.

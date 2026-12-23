@@ -12,7 +12,7 @@ use super::{
 use crate::{
     bar::WIDGET_H,
     config::{Side, Widget},
-    math::smooth,
+    math::{color, smooth},
     merge::{MAX_DROPS, Split},
     spring::{Spring, SpringConfig},
     stage::{COLLAPSED_H, CONTENT_DRIFT, SHAPE_SPRING},
@@ -29,6 +29,8 @@ const WAIST_MAX: f32 = 0.55;
 /// Out: response 0.5 s with a little overshoot. Back in: 0.45 s, none.
 const SPLIT: SpringConfig = SpringConfig::new(157.9, 20.1, 1.0);
 const MERGE: SpringConfig = SpringConfig::new(195.0, 27.9, 1.0);
+/// How strong the line round a droplet's edge is.
+const RIM: f32 = 0.6;
 /// How fast the thread takes hold and lets go: response 0.14 s.
 const NECK: SpringConfig = SpringConfig::new(2014.2, 89.8, 1.0);
 /// What it holds fading in and out: response 0.35 s.
@@ -43,6 +45,8 @@ const INTO_PANEL: SpringConfig = SpringConfig::new(815.6, 57.1, 1.0);
 struct Droplet {
     id: u64,
     widget: Widget,
+    /// Which end of the bar it splits off.
+    side: Side,
     /// How far along its way out it is: 0 wholly inside what it splits off, 1 settled.
     out: Spring,
     words: Spring,
@@ -63,6 +67,10 @@ struct Droplet {
     /// While a panel is open, its own island: the edge nearest the island it keeps to, pushed out
     /// of the panel's way but never pulled in.
     held: Option<f32>,
+    /// Its glass is the island's own, on its way between it and its panel.
+    flown: bool,
+    /// Where it stands once that glass has come back to it.
+    rest: Option<[f32; 4]>,
     /// How wide it stands.
     width: Spring,
     rect: [f32; 4],
@@ -72,7 +80,7 @@ struct Droplet {
 }
 
 impl Droplet {
-    fn new(id: u64, widget: Widget, width: f32, animate: bool) -> Self {
+    fn new(id: u64, (widget, width, side): (Widget, f32, Side), animate: bool) -> Self {
         let from = if animate { 0.0 } else { 1.0 };
         let mut out = Spring::new(from, SPLIT, 0.0005);
         out.retarget(1.0, SPLIT);
@@ -81,6 +89,7 @@ impl Droplet {
         Self {
             id,
             widget,
+            side,
             out,
             words,
             neck: Spring::new(0.0, NECK, 0.002),
@@ -91,6 +100,8 @@ impl Droplet {
             parent: None,
             anchor: 0.0,
             held: None,
+            flown: false,
+            rest: None,
             width: Spring::new(width, SHAPE_SPRING, 0.1),
             rect: [0.0; 4],
             split: None,
@@ -107,7 +118,21 @@ impl Droplet {
         self.words.retarget(0.0, WORDS);
     }
 
+    /// Stays as far out as it goes, its glass being the island's from now on.
+    fn fly(&mut self) {
+        self.flown = true;
+        self.leaving = false;
+        self.waiting = false;
+        self.attached = false;
+        self.neck.reset(0.0);
+        self.out.reset(1.0);
+        self.words.retarget(1.0, WORDS);
+    }
+
     fn gone(&self) -> bool {
+        if self.flown {
+            return self.leaving && self.words.value() < 0.002 && self.words.is_settled();
+        }
         self.leaving && self.out.value() < 0.002 && self.out.is_settled()
     }
 
@@ -174,35 +199,33 @@ impl Bubble {
         }
     }
 
-    /// Gives each widget `carried` that asked for a droplet, with how wide it is, a droplet of
+    /// Gives each widget `carried` that asked for a droplet, with how wide it is and which end of
+    /// the bar it splits off, a droplet of
     /// its own, and melts away those whose widget no longer asks. A droplet whose widget's panel
     /// is `open` goes into the island with it. New ones only split off a `bar` that shows and
     /// has its shape; `hidden`, none stand at all.
     pub fn aim(
         &mut self,
-        carried: &[(Widget, f32)],
+        carried: &[(Widget, f32, Side)],
         open: &[Widget],
         (bar, hidden): (bool, bool),
         animate: bool,
     ) {
-        let wanted: Vec<Widget> = if hidden {
-            Vec::new()
-        } else {
-            carried.iter().map(|(widget, _)| *widget).collect()
-        };
+        let wanted: Vec<(Widget, f32, Side)> = if hidden { Vec::new() } else { carried.to_vec() };
+        let wants = |widget: Widget| wanted.iter().any(|(other, ..)| *other == widget);
         for drop in &mut self.drops {
             if drop.leaving {
                 continue;
             }
-            if !wanted.contains(&drop.widget) {
+            if !wants(drop.widget) {
                 drop.leave(MERGE);
             } else if open.contains(&drop.widget) {
                 drop.leave(INTO_PANEL);
                 self.inside.push(drop.widget);
             }
         }
-        self.inside.retain(|widget| wanted.contains(widget));
-        for widget in wanted {
+        self.inside.retain(|widget| wants(*widget));
+        for &(widget, width, side) in &wanted {
             let out = self
                 .drops
                 .iter()
@@ -211,11 +234,7 @@ impl Bubble {
                 continue;
             }
             self.next += 1;
-            let width = carried
-                .iter()
-                .find(|(other, _)| *other == widget)
-                .map_or(0.0, |(_, width)| *width);
-            let drop = Droplet::new(self.next, widget, width, animate);
+            let drop = Droplet::new(self.next, (widget, width, side), animate);
             match self.inside.iter().position(|inside| *inside == widget) {
                 Some(at) => {
                     self.inside.remove(at);
@@ -225,13 +244,101 @@ impl Bubble {
             }
         }
         for drop in self.drops.iter_mut().filter(|drop| !drop.leaving) {
-            if let Some((_, width)) = carried.iter().find(|(widget, _)| *widget == drop.widget) {
+            if let Some((_, width, side)) =
+                carried.iter().find(|(widget, ..)| *widget == drop.widget)
+            {
+                drop.side = *side;
                 if !animate {
                     drop.width.reset(*width);
                 } else if (*width - drop.width.target()).abs() >= 0.5 {
                     drop.width.retarget(*width, SHAPE_SPRING);
                 }
             }
+        }
+    }
+
+    /// The first droplet of one of `open` gives its glass to the island, which grows from it into
+    /// the panel: its left and right edges.
+    pub fn take_off(&mut self, open: &[Widget]) -> Option<(f32, f32)> {
+        let drop = self.drops.iter_mut().find(|drop| {
+            drop.split.is_some() && drop.staying() && !drop.flown && open.contains(&drop.widget)
+        })?;
+        drop.fly();
+        drop.leave(INTO_PANEL);
+        drop.split = None;
+        self.inside.push(drop.widget);
+        Some((drop.rect[0], drop.rect[0] + drop.rect[2]))
+    }
+
+    /// The droplet of `closed`, whose panel closed, takes its place at once if it stood in one,
+    /// for the island to land on. Once nothing is `landing`, none waits for it.
+    pub fn come_back(&mut self, landing: bool, closed: Option<(Widget, f32, Side)>) {
+        if !landing {
+            for drop in self
+                .drops
+                .iter_mut()
+                .filter(|drop| drop.flown && !drop.leaving)
+            {
+                drop.leave(INTO_PANEL);
+                self.inside.push(drop.widget);
+            }
+            return;
+        }
+        let Some((widget, width, side)) = closed.filter(|_| !self.landing()) else {
+            return;
+        };
+        let Some(at) = self.inside.iter().position(|inside| *inside == widget) else {
+            return;
+        };
+        let leaving = self
+            .drops
+            .iter()
+            .position(|drop| drop.flown && drop.widget == widget);
+        let mut drop = match leaving {
+            Some(index) => self.drops.remove(index),
+            None if self.drops.len() < MAX_DROPS => {
+                self.next += 1;
+                Droplet::new(self.next, (widget, width, side), true)
+            }
+            None => return,
+        };
+        self.inside.remove(at);
+        drop.fly();
+        self.drops.insert(0, drop);
+    }
+
+    fn flown(&self) -> Option<usize> {
+        self.drops
+            .iter()
+            .position(|drop| drop.flown && !drop.leaving)
+    }
+
+    /// The island is on its way back to a droplet.
+    pub fn landing(&self) -> bool {
+        self.flown().is_some()
+    }
+
+    /// The left and right edges the droplet the island is on its way back to comes to rest at,
+    /// beside the bar at rest between the edges `bar`.
+    pub fn rest(&mut self, bar: (f32, f32), top: f32, scale: f32) -> Option<(f32, f32)> {
+        let index = self.flown()?;
+        let drop = &mut self.drops[index];
+        let width = drop.width.value();
+        let left = match drop.side {
+            Side::Left => bar.0 - GAP - width,
+            Side::Right => bar.1 + GAP,
+        };
+        let left = (left * scale).round() / scale;
+        drop.rest = Some([left, top, width, COLLAPSED_H]);
+        Some((left, left + width))
+    }
+
+    /// The island is back at the droplet, which has its own glass again.
+    pub fn land(&mut self) {
+        if let Some(index) = self.flown() {
+            let drop = &mut self.drops[index];
+            drop.flown = false;
+            drop.rest = None;
         }
     }
 
@@ -270,32 +377,32 @@ impl Bubble {
         }
     }
 
-    /// The droplets against the island `body` at its `side`, innermost first, for the island to
+    /// The droplets against the island `body`, innermost first at each end, for the island to
     /// be drawn with them. `room` is how far across the screen reaches, left and right; one with
     /// no room before its edge waits. While a panel is `open` they stand as islands of their own;
     /// they only join an island `shaped` as the bar.
     pub fn chain(
         &mut self,
         body: [f32; 4],
-        side: Side,
         room: (f32, f32),
         (open, shaped): (bool, bool),
         scale: f32,
     ) -> Vec<Split> {
-        let dir = match side {
-            Side::Left => -1.0,
-            Side::Right => 1.0,
-        };
-        let bar = match side {
-            Side::Left => body[0],
-            Side::Right => body[0] + body[2],
-        };
         let hh = COLLAPSED_H / 2.0;
         // Each placed this frame: its id, then its outer and inner edges.
         let mut placed: Vec<(u64, f32, f32)> = Vec::new();
         let mut chain = Vec::new();
         for index in 0..self.drops.len() {
             let drop = &self.drops[index];
+            // It fades where it was, its glass gone with the island.
+            if drop.flown && drop.leaving {
+                continue;
+            }
+            let side = drop.side;
+            let (dir, bar) = match side {
+                Side::Left => (-1.0, body[0]),
+                Side::Right => (1.0, body[0] + body[2]),
+            };
             // One on its way back keeps melting into what it split off, while that is still
             // there; any other splits off the nearest staying droplet further in, or the bar.
             let back = !drop.staying();
@@ -312,7 +419,8 @@ impl Bubble {
                     .iter()
                     .rev()
                     .find(|other| {
-                        (other.staying() || back)
+                        other.side == side
+                            && (other.staying() || back)
                             && placed.iter().any(|(placed, ..)| *placed == other.id)
                     })
                     .map(|other| other.id)
@@ -416,8 +524,13 @@ impl Bubble {
                 anchor,
                 cut,
             };
-            drop.split = Some(split);
-            chain.push(split);
+            if drop.flown {
+                drop.split = None;
+                drop.rect = drop.rest.unwrap_or(drop.rect);
+            } else {
+                drop.split = Some(split);
+                chain.push(split);
+            }
             let (outer, inner) = match side {
                 Side::Left => (left, left + width),
                 Side::Right => (left + width, left),
@@ -457,25 +570,28 @@ impl Bubble {
         self.under(at).is_some()
     }
 
-    /// The innermost part under `at` of a widget out in a droplet, as `carried` drew it, and
-    /// where it stands; all of the droplet round it answers as the widget itself.
-    pub fn carried_hit<'a>(
+    /// What `answer` finds under `at` in a widget out in a droplet, as `carried` drew it, and
+    /// where that stands: the innermost part with an answer, or the widget itself, which all of
+    /// the droplet answers as.
+    pub fn answer_at<T>(
         &self,
-        carried: &'a HashMap<Widget, (Drawn, bool)>,
+        carried: &HashMap<Widget, (Drawn, bool)>,
         at: (f32, f32),
-    ) -> Option<(&'a Hit, [f32; 4])> {
+        answer: impl Fn(&Hit) -> Option<T>,
+    ) -> Option<(T, [f32; 4])> {
         let drop = self.under(at).filter(|drop| !drop.leaving)?;
         let (x, y) = drop.carried_at?;
         let (drawn, _) = carried.get(&drop.widget)?;
-        drawn
-            .hits
+        let (whole, parts) = drawn.hits.split_first()?;
+        parts
             .iter()
             .rev()
             .find_map(|hit| {
                 let rect = [x + hit.rect[0], y, hit.rect[2], WIDGET_H];
-                inside(rect, at).then_some((hit, rect))
+                let answer = inside(rect, at).then(|| answer(hit)).flatten()?;
+                Some((answer, rect))
             })
-            .or_else(|| drawn.hits.first().map(|hit| (hit, drop.rect)))
+            .or_else(|| Some((answer(whole)?, drop.rect)))
     }
 
     /// Each droplet out: its widget, where the droplet is and where what it carries starts.
@@ -487,17 +603,20 @@ impl Bubble {
     }
 
     /// Each droplet's widget, as `carried` drew it, where [`Self::chain`] placed the droplet in
-    /// the bar's glass.
+    /// the bar's glass. What one whose glass is the island's holds shows only within the island,
+    /// `glass`, as left, top, right and bottom.
     pub fn sprites(
         &mut self,
         carried: &HashMap<Widget, (Drawn, bool)>,
         scale: f32,
+        (radius, power): (f32, f32),
+        glass: [f32; 4],
         reveal: impl Fn(&str) -> f32,
         out: &mut Vec<Sprite>,
     ) {
         for drop in &mut self.drops {
             drop.carried_at = None;
-            if drop.split.is_none() {
+            if drop.split.is_none() && !drop.flown {
                 continue;
             }
             let Some((drawn, _)) = carried.get(&drop.widget) else {
@@ -548,6 +667,18 @@ impl Bubble {
                         .faded(shown)
                         .within(clip);
                 }
+            }
+            if let Some((tint, strength)) = drawn.rim {
+                out.push(
+                    Sprite::ring(drop.rect, color(tint), radius, power)
+                        .faded(RIM * strength * shown),
+                );
+            }
+            if drop.flown {
+                for sprite in &mut out[first..] {
+                    *sprite = sprite.within(glass);
+                }
+                continue;
             }
             drop.carried_at = Some(at);
         }

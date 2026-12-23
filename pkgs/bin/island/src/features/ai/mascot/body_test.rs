@@ -23,6 +23,19 @@ fn mood(near: bool, loading: bool) -> Mood {
     }
 }
 
+#[test]
+fn it_breathes_evenly_however_long_it_has_run() {
+    let start = Instant::now();
+    let mut body = Body::new(true, mood(false, false), start, 1);
+    let dt = 1.0 / 30.0;
+    for frame in 0..36_000 {
+        let before = body.breath_phase;
+        body.step(dt, start + Duration::from_secs_f32(dt) * frame);
+        let moved = (body.breath_phase - before).rem_euclid(super::BREATH_ROUND);
+        assert!(moved < 0.1, "jumped {moved} at frame {frame}");
+    }
+}
+
 fn settled_due(body: &mut Body, now: Instant) -> Option<Instant> {
     body.wake(now);
     body.due()

@@ -13,12 +13,13 @@ pub enum Shape {
         width: f32,
         color: Color,
     },
-    /// Whole pixels stay whole, unlike a filled outline's edge.
-    Circle {
-        left: f32,
-        top: f32,
-        size: f32,
+    /// With round ends.
+    Line {
+        from: (f32, f32),
+        to: (f32, f32),
+        width: f32,
         color: u32,
+        opacity: f32,
     },
 }
 

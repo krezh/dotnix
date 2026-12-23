@@ -30,6 +30,7 @@ pub struct Dropdown {
     /// Opens or closes it; also called to close it when a click lands elsewhere.
     pub on_toggle: Handler,
     pub on_select: Select,
-    /// As tall as this and drawn as a strip, such as beside a strip of tabs; otherwise a chip.
+    /// As tall as this, with a strip's corners, such as beside a strip of tabs; otherwise a small
+    /// chip.
     pub height: Option<f32>,
 }

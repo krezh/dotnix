@@ -35,6 +35,25 @@ impl State {
             .or_else(|| self.vpns.first())
     }
 
+    pub fn on_cable(&self) -> bool {
+        match self.link.as_ref().map(|link| link.kind) {
+            Some(LinkKind::Wired) => true,
+            Some(LinkKind::Wifi) => false,
+            Some(LinkKind::Other) | None => match &self.wifi {
+                Some(wifi) => {
+                    wifi.active().is_none() && self.wired.as_ref().is_some_and(|wired| wired.active)
+                }
+                None => true,
+            },
+        }
+    }
+
+    pub fn is_joining(&self, ssid: &str) -> bool {
+        self.joining
+            .as_ref()
+            .is_some_and(|joining| joining.ssid == ssid && joining.underway())
+    }
+
     pub fn connecting(&self) -> Option<&Joining> {
         self.joining.as_ref().filter(|joining| joining.underway())
     }

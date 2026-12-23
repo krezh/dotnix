@@ -1,0 +1,150 @@
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+REST = "island-rest";
+ENTERS = 60;
+LAP = 120;
+FADES = 13;
+LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÅÄÖåäö0123456789 .,:;!?'()[]{}<>/%+-_=#@&*•";
+
+screen.width = 0;
+screen.height = 0;
+frame = 0;
+resting = -1;
+mode = Plymouth.GetMode();
+dark = mode == "shutdown" || mode == "reboot";
+lap = [];
+note = "";
+asked = "";
+light = Sprite();
+still = Sprite();
+still.SetOpacity(0);
+said = Sprite();
+
+fun load(name)
+{
+  image = Image(screen.folder + "/" + name + ".png");
+  if (image && screen.by != 1)
+    image = image.Scale(image.GetWidth() * screen.by, image.GetHeight() * screen.by);
+  return image;
+}
+
+fun place(sprite, image, x, y, z)
+{
+  sprite.SetImage(image);
+  sprite.SetPosition(Math.Int(x), Math.Int(y), z);
+}
+
+fun fits(width, height)
+{
+  return Math.Min(width / 1600, height / 900);
+}
+
+fun fit()
+{
+  if (Window.GetWidth() == screen.width && Window.GetHeight() == screen.height) return;
+  screen.width = Window.GetWidth();
+  screen.height = Window.GetHeight();
+  screen.k = fits(screen.width, screen.height);
+  screen.folder = screen.width + "x" + screen.height;
+  screen.by = 1;
+  global.lap = [];
+  image = load("still");
+  if (!image)
+  {
+    screen.folder = drawn_width + "x" + drawn_height;
+    screen.by = screen.k / fits(drawn_width, drawn_height);
+    image = load("still");
+  }
+  screen.x = screen.width / 2;
+  screen.y = screen.height / 2 - 20 * screen.k;
+  reach = 174 * screen.k;
+  screen.left = Math.Int(screen.x - reach);
+  screen.top = Math.Int(screen.y - reach);
+  place(still, image, screen.left, screen.top, 2);
+  written(LETTERS);
+  say();
+}
+
+fun written(text)
+{
+  return Image.Text(text, 0.8, 0.84, 0.96, 1, "Sans " + Math.Int(12 * screen.k), "center");
+}
+
+fun say()
+{
+  text = note;
+  if (asked != "") text = asked;
+  if (text == "")
+  {
+    said.SetOpacity(0);
+    return;
+  }
+  image = written(text);
+  place(said, image, screen.x - image.GetWidth() / 2, screen.y + 110 * screen.k, 3);
+  said.SetOpacity(1);
+}
+
+fun refresh()
+{
+  fit();
+  if (dark || resting >= FADES) return;
+  if (frame < ENTERS) image = load("enter-" + frame);
+  else
+  {
+    at = (frame - ENTERS) % LAP;
+    if (!lap[at]) lap[at] = load("lap-" + at);
+    image = lap[at];
+  }
+  if (image) place(light, image, screen.left, screen.top, 1);
+  global.frame++;
+  if (resting >= 0)
+  {
+    global.resting++;
+    share = resting / FADES;
+    still.SetOpacity(share * share * (3 - 2 * share));
+  }
+}
+
+fun status(text)
+{
+  if (text == REST && resting < 0) global.resting = 0;
+}
+
+fun message(text)
+{
+  global.note = text;
+  say();
+}
+
+fun hide_message(text)
+{
+  if (text == note) message("");
+}
+
+fun password(prompt, count)
+{
+  global.asked = prompt + "\n";
+  for (at = 0; at < count; at++) global.asked += "•";
+  say();
+}
+
+fun question(prompt, answer)
+{
+  global.asked = prompt + "\n" + answer;
+  say();
+}
+
+fun normal()
+{
+  global.asked = "";
+  say();
+}
+
+Plymouth.SetRefreshFunction(refresh);
+Plymouth.SetUpdateStatusFunction(status);
+Plymouth.SetDisplayMessageFunction(message);
+Plymouth.SetHideMessageFunction(hide_message);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayNormalFunction(normal);

@@ -30,6 +30,7 @@ pub struct Notes {
     /// What nix-changelog tried, and when.
     pub steps: Vec<(String, Duration)>,
     pub result: Option<Result<Changelog, String>>,
+    took: Option<Duration>,
     version: u64,
 }
 
@@ -85,6 +86,7 @@ impl Notes {
             started: Instant::now(),
             steps: Vec::new(),
             result: cached.map(Ok),
+            took: None,
             version: 0,
         };
         (notes, effect)
@@ -117,6 +119,7 @@ impl Notes {
             }
             Msg::Done(generation, result) if generation == self.generation => {
                 self.result = Some(result);
+                self.took = Some(self.started.elapsed());
             }
             _ => {}
         }
@@ -270,8 +273,12 @@ pub fn view(notes: &Notes, units: &dyn Units) -> NotesView {
         },
         Some(Err(error)) => NotesView {
             error: Some(("Release notes unavailable", error.clone())),
-            steps_title: (!notes.steps.is_empty())
-                .then(|| format!("Steps attempted · {}", timing(notes.started.elapsed()))),
+            steps_title: (!notes.steps.is_empty()).then(|| {
+                format!(
+                    "Steps attempted · {}",
+                    timing(notes.took.unwrap_or_default())
+                )
+            }),
             ..base
         },
         Some(Ok(changelog)) => NotesView {

@@ -79,6 +79,7 @@ fn button(action: &Action, p: &PanelCx<'_>) -> IconButton {
         }),
         ActionId::Review(target) => p.on_local::<Molt>(move |molt, view: &mut View| {
             molt.seen();
+            molt.show_review(target);
             view.open(Screen::Build(target));
         }),
     };
@@ -218,14 +219,19 @@ pub(super) fn home(state: &Updates, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
     let Some(home) = &state.home else {
         return (
             super::parts::views(None, None, p),
-            vec![Block::note("Reading Molt…")],
+            super::parts::reading("molt", "Reading Molt…", p),
         );
     };
     let view = present::view(home, SystemTime::now(), &IslandUnits);
     let lead = lead(p, ("molt", "M"), ACCENT, view.subtitle.clone(), view.title);
     let mut blocks = Vec::new();
     if let Some(error) = &view.error {
-        blocks.push(Block::note(error.clone()));
+        blocks.extend(super::parts::cannot(
+            "molt",
+            "Cannot read the configuration",
+            error,
+            p,
+        ));
     } else {
         blocks.push(Block::Frame(
             frame("molt-home-figures".to_owned(), None),

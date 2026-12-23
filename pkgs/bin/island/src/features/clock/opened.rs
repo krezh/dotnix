@@ -280,6 +280,7 @@ pub fn page(
         opacity: 1.0,
         from_bottom: false,
         drawn: None,
+        cut: (0.0, 0.0),
         leaving: false,
     };
     (top, vec![placed(INNER_W, ROOM_H, vec![(place, body)])])

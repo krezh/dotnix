@@ -54,6 +54,8 @@ fn every_time_set_and_every_own_alarm() {
         ..leads(&[10])
     };
     assert_eq!(times(&standup, &ignoring), [19_400]);
+    let silent = event("Silent", SPAN, &[Trigger::Never]);
+    assert!(times(&silent, &leads(&[10])).is_empty());
 }
 
 #[test]
@@ -102,6 +104,20 @@ fn each_goes_off_on_its_own_and_missed_ones_as_one() {
     assert_eq!(at(16_000, 19_500), [19_400]);
     assert_eq!(next(&events, &leads, 16_400), Some(19_400));
     assert_eq!(next(&events, &leads, 19_400), Some(26_400));
+}
+
+#[test]
+fn one_heard_of_late_still_goes_until_its_event_starts() {
+    let events = vec![event("Review", SPAN, &[])];
+    let leads = [leads(&[10, 60])];
+    let at = |upto| -> Vec<i64> {
+        let late = late(&events, &leads, upto);
+        late.iter().map(|reminder| reminder.at).collect()
+    };
+    assert!(at(16_000).is_empty());
+    assert_eq!(at(17_000), [16_400]);
+    assert_eq!(at(19_999), [19_400]);
+    assert!(at(20_000).is_empty());
 }
 
 #[test]

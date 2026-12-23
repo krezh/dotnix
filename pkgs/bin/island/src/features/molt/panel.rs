@@ -44,7 +44,19 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
                 (None, Some(review)) => self::review(review, screen, view, p),
                 (None, None) => (
                     super::parts::views(None, Some(back(p)), p),
-                    vec![Block::note("Starting the build…")],
+                    match build {
+                        Some(build) if build.target == target => super::parts::cannot(
+                            super::parts::target_glyph(target),
+                            "Build it again",
+                            "The flake changed since this build.",
+                            p,
+                        ),
+                        _ => super::parts::reading(
+                            super::parts::target_glyph(target),
+                            "Starting the build…",
+                            p,
+                        ),
+                    },
                 ),
             }
         }
@@ -54,7 +66,7 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
             Some(Opened::Failed(build)) => failed(build, screen, p),
             None => (
                 super::parts::views(None, Some(back(p)), p),
-                vec![Block::note("Opening the build…")],
+                super::parts::reading("molt-history", "Opening the build…", p),
             ),
         },
         Screen::Notes(reviewed) => match &state.notes {
@@ -64,10 +76,7 @@ fn screen(screen: Screen, state: &Updates, view: &View, p: &PanelCx<'_>) -> (Vie
         Screen::Diff(reviewed, index) => {
             let review = match reviewed {
                 Reviewed::Build(_) => review.map(|review| &**review),
-                Reviewed::Saved => state
-                    .history
-                    .as_ref()
-                    .and_then(|history| history.review()),
+                Reviewed::Saved => state.history.as_ref().and_then(|history| history.review()),
             };
             match review {
                 Some(review) => diff(review, reviewed, index, p),

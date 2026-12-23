@@ -36,6 +36,9 @@ const EPSILON: f32 = 0.002;
 /// Springs whose motion is slower than this, per second, are only drifting: breathing, a sweep of
 /// its eyes, a fading wobble. A landing or a glance moves far faster.
 const DRIFTING: f32 = 0.5;
+const CLOCK_ROUND: f32 = 1250.0;
+const BREATH_ROUND: f32 = 100.0 * TAU;
+const BADGE_ROUND: f32 = 710.0;
 /// A colour this near where it is fading to is only drifting.
 const COLOR_DRIFTING: f32 = 0.03;
 /// In body heights per second squared.
@@ -251,6 +254,7 @@ pub struct Body {
     grumpy_until: Option<Instant>,
     pointer: Option<(f32, f32)>,
     breath: f32,
+    breath_phase: f32,
     /// Seconds it has moved, for what cycles.
     clock: f32,
     seed: u32,
@@ -306,6 +310,7 @@ impl Body {
             grumpy_until: None,
             pointer: None,
             breath: 1.0,
+            breath_phase: 0.0,
             clock: 0.0,
             // Xorshift never leaves zero, so no seed may give it.
             seed: (0x9e37_79b9 ^ (seed as u32).wrapping_mul(0x85eb_ca6b)).max(1),
@@ -665,7 +670,7 @@ impl Body {
             self.next_too = None;
             self.start_blink(now, next.length, next.depth);
         }
-        if now >= self.next_blink {
+        if now >= self.next_blink && !self.asleep() {
             let tired = self.mood.tired.clamp(0.0, 1.0);
             let length = BLINK.as_secs_f32() * (1.0 + tired * 1.5);
             let roll = self.random(0.0, 1.0);
@@ -740,7 +745,7 @@ impl Body {
 
     pub fn step(&mut self, dt: f32, now: Instant) {
         self.wake(now);
-        self.clock += dt;
+        self.clock = (self.clock + dt) % CLOCK_ROUND;
         if self.mood.activity == Activity::Busy && !self.mood.near {
             self.look_x
                 .retarget((self.clock * 0.8).fract() * 1.6 - 0.8, LOOK);
@@ -776,7 +781,8 @@ impl Body {
             };
             let wander = self.random(0.85, 1.15);
             self.breath += (wander - self.breath) * dt * 0.3;
-            let t = self.clock * pace * self.breath;
+            self.breath_phase = (self.breath_phase + dt * pace * self.breath) % BREATH_ROUND;
+            let t = self.breath_phase;
             let breath = (t.sin() + 0.45 * (t * 0.41 + 1.3).sin()) / 1.3;
             self.squash.retarget(1.0 + depth * breath, SQUASH);
         } else {
@@ -786,7 +792,7 @@ impl Body {
             .retarget((self.rise * 0.03).clamp(-0.07, 0.07), FACE);
         self.tilt.retarget(-0.05 * self.yawn.value(), TILT);
         if self.moving() {
-            self.badge_clock += dt;
+            self.badge_clock = (self.badge_clock + dt) % BADGE_ROUND;
         }
         let wanted = self.wanted();
         if wanted != Extra::None {
@@ -904,7 +910,7 @@ impl Body {
             .next_too
             .map(|next| self.blink.map_or(next.at, |blink| next.at.max(blink.end())));
         [
-            Some(self.next_blink),
+            (!self.asleep()).then_some(self.next_blink),
             glance,
             idle,
             second,
@@ -1309,7 +1315,7 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
         Extra::Asking(_) | Extra::Warning => {
             stroke(
                 shapes,
-                &(vec![(x, y - r * 0.5), (x, y + r * 0.08)]),
+                &[(x, y - r * 0.5), (x, y + r * 0.08)],
                 r * 0.26,
                 ink,
             );

@@ -231,6 +231,9 @@ fn mine(chat: &Chat, view: &View, index: usize, line: &Line, p: &PanelCx<'_>) ->
         ));
     }
     actions.push(("Copy".into(), copier(line.text.clone())));
+    if index + 1 == chat.lines.len() && chat.error.is_some() {
+        actions.push(("Retry".into(), p.call::<Ai>(Ai::chat_retry)));
+    }
     Turn::Mine {
         text: Text::new(Tone::Reading, line.text.clone()),
         actions,
@@ -576,7 +579,6 @@ pub(in crate::features::ai) fn panel(
         text: typed(view, p).into(),
         placeholder: format!("Ask {name}…").into(),
         max_lines: INPUT_LINES,
-        slim: false,
         send_glyph: p.glyph("ai-send"),
         on_send: ready.then(|| p.on_local::<Ai>(keys::send)),
         busy: chat.busy,

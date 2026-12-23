@@ -211,7 +211,7 @@ impl Media {
         );
         let block = match shown {
             Some(track) => Block::Player(self.player_view(players, track, motion, p)),
-            None => Block::empty(
+            None => Block::empty_panel(
                 p.glyph("tab-media"),
                 "Nothing playing",
                 "What plays in any player shows here.",

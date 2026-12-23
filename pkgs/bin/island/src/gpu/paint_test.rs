@@ -55,7 +55,7 @@ fn what_cannot_fit_empties_the_atlas_only_so_often() {
 
 #[test]
 fn what_is_bigger_than_the_atlas_never_fits() {
-    let side = atlas_side();
+    let side = MOST_ATLAS;
     assert!(Shelves::fits(side - 1, side - 1));
     assert!(!Shelves::fits(side, 1));
     assert!(!Shelves::fits(1, side));

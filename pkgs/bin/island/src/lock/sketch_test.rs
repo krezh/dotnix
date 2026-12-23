@@ -14,7 +14,13 @@ fn shown(phase: Phase, dots: usize) -> Vec<u8> {
 #[test]
 fn nothing_shows_through() {
     let pixels = shown(Phase::Locked, 3);
-    assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 255)
+    );
 }
 
 #[test]

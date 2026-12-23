@@ -8,6 +8,7 @@ use crate::{
     components::{
         card::{self, Stat},
         chart::{Phase, Series},
+        empty::EmptyView,
     },
     panel::Handler,
 };
@@ -103,6 +104,8 @@ pub enum Part {
         entries: Vec<Entry>,
         scroll: bool,
     },
+    /// In place of everything else, in the middle of the tile.
+    Empty(EmptyView),
     Spacer,
 }
 

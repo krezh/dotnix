@@ -69,7 +69,6 @@ pub fn field(
         text: text.to_owned().into(),
         placeholder: placeholder.into(),
         max_lines: 1,
-        slim: true,
         send_glyph: None,
         on_send: None,
         busy: false,

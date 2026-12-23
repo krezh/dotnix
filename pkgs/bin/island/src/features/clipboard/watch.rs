@@ -364,11 +364,13 @@ impl Worker<'_> {
     fn selection(&self, watch: &mut Watch, offer: Option<ExtDataControlOfferV1>) -> bool {
         let settings = self.settings.get();
         let Some(offer) = offer else {
-            if settings.persist && !profile::preview() && watch.served.is_none() {
-                if let Ok(Some(newest)) = self.store.newest() {
-                    debug!("the clipboard emptied; handing the newest entry back");
-                    self.serve(watch, newest);
-                }
+            if settings.persist
+                && !profile::preview()
+                && watch.served.is_none()
+                && let Ok(Some(newest)) = self.store.newest()
+            {
+                debug!("the clipboard emptied; handing the newest entry back");
+                self.serve(watch, newest);
             }
             return false;
         };
@@ -529,6 +531,9 @@ pub(super) fn run(
             return Ended::Failed("the compositor ended clipboard access".to_owned());
         }
         let mut changed = previewed.done.swap(false, Ordering::Relaxed);
+        if changed && let Err(error) = worker.store.drop_orphans() {
+            debug!("cannot tidy the clipboard previews: {error}");
+        }
         if let Some(offer) = watch.selection.take() {
             changed |= worker.selection(&mut watch, offer);
         }

@@ -148,7 +148,7 @@ fn resolve(path: &Path, plan: &mut Plan) -> Option<PathBuf> {
 
 fn plan(dirs: &[PathBuf]) -> Plan {
     let mut plan = Plan::new();
-    for dir in dirs {
+    for dir in &crate::desktop::folders(dirs) {
         let Some(resolved) = resolve(dir, &mut plan) else {
             continue;
         };
@@ -189,9 +189,10 @@ fn relevant(plan: &Plan, event: &Event) -> bool {
         path.file_name()
             .is_some_and(|name| interest.children.contains(name))
             || (interest.desktops
-                && path
+                && (path
                     .extension()
-                    .is_some_and(|extension| extension == "desktop"))
+                    .is_some_and(|extension| extension == "desktop")
+                    || path.is_dir()))
     })
 }
 

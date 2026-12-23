@@ -25,6 +25,13 @@ struct PullResponse {
     html_url: Option<String>,
     merged_at: Option<String>,
     merge_commit_sha: Option<String>,
+    base: Option<Base>,
+}
+
+#[derive(Deserialize)]
+struct Base {
+    #[serde(rename = "ref")]
+    branch: String,
 }
 
 #[derive(Deserialize)]
@@ -122,39 +129,33 @@ pub fn fetch_pr(
         PrState::Open
     };
 
-    let target_channels: &[&str] =
+    let base = pull.base.map(|base| base.branch);
+    let target_channels: Vec<&str> =
         if owner.eq_ignore_ascii_case("NixOS") && repo.eq_ignore_ascii_case("nixpkgs") {
-            NIXPKGS_CHANNELS
+            NIXPKGS_CHANNELS.to_vec()
         } else {
-            &["master", "main"]
+            base.as_deref().into_iter().collect()
         };
 
     let mut channels = Vec::new();
 
     if let (PrState::Merged, Some(merge_commit)) = (pr_state, pull.merge_commit_sha.as_deref()) {
-        for &channel in target_channels {
+        for &channel in &target_channels {
             check_cancelled(cancellation)?;
-            let compare_url =
-                format!("{API}/repos/{owner}/{repo}/compare/{channel}...{merge_commit}");
-            let step_state = match get(&compare_url) {
-                Ok(comp_body) => {
-                    if let Ok(comp) = serde_json::from_str::<CompareResponse>(&comp_body) {
-                        match comp.status.as_deref() {
-                            Some("behind" | "identical") => StepState::Reached,
-                            Some("ahead") => StepState::Pending {
-                                ahead_by: comp.ahead_by.unwrap_or(0),
-                            },
-                            _ => StepState::Pending { ahead_by: 0 },
-                        }
-                    } else {
-                        StepState::Pending { ahead_by: 0 }
-                    }
-                }
-                Err(_) => StepState::Pending { ahead_by: 0 },
+            let state = if base.as_deref() == Some(channel) {
+                StepState::Reached
+            } else {
+                let compared = get(&format!(
+                    "{API}/repos/{owner}/{repo}/compare/{channel}...{merge_commit}"
+                ))
+                .map_err(|error| {
+                    format!("failed to compare PR #{pr_number} with {channel}: {error}")
+                })?;
+                step(&compared)?
             };
             channels.push(ChannelStep {
                 name: channel.to_owned(),
-                state: step_state,
+                state,
             });
         }
     } else {
@@ -163,7 +164,7 @@ pub fn fetch_pr(
         } else {
             StepState::Pending { ahead_by: 0 }
         };
-        for &channel in target_channels {
+        for &channel in &target_channels {
             channels.push(ChannelStep {
                 name: channel.to_owned(),
                 state: initial_state.clone(),
@@ -192,6 +193,17 @@ pub fn fetch_pr(
     })
 }
 
+fn step(compared: &str) -> Result<StepState, String> {
+    let compared: CompareResponse = serde_json::from_str(compared)
+        .map_err(|error| format!("invalid JSON from GitHub compare API: {error}"))?;
+    Ok(match compared.status.as_deref() {
+        Some("behind" | "identical") => StepState::Reached,
+        _ => StepState::Pending {
+            ahead_by: compared.ahead_by.unwrap_or(0),
+        },
+    })
+}
+
 fn check_cancelled(cancellation: &AtomicBool) -> Result<(), String> {
     if cancellation.load(Ordering::Relaxed) {
         Err(CANCELLED.to_owned())
@@ -201,36 +213,5 @@ fn check_cancelled(cancellation: &AtomicBool) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_various_pr_reference_formats() {
-        assert_eq!(
-            parse_pr_ref("573942").unwrap(),
-            ("NixOS".to_owned(), "nixpkgs".to_owned(), 573942)
-        );
-        assert_eq!(
-            parse_pr_ref("#573942").unwrap(),
-            ("NixOS".to_owned(), "nixpkgs".to_owned(), 573942)
-        );
-        assert_eq!(
-            parse_pr_ref("nixpkgs#573942").unwrap(),
-            ("NixOS".to_owned(), "nixpkgs".to_owned(), 573942)
-        );
-        assert_eq!(
-            parse_pr_ref("nix-community/home-manager#123").unwrap(),
-            ("nix-community".to_owned(), "home-manager".to_owned(), 123)
-        );
-        assert_eq!(
-            parse_pr_ref("https://github.com/NixOS/nixpkgs/pull/573942").unwrap(),
-            ("NixOS".to_owned(), "nixpkgs".to_owned(), 573942)
-        );
-        assert_eq!(
-            parse_pr_ref("https://github.com/NixOS/nixpkgs/pull/573942/files").unwrap(),
-            ("NixOS".to_owned(), "nixpkgs".to_owned(), 573942)
-        );
-        assert!(parse_pr_ref("").is_err());
-        assert!(parse_pr_ref("not-a-pr").is_err());
-    }
-}
+#[path = "github_test.rs"]
+mod tests;

@@ -2,6 +2,7 @@
 //! reaches the disk unencrypted; they are made again from the database after a login.
 
 use std::{
+    collections::HashSet,
     fs,
     io::Cursor,
     path::{Path, PathBuf},
@@ -114,6 +115,42 @@ fn write_preview(path: &Path, data: Option<&[u8]>, file: Option<&Path>) -> Optio
     Some(size)
 }
 
+fn preview_in(previews: &Path, hash: &str) -> PathBuf {
+    previews.join(format!("{hash}-{PREVIEW_W}x{PREVIEW_H}.png"))
+}
+
+/// Such as after the preview size changed.
+fn fill_previews(db: &Connection, previews: &Path) -> rusqlite::Result<()> {
+    let hashes: Vec<String> = db
+        .prepare("SELECT hash FROM clipboard WHERE kind != 'text' ORDER BY used DESC")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for hash in hashes {
+        let preview = preview_in(previews, &hash);
+        if preview.exists() {
+            continue;
+        }
+        let row: Option<(String, Vec<u8>)> = db
+            .query_row(
+                "SELECT kind, data FROM clipboard WHERE hash = ?1",
+                params![hash],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((kind, data)) = row else {
+            continue;
+        };
+        match Kind::parse(&kind) {
+            Some(Kind::Image) => write_preview(&preview, Some(&data), None),
+            Some(Kind::Files) => files(&data)
+                .first()
+                .and_then(|first| write_preview(&preview, None, Some(first))),
+            _ => None,
+        };
+    }
+    Ok(())
+}
+
 impl Store {
     pub(super) fn open(previewed: Option<Previewed>) -> Result<Self, String> {
         if let Some(unencrypted) = paths::cache().map(|cache| cache.join("clipboard")) {
@@ -125,45 +162,44 @@ impl Store {
         fs::create_dir_all(&previews)
             .map_err(|error| format!("cannot create {}: {error}", previews.display()))?;
         let db = DB.open()?;
-        let store = Self {
+        if let Some(previewed) = previewed.clone() {
+            let previews = previews.clone();
+            supervisor::spawn("island-clipboard-previews", move || {
+                let filled = DB.open().and_then(|db| {
+                    fill_previews(&db, &previews).map_err(|error| error.to_string())
+                });
+                if let Err(error) = filled {
+                    debug!("cannot fill in clipboard previews: {error}");
+                }
+                previewed.done.store(true, Ordering::Relaxed);
+                previewed.wake.wake();
+            });
+        }
+        Ok(Self {
             db,
             previews,
             previewed,
-        };
-        if let Err(error) = store.fill_previews() {
-            debug!("cannot fill in clipboard previews: {error}");
-        }
-        Ok(store)
+        })
     }
 
-    /// Such as after the preview size changed.
-    fn fill_previews(&self) -> rusqlite::Result<()> {
-        let mut statement = self
+    pub(super) fn drop_orphans(&self) -> rusqlite::Result<()> {
+        let kept: HashSet<String> = self
             .db
-            .prepare("SELECT hash, kind, data FROM clipboard WHERE kind != 'text'")?;
-        let mut rows = statement.query([])?;
-        while let Some(row) = rows.next()? {
-            let hash: String = row.get(0)?;
-            let preview = self.preview_path(&hash);
-            if preview.exists() {
-                continue;
+            .prepare("SELECT hash FROM clipboard")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for entry in fs::read_dir(&self.previews).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let hash = name.to_str().and_then(|name| name.split('-').next());
+            if hash.is_some_and(|hash| !kept.contains(hash)) {
+                let _ = fs::remove_file(entry.path());
             }
-            let kind: String = row.get(1)?;
-            let data: Vec<u8> = row.get(2)?;
-            match Kind::parse(&kind) {
-                Some(Kind::Image) => write_preview(&preview, Some(&data), None),
-                Some(Kind::Files) => files(&data)
-                    .first()
-                    .and_then(|first| write_preview(&preview, None, Some(first))),
-                _ => None,
-            };
         }
         Ok(())
     }
 
     fn preview_path(&self, hash: &str) -> PathBuf {
-        self.previews
-            .join(format!("{hash}-{PREVIEW_W}x{PREVIEW_H}.png"))
+        preview_in(&self.previews, hash)
     }
 
     /// Makes a picture's preview off the worker, so decoding it never holds up the next copy.
@@ -212,7 +248,7 @@ impl Store {
                 (names.join("\n"), size)
             }
         };
-        let now = now();
+        let now = self.next_use()?;
         self.db.execute(
             "INSERT INTO clipboard (hash, kind, mime, data, text, size, width, height, created, used)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
@@ -292,9 +328,17 @@ impl Store {
     pub(super) fn touch(&self, id: i64) -> rusqlite::Result<()> {
         self.db.execute(
             "UPDATE clipboard SET used = ?1 WHERE id = ?2",
-            params![now(), id],
+            params![self.next_use()?, id],
         )?;
         Ok(())
+    }
+
+    fn next_use(&self) -> rusqlite::Result<i64> {
+        self.db.query_row(
+            "SELECT COALESCE(MAX(used) + 1, ?1) FROM clipboard WHERE used BETWEEN ?1 AND ?1 + 60",
+            params![now()],
+            |row| row.get(0),
+        )
     }
 
     pub(super) fn delete(&self, id: i64) -> rusqlite::Result<()> {

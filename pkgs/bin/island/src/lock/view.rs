@@ -14,16 +14,16 @@ use super::{
     glass_box,
     ground::Ground,
     hang::{self, APPEARS, DROP, FALL, FIELD_AFTER, FIELD_GOES, FOOT, GAP, Hung, SIDE, STEP},
-    item::{Flight, ITEMS, Item, POUR, Place, Shows, Way, send},
+    item::{COMES_AFTER, Flight, ITEMS, Item, POUR, Place, Shows, Way, send},
     pen::{Anchor, Pen, Spot, paint},
-    pick::Pick,
+    pick::{self, Pick},
     rest::Rest,
     settings::Settings,
     title::Scroll,
 };
 use crate::{
     glyphs::bundled,
-    gpu::{Framing, Gpu, Painter, Sheet, Sprite, glass::Glass, inside},
+    gpu::{Framing, Gpu, Painter, Sheet, Splash, Sprite, glass::Glass, inside},
     math::{mix, mixed, smooth},
     picture::Picture,
     portrait::{Ink, Portrait},
@@ -61,11 +61,20 @@ const SWAYS: f32 = 0.5;
 const SWAYS_MOST: f32 = 54.0;
 /// What the foot of the glass passes is gone within so many pixels.
 const AT_FOOT: f32 = 6.0;
-/// How a login screen comes up out of black, and how dark it still is as the time starts to drop.
-const DAWN: SpringConfig = SpringConfig::new(40.0, 12.6, 1.0);
-const DAWN_DROPS: f32 = 0.5;
-/// How far above their places the time, the date and the field drop in from then.
-const ARRIVES: [f32; 3] = [120.0, 150.0, 170.0];
+/// The square the boot splash leaves, which a login screen pours out of: its sides and its corners.
+/// `island-plymouth/frames.py` draws it in the same place.
+const SQUARE: [f32; 4] = [752.0, 382.0, 848.0, 478.0];
+const SQUARE_ROUND: f32 = 20.0;
+/// How long the time shows in it, in seconds, before it pours.
+const SQUARE_HOLDS: f32 = 0.2;
+/// How far down the time, the date and the field start in it, and how big: the field's width.
+const SQUARE_CLOCK: (f32, f32) = (430.0, 0.165);
+const SQUARE_DATE: (f32, f32) = (434.0, 0.5);
+const SQUARE_FIELD: (f32, f32) = (436.0, 120.0);
+/// What the field holds comes in after the field does.
+const WORDS_AFTER: Duration = Duration::from_millis(200);
+/// How far the glass has poured, out of 1, once all of what is behind it has come.
+const BEHIND_BY: f32 = 0.87;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song {
@@ -225,10 +234,12 @@ pub struct View {
     hangs: bool,
     /// The session picker, on a login screen.
     pub pick: Option<Pick>,
-    /// How much of it is still black, as a login screen comes up.
-    dawn: Spring,
-    /// Drops in at once the next time it is aimed, rather than after the bar would have gone.
-    arrives: bool,
+    /// The glass is the boot splash's, on black, until it has all poured.
+    splash: bool,
+    /// How many seconds the square stands still yet.
+    holds: f32,
+    /// How much of what is in the field shows.
+    words: Spring,
 }
 
 impl View {
@@ -273,8 +284,9 @@ impl View {
             sways: false,
             hangs: false,
             pick: None,
-            dawn: Spring::new(0.0, DAWN, 0.002),
-            arrives: false,
+            splash: false,
+            holds: 0.0,
+            words: Spring::new(1.0, CONTENT_IN, 0.002),
             ground,
             portrait,
         }
@@ -312,11 +324,17 @@ impl View {
         let on = shared.entry.on();
         let main = self.main;
         if let Some(pick) = &mut self.pick {
-            pick.show(on && main);
+            let hold = if self.splash {
+                COMES_AFTER
+            } else {
+                Duration::ZERO
+            };
+            pick.show(on && main, hold, now);
         }
         self.fix_pick(&shared.entry);
         let melts = self.melts();
-        let arrives = std::mem::take(&mut self.arrives);
+        self.splash &= on;
+        send(&mut self.words, 1.0, CONTENT_IN, WORDS_AFTER, now);
         let shows = shared.shows();
         let (portrait, ground) = (&self.portrait, &self.ground);
         for flight in &mut self.flights {
@@ -328,7 +346,7 @@ impl View {
             };
             let way = Way {
                 on,
-                hidden: home.shown == 0.0 && !arrives,
+                hidden: home.shown == 0.0,
                 melts,
             };
             flight.aim(place, way, now);
@@ -384,6 +402,9 @@ impl View {
         };
         let way = |(comes, goes)| if on { comes } else { goes };
         let falls = |ways| if on && !melts { FALL } else { way(ways) };
+        if self.splash {
+            send(&mut self.field.size[0], field[2], FALL, Duration::ZERO, now);
+        }
         self.field.aim(
             if main { field } else { home },
             falls(hang::FIELD),
@@ -470,40 +491,46 @@ impl View {
         self.waits = true;
     }
 
-    /// Comes up out of black, as a login screen does: the wallpaper first, then the time, the date
-    /// and the field drop in from above, each from further up so they land together. Nothing drops
-    /// before [`Self::rise`].
+    /// Starts as the square the boot splash leaves on black, with the time coming in on it. Nothing
+    /// pours out of it before [`Self::rise`].
     pub fn arrive(&mut self, shared: &Shared, now: Instant) {
         self.aim(shared, true, now);
         self.settle();
         if let Some(pick) = &mut self.pick {
-            pick.show(false);
+            pick.show(false, Duration::ZERO, now);
         }
-        let k = self.ground.k;
+        let ground = self.ground;
+        let k = ground.k;
         for flight in &mut self.flights {
-            let above = match flight.item {
-                Item::Clock => ARRIVES[0],
-                Item::Date => ARRIVES[1],
-                _ => 0.0,
-            };
             let place = flight.place();
-            flight.put(Place {
-                at: (place.at.0, place.at.1 - above * k),
-                shown: 0.0,
-                ..place
-            });
+            let (at, by) = match flight.item {
+                Item::Clock => (ground.middle(800.0, SQUARE_CLOCK.0), SQUARE_CLOCK.1),
+                Item::Date => (ground.middle(800.0, SQUARE_DATE.0), SQUARE_DATE.1),
+                _ => (place.at, place.by),
+            };
+            flight.put(Place { at, by, shown: 0.0 });
+            if flight.item == Item::Clock {
+                flight.appear();
+            }
         }
+        let (y, wide) = SQUARE_FIELD;
         self.field.shown.reset(0.0);
-        self.field.y.put(self.field.y.to() - ARRIVES[2] * k);
-        let [clock, date] = [Item::Clock, Item::Date].map(|item| self.flight(item).y.at());
-        self.gap.reset(date - clock);
-        self.drop.reset(self.field.y.at() - date);
+        self.field.y.put(ground.middle(800.0, y).1);
+        self.field.size[0].reset(wide * k);
+        self.words.reset(0.0);
+        let [left, top, right, foot] = SQUARE;
+        let (left, top) = ground.middle(left, top);
+        let (right, foot) = ground.middle(right, foot);
+        let square = [left, top, right, foot, SQUARE_ROUND * k];
+        for (spring, value) in self.body.iter_mut().zip(square) {
+            spring.reset(value);
+        }
+        self.pour.reset(0.0);
         self.sways = false;
         self.hangs = false;
         self.waits = true;
-        self.arrives = true;
-        self.dawn.reset(1.0);
-        self.dawn.retarget(0.0, DAWN);
+        self.splash = true;
+        self.holds = SQUARE_HOLDS;
     }
 
     fn flight(&self, item: Item) -> &Flight {
@@ -553,7 +580,7 @@ impl View {
 
     /// Lets the screensaver give way; whether it was still to.
     pub fn rise(&mut self) -> bool {
-        if self.dawn.value() > DAWN_DROPS {
+        if self.holds > 0.0 {
             return false;
         }
         std::mem::take(&mut self.waits)
@@ -569,6 +596,7 @@ impl View {
     }
 
     pub fn advance(&mut self, dt: f32, now: Instant) {
+        self.holds = (self.holds - dt).max(0.0);
         if !self.waits {
             let steps = (dt / STEP).ceil().max(1.0);
             for _ in 0..steps as u32 {
@@ -586,10 +614,12 @@ impl View {
             &mut self.away,
             &mut self.tint,
             &mut self.melt,
-            &mut self.dawn,
+            &mut self.words,
         ]) {
             spring.advance(dt, now);
         }
+        let poured = self.body.iter().chain([&self.pour]).all(Spring::is_settled);
+        self.splash &= self.waits || !poured;
         if let Some(pick) = &mut self.pick {
             pick.advance(dt, now);
         }
@@ -613,7 +643,8 @@ impl View {
             && self.glass.is_settled()
             && self.song.is_settled()
             && self.rest.is_settled()
-            && self.dawn.is_settled()
+            && self.words.is_settled()
+            && self.holds == 0.0
             && self.pick.as_ref().is_none_or(Pick::is_settled)
     }
 
@@ -639,6 +670,11 @@ impl View {
             std::array::from_fn(|index| self.body[index].value() * scale);
         let [r, g, b] = crate::math::rgb(BASE);
         let portrait = &self.portrait;
+        let blur = settings.blur * self.ground.k;
+        let splash = self.splash.then(|| Splash {
+            behind: smooth(0.0, BEHIND_BY, p),
+            unit: self.ground.k * scale,
+        });
         Sheet {
             body: [x, y, (right - x).max(1.0), (foot - y).max(1.0)],
             drops: portrait
@@ -646,7 +682,14 @@ impl View {
                 .iter()
                 .map(|drop| drop.map(|side| side * scale))
                 .collect(),
-            corner: (radius, mix(portrait.corner.1, 4.0, p)),
+            corner: (
+                radius,
+                if self.splash {
+                    2.0
+                } else {
+                    mix(portrait.corner.1, 4.0, p)
+                },
+            ),
             tint: self.tint.value().clamp(0.0, 1.0),
             color: [r, g, b],
             present: if portrait.shown {
@@ -654,13 +697,18 @@ impl View {
             } else {
                 smooth(0.0, 0.1, p)
             },
-            blur: mix(BAR_BLUR, settings.blur * self.ground.k, p) * scale,
+            blur: if self.splash {
+                blur
+            } else {
+                mix(BAR_BLUR, blur, p)
+            } * scale,
             own: smooth(0.0, 0.15, p),
             border: (
                 portrait.border,
                 paint(SURFACE1, f32::from(SURFACE_BORDER_ALPHA) / 255.0),
             ),
             shadow: portrait.shadow,
+            splash,
         }
     }
 
@@ -674,16 +722,6 @@ impl View {
     ) {
         let p = self.pour.value().clamp(0.0, 1.0);
         let k = self.ground.k;
-        let dark = self.dawn.value().clamp(0.0, 1.0);
-        if dark > 0.002 {
-            let (width, height) = self.ground.size;
-            out.push(Sprite::shape(
-                [0.0, 0.0, width, height],
-                paint(0, dark),
-                0.0,
-                2.0,
-            ));
-        }
         if self.portrait.shown {
             self.rest.draw(p, painter, gpu, out);
         }
@@ -697,7 +735,7 @@ impl View {
             scale,
             out,
         };
-        if self.main && shared.entry.on() {
+        if self.main && shared.entry.on() && !self.waits {
             let says = shared.entry.says(now);
             self.wide = field::width_for(says.as_deref(), k, &mut pen);
             let [width, _] = &mut self.field.size;
@@ -721,7 +759,7 @@ impl View {
         shared.field.draw(
             self.field.middle(),
             self.field.size(),
-            (strength, grace),
+            (strength, self.words.value().clamp(0.0, 1.0), grace),
             (k, now),
             hover,
             &mut pen,
@@ -729,10 +767,12 @@ impl View {
         for index in 0..self.flights.len() {
             self.draw_item(index, shared, (p, now), &mut pen);
         }
-        if self.main
-            && let Some(pick) = &mut self.pick
-        {
-            pick.draw(1.0, &self.ground, &mut pen);
+        if self.main {
+            let (_, middle) = self.ground.bottom_left(pick::AT.0, pick::AT.1);
+            let shown = self.inside(middle, pick::CHIP_H * k);
+            if let Some(pick) = &mut self.pick {
+                pick.draw(shown, &self.ground, &mut pen);
+            }
         }
     }
 
@@ -781,6 +821,8 @@ impl View {
             Item::Clock | Item::Date => {
                 let time = item == Item::Clock;
                 let melted = self.melted();
+                // The splash has no bar for them to have been shorter in.
+                let p = if self.splash { 1.0 } else { p };
                 let mut show = |spot, shade| {
                     let style = (size, bar_weight);
                     if time {

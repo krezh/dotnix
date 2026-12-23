@@ -22,7 +22,7 @@ use super::{
     decode::{Decoder, Key, Source},
     faces::spare,
     panel::{Before, Change, Fading, Laid, Slot, Turning},
-    renderer::{Gpu, Sprite, atlas_side},
+    renderer::{Gpu, MOST_ATLAS, Sprite, atlas_side},
     shapes::Shapes,
     wrap::{along, row_starts, shortened_line, shortened_rows},
 };
@@ -31,7 +31,7 @@ use crate::{
     drawing::{Drawing, Shape},
     icons,
     panel::SharedString,
-    picture::{Frame, Live, Picture},
+    picture::{self, Frame, Live, Picture},
     theme::{ACCENT, FONT, SURFACE1},
 };
 
@@ -106,10 +106,9 @@ struct Shelves {
 }
 
 impl Shelves {
-    /// Whether something this big fits even in an empty atlas.
+    /// Whether something this big fits in an empty atlas once that has grown.
     fn fits(w: u32, h: u32) -> bool {
-        let side = atlas_side();
-        w < side && h < side
+        w < MOST_ATLAS && h < MOST_ATLAS
     }
 
     fn place(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -119,7 +118,7 @@ impl Shelves {
             self.y += self.row + 1;
             self.row = 0;
         }
-        if self.y + h >= side {
+        if w >= side || self.y + h >= side {
             return None;
         }
         let spot = (self.x, self.y);
@@ -386,7 +385,9 @@ fn rich_row(glyphs: &[LayoutGlyph], baseline: f32) -> RichRow {
 
 /// Straight colors as the sprites blend them.
 fn premultiplied(rgba: &[u8]) -> Vec<u8> {
-    rgba.chunks_exact(4)
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|pixel| {
             let alpha = u16::from(pixel[3]);
             let scaled = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
@@ -489,7 +490,7 @@ fn framed(image: &image::RgbaImage, (width, height): (u32, u32), framing: Framin
             .0
             .map(f32::from)
     };
-    for (index, pixel) in out.chunks_exact_mut(4).enumerate() {
+    for (index, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (x, y) = (
             (index as u32 % width) as f32 + 0.5,
             (index as u32 / width) as f32 + 0.5,
@@ -519,6 +520,8 @@ fn framed(image: &image::RgbaImage, (width, height): (u32, u32), framing: Framin
     out
 }
 
+const THINNEST: f32 = 1.0 / 4096.0;
+
 fn path_of(points: &[(f32, f32)], close: bool, scale: f32) -> Option<tiny_skia::Path> {
     let (first, rest) = points.split_first()?;
     let mut path = tiny_skia::PathBuilder::new();
@@ -530,6 +533,11 @@ fn path_of(points: &[(f32, f32)], close: bool, scale: f32) -> Option<tiny_skia::
         path.close();
     }
     path.finish()
+}
+
+fn has_inside(path: &tiny_skia::Path) -> bool {
+    let bounds = path.bounds();
+    bounds.width() > THINNEST && bounds.height() > THINNEST
 }
 
 fn paint_of([r, g, b, a]: [f32; 4]) -> tiny_skia::Paint<'static> {
@@ -1504,7 +1512,11 @@ impl Painter {
         let entry = match picture {
             Picture::File(path) => {
                 let key = (
-                    format!("{}-{framing:?}", path.to_string_lossy()),
+                    format!(
+                        "{}-{:?}-{framing:?}",
+                        path.to_string_lossy(),
+                        picture::stamp(path)
+                    ),
                     size.0,
                     size.1,
                 );
@@ -1578,25 +1590,30 @@ impl Painter {
         let mut pixmap = None;
         for shape in &drawing.shapes {
             match shape {
-                Shape::Circle {
-                    left,
-                    top,
-                    size,
+                Shape::Line {
+                    from,
+                    to,
+                    width,
                     color,
+                    opacity,
                 } => {
-                    let color = crate::math::color(*color);
-                    out.push(Sprite::shape(
-                        [x + left, y + top, *size, *size],
-                        color,
-                        *size,
-                        2.0,
-                    ));
+                    let placed = |(across, down): (f32, f32)| (x + across, y + down);
+                    out.push(
+                        Sprite::line(
+                            placed(*from),
+                            placed(*to),
+                            *width,
+                            crate::math::color(*color),
+                        )
+                        .faded(*opacity),
+                    );
                 }
                 Shape::Fill { points, color } => {
                     let target = pixmap.get_or_insert_with(|| tiny_skia::Pixmap::new(side, side));
-                    if let (Some(target), Some(path)) =
-                        (target.as_mut(), path_of(points, true, scale))
-                    {
+                    if let (Some(target), Some(path)) = (
+                        target.as_mut(),
+                        path_of(points, true, scale).filter(has_inside),
+                    ) {
                         target.fill_path(
                             &path,
                             &paint_of(*color),

@@ -74,15 +74,15 @@ use crate::{
     bar, before_sleep, compositor,
     config::{Config, Startup},
     control::{Asked, Control, Reply, Report, Row},
-    features::{self, AnyLocal, Arrivals, Features, Frontend},
+    features::{self, AnyFeature, AnyLocal, Arrivals, Features, Frontend},
     glyphs::Glyphs,
     icons,
     key::{Key, Modifier},
     logging,
     portrait::{self, Sitting},
     profile,
-    reload::Loaded,
-    stage::{COLLAPSED_H, Grab, Panel, SURFACE_H, SURFACE_W, Stage, report},
+    reload::{self, Loaded},
+    stage::{COLLAPSED_H, Grab, Mode, Panel, SURFACE_H, SURFACE_W, Stage, report},
     wm::Snapshot,
 };
 
@@ -223,6 +223,7 @@ impl App {
         };
         if let Err(error) = result {
             error!("{error}");
+            island.turn.missed(Instant::now());
         }
     }
 
@@ -249,6 +250,11 @@ impl App {
                 self.islands
                     .iter()
                     .position(|island| island.output == *held)
+            })
+            .or_else(|| {
+                self.islands.iter().position(
+                    |island| matches!(island.stage.mode, Mode::Open(panel) if panel != Panel::Popups),
+                )
             })
             .or_else(|| {
                 let focused = focused?;
@@ -437,9 +443,10 @@ impl App {
     fn reload(&mut self) -> Result<Report, String> {
         let config = self.loaded.source.load()?;
         if let Some(level) = self.loaded.new_log_level(&config) {
-            logging::set(level).map_err(|error| format!("[log] level: {error}"))?;
+            logging::configure(level).map_err(|error| format!("[log] level: {error}"))?;
         }
         self.apply(config);
+        reload::tell(&[]);
         info!("config reloaded");
         Ok(report::reloaded())
     }
@@ -482,7 +489,7 @@ impl App {
     }
 
     /// Starts the features the config needs that are not running yet and stops those it no longer
-    /// needs, and has live levels measured only while something shows them.
+    /// needs.
     fn run_features(&mut self) {
         let layout = &self.config.layout;
         let fitted = features::fit(
@@ -498,12 +505,20 @@ impl App {
             }
             self.features.changed();
         }
-        let glow = self.config.look.glow > 0.0;
         for feature in self.features.iter() {
-            let live = feature.live_widgets();
-            let shown = live.iter().any(|widget| layout.shows(widget));
-            feature.want_live(shown || (glow && !live.is_empty()));
+            self.measure_live(feature);
         }
+    }
+
+    fn measure_live(&self, feature: &dyn AnyFeature) {
+        let glows = self.config.look.glow > 0.0 && feature.glow().is_some();
+        let shown = || {
+            feature
+                .live_widgets()
+                .iter()
+                .any(|widget| self.config.layout.shows(widget) && feature.present(widget, None))
+        };
+        feature.want_live(glows || shown());
     }
 
     fn sync_before_sleep(&mut self) {
@@ -557,7 +572,6 @@ impl App {
                 }),
             Control::Status => Ok(report::status(self.workspaces.as_ref(), &self.features).into()),
             Control::Reload => self.reload().map(Reply::from),
-            Control::Log(_) => Ok(Report::default().into()),
         };
         match reply {
             Ok(Reply::Now(report)) => {
@@ -637,6 +651,9 @@ impl Frontend for App {
 
     fn changed(&mut self, name: &'static str) {
         self.features.changed();
+        if let Some(feature) = self.features.get(name) {
+            self.measure_live(feature);
+        }
         if self.followed {
             let _ = self.changes.unbounded_send(name);
         }
@@ -770,6 +787,7 @@ impl OutputHandler for App {
         output: wl_output::WlOutput,
     ) {
         self.islands.retain(|island| island.output != output);
+        self.new_outputs.retain(|new| *new != output);
     }
 }
 
@@ -864,6 +882,7 @@ impl SeatHandler for App {
             }
             self.cursor_at = None;
             pointer.release();
+            self.islands.iter_mut().for_each(Island::pointer_left);
         }
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
@@ -1168,7 +1187,9 @@ pub fn run(
             app.open(&qh, output);
         }
         for index in 0..app.islands.len() {
-            if app.islands[index].configured && !app.islands[index].has_surface() {
+            let island = &app.islands[index];
+            let waits = island.turn.again().is_some_and(|at| at > Instant::now());
+            if island.configured && !island.has_surface() && !waits {
                 app.start_drawing(index);
             }
         }
@@ -1280,6 +1301,7 @@ pub fn run(
             for island in &mut app.islands {
                 island.clear_surface();
                 island.forget_atlas();
+                island.turn.unseen();
             }
             app.painter.empty();
             app.gpu = None;

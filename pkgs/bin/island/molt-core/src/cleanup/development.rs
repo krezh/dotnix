@@ -4,9 +4,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::Freed;
 use super::filesystem::{clean_group, home, inside_home, items_for_paths};
 use super::model::{CleanupGroup, CleanupKind};
+use super::run::Freed;
 
 pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
     let Some(home) = home() else {
@@ -81,7 +81,16 @@ pub fn clean(
     freed: &Freed,
 ) -> Result<u64, String> {
     let home = home().ok_or("HOME is unavailable")?;
-    clean_group(group, &|path| inside_home(path, &home), cancellation, freed)
+    clean_group(
+        group,
+        &|path| inside_home(path, &home) && removable(path, &home),
+        cancellation,
+        freed,
+    )
+}
+
+fn removable(path: &Path, home: &Path) -> bool {
+    !skip_directory(path, home) && (artifact_kind(path).is_some() || is_nix_result(path))
 }
 
 fn artifact_kind(path: &Path) -> Option<&'static str> {
@@ -120,31 +129,15 @@ fn skip_directory(path: &Path, home: &Path) -> bool {
     let Some(first) = relative.components().next() else {
         return false;
     };
-    matches!(
-        first.as_os_str().to_str(),
-        Some(
-            ".bun"
-                | ".cache"
-                | ".cargo"
-                | ".config"
-                | ".gradle"
-                | ".local"
-                | ".m2"
-                | ".mozilla"
-                | ".nix-defexpr"
-                | ".rustup"
-                | ".steam"
-                | ".var"
-                | "Downloads"
-                | "Games"
-                | "Music"
-                | "Pictures"
-                | "Videos"
+    first.as_os_str().as_encoded_bytes().starts_with(b".")
+        || matches!(
+            first.as_os_str().to_str(),
+            Some("Downloads" | "Games" | "Music" | "Pictures" | "Videos")
         )
-    ) || matches!(
-        path.file_name().and_then(OsStr::to_str),
-        Some(".git" | ".jj" | ".svn")
-    )
+        || matches!(
+            path.file_name().and_then(OsStr::to_str),
+            Some(".git" | ".jj" | ".svn")
+        )
 }
 
 fn project_label(kind: &str, artifact: &Path, home: &Path) -> String {
@@ -162,17 +155,5 @@ fn has_any(directory: &Path, names: &[&str]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_only_manifest_backed_artifacts() {
-        let root = std::env::temp_dir().join(format!("molt-artifact-test-{}", std::process::id()));
-        let project = root.join("project");
-        fs::create_dir_all(project.join("target")).unwrap();
-        fs::write(project.join("Cargo.toml"), "[package]").unwrap();
-        assert_eq!(artifact_kind(&project.join("target")), Some("Rust target"));
-        assert_eq!(artifact_kind(&root.join("target")), None);
-        let _ = fs::remove_dir_all(root);
-    }
-}
+#[path = "development_test.rs"]
+mod tests;

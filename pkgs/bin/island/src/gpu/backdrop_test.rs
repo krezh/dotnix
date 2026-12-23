@@ -30,6 +30,7 @@ fn the_glass_is_told_as_much_however_many_drops_there_are() {
                 own: 0.0,
                 border: (0.0, [0.0; 4]),
                 shadow: 0.0,
+                splash: None,
             },
             flow: None,
             before: 0.0,

@@ -8,6 +8,7 @@ _: {
         settings = {
           flakeDir = "/home/${config.var.username}/dotnix";
           nixosFlake = config.networking.hostName;
+          cleanup.keepCaches = [ "memini" ];
         };
       };
     };

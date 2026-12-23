@@ -32,7 +32,7 @@ use crate::{
 
 const LIST_W: f32 = 470.0;
 /// The field, the categories and the space under them, over the list.
-const OVER_LIST: f32 = 34.0 + 10.0 + 40.0 + 10.0;
+const OVER_LIST: f32 = 36.0 + 10.0 + 40.0 + 10.0;
 /// The note over the field, and the space under it.
 const NOTE_H: f32 = 16.0 + 12.0;
 
@@ -183,7 +183,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
     let Some(screen) = &state.search else {
         return (
             views(None, Some(back), p),
-            vec![Block::note("Opening Search…")],
+            super::parts::reading("molt-search", "Opening Search…", p),
         );
     };
     let shown = present::view(screen);
@@ -232,6 +232,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             match &shown.detail {
                 Some(picked) => detail(picked, p),
                 None => vec![Block::Empty(EmptyView {
+                    min_width: None,
                     tint: None,
                     glyph: p.glyph("molt-search"),
                     title: "Nothing selected".into(),
@@ -250,7 +251,8 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
         glyph: p.glyph("molt-search"),
         query: shown.query.clone().into(),
         placeholder: shown.placeholder.into(),
-        empty: shown.status.clone().into(),
+        empty: EmptyView::new(p.glyph("molt-search"), shown.status.clone(), ""),
+        unmatched: "Try fewer letters, or other words.".into(),
         filters: Some(Filters {
             tabs: shown
                 .scopes

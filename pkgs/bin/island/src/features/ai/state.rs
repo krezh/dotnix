@@ -48,6 +48,8 @@ pub struct Limit {
     /// How much of the window is expected to be used by its reset, by the forecast.
     #[serde(skip)]
     pub(super) expected: Option<f64>,
+    #[serde(skip)]
+    pub(super) live_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -115,6 +117,18 @@ impl Provider {
                 .credits
                 .as_ref()
                 .is_none_or(|credits| credits.count == 0)
+    }
+
+    pub(super) fn freshness_of(&self, limit: &Limit) -> Freshness {
+        if limit.live_at.is_some() {
+            Freshness::Fresh
+        } else {
+            self.freshness
+        }
+    }
+
+    pub(super) fn read_at(&self, limit: &Limit) -> i64 {
+        limit.live_at.unwrap_or(self.fetched_at)
     }
 
     pub(super) fn severity(&self) -> Severity {

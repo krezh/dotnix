@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::session::{Answer, Ask, Request};
+use super::session::{Answer, Ask, LineKind, LiveLine, Request};
 use crate::features::ai::{
     Ai, mascot,
     providers::harness,
@@ -13,6 +13,7 @@ use crate::features::ai::{
 use crate::{
     components::{
         card::{Look, Motion},
+        code::Scroll,
         item,
     },
     features::PanelCx,
@@ -20,7 +21,7 @@ use crate::{
         Block, ButtonRow, Code, CodeLine, CodeMotion, Countdown, FrameView, IconButton, Item, Lead,
         Mark, Text, Tone, Trail,
     },
-    theme::{ACCENT, OVERLAY2, PEACH, SUBTEXT1},
+    theme::{ACCENT, CRITICAL, GREEN, OVERLAY2, PEACH, SUBTEXT1},
     time,
 };
 
@@ -31,6 +32,7 @@ const LEAD: f32 = 36.0;
 const JELLY_LEAD: f32 = 52.0;
 /// The check box or radio dot before each option.
 const CHOICE: f32 = 20.0;
+const SUBJECT_H: f32 = 240.0;
 
 /// The lead's side, which the text and buttons under the title line up past.
 fn lead(view: &View) -> f32 {
@@ -118,6 +120,18 @@ fn buttons(buttons: Vec<IconButton>, lead: f32) -> Block {
     })
 }
 
+fn subject_line(line: &LiveLine) -> CodeLine {
+    CodeLine {
+        number: line.number,
+        text: line.text.clone().into(),
+        color: match line.kind {
+            LineKind::Same => None,
+            LineKind::Added => Some((GREEN, true)),
+            LineKind::Removed => Some((CRITICAL, true)),
+        },
+    }
+}
+
 fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
     let Ask::Permission {
         subject,
@@ -129,7 +143,13 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
         return Vec::new();
     };
     let id = request.id;
-    let answer = |answer: Answer| p.call::<Ai>(move |ai| ai.answer(id, answer.clone()));
+    let answer = |answer: Answer| {
+        p.on_local::<Ai>(move |ai, view| {
+            if view.steady() {
+                ai.answer(id, answer.clone());
+            }
+        })
+    };
     let always = suggestion.as_ref().and_then(always);
     let mut row = vec![IconButton::text("Deny", false, answer(Answer::Deny))];
     if always.is_some() {
@@ -140,14 +160,21 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
         ));
     }
     row.push(IconButton::text("Allow", true, answer(Answer::Allow)));
-    let mut under = vec![Block::Code(Code {
-        heading: None,
-        lines: vec![CodeLine::plain(subject.clone())],
-        wrap: true,
-        copy: None,
-        motion: CodeMotion::Still,
-        scroll: None,
-    })];
+    let mut under = Vec::new();
+    if !subject.is_empty() {
+        under.push(Block::Code(Code {
+            heading: None,
+            lines: subject.iter().map(subject_line).collect(),
+            wrap: true,
+            copy: None,
+            motion: CodeMotion::Still,
+            scroll: Some(Scroll {
+                key: format!("{at}-subject").into(),
+                height: SUBJECT_H,
+                follows: false,
+            }),
+        }));
+    }
     under.push(Block::Text(Text {
         min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
         ..Text::new(Tone::Caption(OVERLAY2), reason.clone())
@@ -250,7 +277,7 @@ fn question_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) ->
     let next = if last {
         let send = p.on_local::<Ai>(move |ai, view| {
             let picks = view.picks(id);
-            if picks.chosen.iter().all(Vec::is_empty) {
+            if picks.chosen.iter().all(Vec::is_empty) || !view.steady() {
                 return;
             }
             let picked = labels
@@ -283,7 +310,11 @@ fn question_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) ->
     let terminal = IconButton::text(
         "Reply in terminal",
         false,
-        p.call::<Ai>(move |ai| ai.answer(id, Answer::Terminal)),
+        p.on_local::<Ai>(move |ai, view| {
+            if view.steady() {
+                ai.answer(id, Answer::Terminal);
+            }
+        }),
     );
     vec![
         Block::Item(item_for(request, at, step, view), under),

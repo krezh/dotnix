@@ -110,7 +110,7 @@ fn one(bind: Keybind) -> Entry {
         "{} {} {}",
         name.to_lowercase(),
         action.to_lowercase(),
-        keys::words(&keys, &[bind.key.clone()])
+        keys::words(&keys, std::slice::from_ref(&bind.key))
     );
     Entry {
         group: group(&bind),

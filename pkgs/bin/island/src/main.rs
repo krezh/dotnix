@@ -34,6 +34,7 @@ mod markdown;
 mod math;
 mod menu;
 mod merge;
+mod online;
 mod only;
 mod palette;
 mod panel;
@@ -178,7 +179,7 @@ fn main() {
         }
         Some("logs") => {
             args.next();
-            logging::logs(args.collect());
+            std::process::exit(logging::logs(args.collect()));
         }
         Some(word) => {
             if let Some(client) = features::client(word) {
@@ -210,19 +211,19 @@ fn main() {
         "starting"
     );
 
-    let settings = match source.load() {
-        Ok(settings) => settings,
-        Err(error) => {
-            error!("cannot load the config: {error}");
-            std::process::exit(2);
-        }
-    };
+    let (settings, mistakes) = source.salvage();
+    for mistake in &mistakes {
+        error!("cannot load all of the config: {mistake}");
+    }
+    if !mistakes.is_empty() {
+        reload::tell(&mistakes);
+    }
     if let Some(path) = source.path.clone().or_else(config::default_path) {
         info!(path = %path.display(), "config loaded");
     }
     if !source.logs_from_env
         && settings.log.level != logging::DEFAULT
-        && let Err(error) = logging::set(&settings.log.level)
+        && let Err(error) = logging::configure(&settings.log.level)
     {
         warn!(spec = settings.log.level, "ignoring [log] level: {error}");
     }

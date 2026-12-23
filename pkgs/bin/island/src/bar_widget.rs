@@ -186,6 +186,8 @@ pub struct BarWidget {
     pub holds_press: bool,
     /// Shown in a droplet of its own split off the bar, rather than in the bar.
     pub droplet: bool,
+    /// The line round its droplet's edge, and how strong it is from 0 to 1.
+    pub rim: Option<(u32, f32)>,
     /// What its droplet shows while it rests over a fullscreen window; empty, its leading mark.
     pub rest: Vec<Part>,
     /// What it says, so its droplet resting there opens again when it changes; by default, its
@@ -220,6 +222,7 @@ impl BarWidget {
             on_scroll: None,
             holds_press: false,
             droplet: false,
+            rim: None,
             rest: Vec::new(),
             says: None,
             mark: None,
@@ -342,6 +345,11 @@ impl BarWidget {
 
     pub fn droplet(mut self) -> Self {
         self.droplet = true;
+        self
+    }
+
+    pub fn rim(mut self, color: u32, strength: f32) -> Self {
+        self.rim = (strength > 0.0).then_some((color, strength));
         self
     }
 

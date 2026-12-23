@@ -24,6 +24,7 @@ use crate::{
 /// How often what the charts show is measured, while the panel is open.
 pub(super) const SAMPLE_EVERY: Duration = chart::SAMPLE_EVERY;
 pub(super) const PROBE_EVERY: Duration = chart::SAMPLE_EVERY;
+const COUNT_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// How far a history sampled `every` so often has scrolled since it last grew, 0 to 1, so its
 /// chart slides on the history's own clock.
@@ -69,8 +70,8 @@ pub(super) enum Request {
     Watch,
     /// Time to measure what the charts show, while the panel is open.
     Sample,
-    /// A new day began, so the day's data used is written down.
-    Midnight,
+    /// The data used is written down: now and then, and as each day begins.
+    Count,
     /// Something may have moved on without a signal saying so, such as a join that timed out.
     Refresh,
     /// The settings changed, so what is probed may have.
@@ -93,7 +94,7 @@ impl std::fmt::Debug for Request {
             Self::Vpn(name, on) => formatter.debug_tuple("Vpn").field(name).field(on).finish(),
             Self::Watch => formatter.write_str("Watch"),
             Self::Sample => formatter.write_str("Sample"),
-            Self::Midnight => formatter.write_str("Midnight"),
+            Self::Count => formatter.write_str("Count"),
             Self::Refresh => formatter.write_str("Refresh"),
             Self::Reloaded => formatter.write_str("Reloaded"),
         }
@@ -134,14 +135,13 @@ fn sampler(watched: &Watchers, requests: &UnboundedSender<Request>) {
     }
 }
 
-/// Wakes the worker as each day begins.
-fn midnight(requests: &UnboundedSender<Request>) {
+/// Has the worker count the data used, so little of it is lost when the machine turns off.
+fn count(requests: &UnboundedSender<Request>) {
     let (wake, woken) = std::sync::mpsc::channel();
     let waker = wake.clone();
     resume::listen(move || {
         let _ = waker.send(());
     });
-    let mut day = Local::now().date_naive();
     loop {
         let now = Local::now();
         let next = now
@@ -152,13 +152,9 @@ fn midnight(requests: &UnboundedSender<Request>) {
         let wait = next.map_or(Duration::from_secs(3600), |next| {
             (next - now).to_std().unwrap_or(Duration::from_secs(60))
         });
-        let _ = woken.recv_timeout(wait);
-        let today = Local::now().date_naive();
-        if today != day {
-            day = today;
-            if requests.unbounded_send(Request::Midnight).is_err() {
-                return;
-            }
+        let _ = woken.recv_timeout(wait.min(COUNT_EVERY));
+        if requests.unbounded_send(Request::Count).is_err() {
+            return;
         }
     }
 }
@@ -187,7 +183,7 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Setti
                 settings = now;
             }
             let (gateway_address, dns_address, round) = {
-                let probes = lock(&probes);
+                let probes = lock(probes);
                 (probes.gateway_address, probes.dns_address, probes.round)
             };
             let (to_gateway, to_internet) = (sequence.wrapping_add(1), sequence.wrapping_add(2));
@@ -217,7 +213,7 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Setti
                 continue;
             }
             {
-                let mut probes = lock(&probes);
+                let mut probes = lock(probes);
                 probes.round += 1;
                 probes.gateway = gateway;
                 probes.internet = internet;
@@ -258,7 +254,7 @@ impl Network {
         }
         {
             let requests = requests.clone();
-            supervisor::spawn("island-network-midnight", move || midnight(&requests));
+            supervisor::spawn("island-network-count", move || count(&requests));
         }
         let shared = watched.clone();
         let sender = requests.clone();

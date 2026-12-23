@@ -100,7 +100,8 @@ impl Feature for Network {
         let mut rows = Vec::new();
         if state.wifi.is_some() {
             rows.push(wifi_row(state));
-        } else if let Some(wired) = &state.wired {
+        }
+        if let Some(wired) = state.wired.as_ref().filter(|_| state.on_cable()) {
             rows.push(Row::new(
                 "Ethernet",
                 Shown::Text(if wired.active {
@@ -145,6 +146,8 @@ impl Surface for Network {
         ("network-reveal", &["eye"]),
         ("network-conceal", &["eye-off"]),
         ("network-join", &["log-in"]),
+        ("network-route", &["route"]),
+        ("network-listening", &["network"]),
     ];
 
     const KEYBOARD: bool = true;
@@ -185,11 +188,10 @@ impl Surface for Network {
             switches: overview::switches(state, p),
             cards: overview::cards(state, p),
             warnings: overview::warnings(state, p),
-            ..Dashboard::default()
         }
     }
 
-    fn key(&self, _: &State, view: &mut View, keystroke: &Key) -> Outcome {
+    fn key(&self, state: &State, view: &mut View, keystroke: &Key) -> Outcome {
         let Some(prompt) = &mut view.prompt else {
             return if keystroke.name == "escape" {
                 Outcome::Close
@@ -199,8 +201,9 @@ impl Surface for Network {
         };
         match input::edit(&mut prompt.text, keystroke) {
             Edit::Cancel => view.prompt = None,
-            Edit::Send => view.submit(self),
-            Edit::Changed | Edit::Ignored => {}
+            Edit::Send if !state.is_joining(&prompt.ssid) => view.submit(self),
+            Edit::Changed => prompt.typed = true,
+            Edit::Send | Edit::Ignored => {}
         }
         Outcome::Open
     }

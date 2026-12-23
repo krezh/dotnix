@@ -22,8 +22,10 @@ pub enum Heard {
     Island(Vec<Awake>),
     /// logind asks for the session to be locked, as `loginctl lock-session` does.
     LockAsked,
-    /// The machine woke from sleep.
+    /// The machine woke from sleep, which may be without anyone touching it.
     Woke,
+    SuspendRefused,
+    Answering,
     Settings(Settings),
 }
 
@@ -125,12 +127,15 @@ impl Plan {
                 self.rearm(was)
             }
             Heard::LockAsked if self.minding => vec![Do::Lock],
-            Heard::LockAsked => Vec::new(),
+            Heard::LockAsked | Heard::Answering => Vec::new(),
             Heard::Woke if !self.minding => self.screens_on(),
             Heard::Woke => {
                 self.screens_off = false;
-                vec![Do::ScreensOn]
+                let mut done = vec![Do::ScreensOn];
+                done.extend(self.start());
+                done
             }
+            Heard::SuspendRefused => self.start(),
         }
     }
 

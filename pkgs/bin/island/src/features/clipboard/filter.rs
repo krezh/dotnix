@@ -53,17 +53,41 @@ impl Filter {
         }
     }
 
-    /// Shown when it keeps nothing and nothing is typed; `None` for the whole history.
-    pub(super) fn empty(self) -> Option<&'static str> {
+    /// Shown when it keeps nothing and nothing is typed: a glyph, a title and a line under it.
+    pub(super) fn empty(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Filter::All => None,
-            Filter::Pinned => Some("Nothing pinned yet"),
-            Filter::Text => Some("No text yet"),
-            Filter::Links => Some("No links yet"),
-            Filter::Code => Some("No code yet"),
-            Filter::Colors => Some("No colors yet"),
-            Filter::Images => Some("No images yet"),
-            Filter::Files => Some("No files yet"),
+            Filter::All => (
+                "clipboard",
+                "Nothing copied yet",
+                "What you copy shows here.",
+            ),
+            Filter::Pinned => (
+                "clipboard-pin",
+                "Nothing pinned yet",
+                "What you pin is kept here.",
+            ),
+            Filter::Text => ("clipboard-text", "No text yet", "Text you copy shows here."),
+            Filter::Links => (
+                "clipboard-link",
+                "No links yet",
+                "Links you copy show here.",
+            ),
+            Filter::Code => ("clipboard-code", "No code yet", "Code you copy shows here."),
+            Filter::Colors => (
+                "clipboard-color",
+                "No colors yet",
+                "Colors you copy show here.",
+            ),
+            Filter::Images => (
+                "clipboard-image",
+                "No images yet",
+                "Images you copy show here.",
+            ),
+            Filter::Files => (
+                "clipboard-files",
+                "No files yet",
+                "Files you copy show here.",
+            ),
         }
     }
 }

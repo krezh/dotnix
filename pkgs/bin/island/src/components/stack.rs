@@ -5,10 +5,13 @@
 
 use crate::{
     panel::{Block, EmptyView, FrameView, Place, Placed, SharedString},
-    ui::TIGHT_INSET,
+    ui::{INSET, TIGHT_INSET},
 };
 
-use super::card::{Look, Motion};
+use super::{
+    card::{Look, Motion},
+    empty::PANEL_H,
+};
 
 /// Between one card and the next.
 pub const GAP: f32 = 8.0;
@@ -16,13 +19,13 @@ pub const GAP: f32 = 8.0;
 pub const FOOTER_H: f32 = 18.0;
 /// How tall each edge showing below a front card is, nearest first: one for each card folded
 /// behind it, up to two.
-pub const PEEKS: [f32; 2] = [8.0, 6.0];
-/// How far in from the front card's sides each edge sits, and how strongly it shows, nearest first.
+pub const PEEKS: [f32; 2] = [10.0, 8.0];
+/// How far in from the front card's sides each edge sits, nearest first.
 const PEEK_INSETS: [f32; 2] = [12.0, 26.0];
-const PEEK_OPACITY: [f32; 2] = [1.0, 0.6];
 /// The frame each edge is the bottom of, tall enough for its rounded corners.
 const PEEK_DRAWN: f32 = 40.0;
-const EMPTY_H: f32 = 120.0;
+/// How far a card reaches in under the one sliding off it, behind that one's round corners.
+const UNDER: f32 = 14.0;
 /// Between two lists as they pass: wide enough that the leaving one is past the island's edge
 /// before the spring slows at the end, or its edge lingers in the panel's padding.
 const ACROSS_GAP: f32 = 96.0;
@@ -31,18 +34,23 @@ const ABOVE_H: f32 = 28.0;
 
 pub struct Card {
     pub y: f32,
+    /// Moved this far right, such as one dragged or thrown aside.
+    pub offset: f32,
     pub height: f32,
     pub opacity: f32,
     pub peeks: Option<Peeks>,
+    /// How far right one sliding off it has moved, left when below 0: it shows only where that one
+    /// no longer covers it. `None` with nothing over it.
+    pub covered: Option<f32>,
+    /// On its way out, so the pointer goes through it.
+    pub leaving: bool,
     pub block: Block,
 }
 
 pub struct Peeks {
     pub id: SharedString,
-    pub count: usize,
-    /// How far out they are: 1 while folded, 0 once spread out.
-    pub out: f32,
-    pub opacity: f32,
+    /// How far out each edge is, nearest first: 1 while folded, 0 once spread out.
+    pub out: [f32; PEEKS.len()],
 }
 
 pub struct Note {
@@ -74,6 +82,7 @@ fn place(y: f32, height: f32, opacity: f32) -> Place {
     Place {
         inset: 0.0,
         offset: 0.0,
+        cut: (0.0, 0.0),
         y,
         height,
         opacity,
@@ -83,23 +92,38 @@ fn place(y: f32, height: f32, opacity: f32) -> Place {
     }
 }
 
+/// How much of a card `width` wide is cut from its left and right while one `by` along covers it.
+fn cut(by: f32, width: f32) -> (f32, f32) {
+    let hidden = if by == 0.0 {
+        width
+    } else {
+        (width - by.abs() - UNDER).max(0.0)
+    };
+    if by < 0.0 {
+        (hidden, 0.0)
+    } else {
+        (0.0, hidden)
+    }
+}
+
 /// The edges below a card whose bottom is at `bottom`, nearest first.
 fn peeks(peeks: &Peeks, bottom: f32) -> Vec<(Place, Block)> {
     let mut y = bottom;
     PEEKS
         .iter()
         .zip(PEEK_INSETS)
-        .zip(PEEK_OPACITY)
-        .take(peeks.count)
+        .zip(peeks.out)
         .enumerate()
-        .map(|(index, ((height, inset), strength))| {
-            let height = height * peeks.out;
+        .filter(|(_, (_, out))| *out > 0.001)
+        .map(|(index, ((height, inset), out))| {
+            let height = height * out;
             let at = Place {
                 inset,
                 offset: 0.0,
+                cut: (0.0, 0.0),
                 y,
                 height,
-                opacity: peeks.opacity * strength * peeks.out,
+                opacity: out,
                 from_bottom: false,
                 drawn: Some(PEEK_DRAWN),
                 leaving: false,
@@ -107,7 +131,10 @@ fn peeks(peeks: &Peeks, bottom: f32) -> Vec<(Place, Block)> {
             y += height;
             let frame = FrameView {
                 id: format!("{}-peek-{index}", peeks.id).into(),
-                look: Look::Raised { urgent: false },
+                look: Look::Solid {
+                    urgent: false,
+                    behind: index + 1,
+                },
                 on_click: None,
                 on_hover: None,
                 on_dismiss: None,
@@ -129,25 +156,30 @@ pub fn stack(stack: Stack) -> Block {
         if card.opacity <= 0.001 {
             continue;
         }
-        if let Some(behind) = card.peeks.as_ref().filter(|behind| behind.count > 0)
-            && behind.out > 0.001
-        {
+        if let Some(behind) = &card.peeks {
             blocks.extend(peeks(behind, card.y + card.height));
         }
-        blocks.push((place(card.y, card.height, card.opacity), card.block));
+        let at = Place {
+            offset: card.offset,
+            cut: card.covered.map_or((0.0, 0.0), |by| cut(by, stack.width)),
+            leaving: card.leaving,
+            ..place(card.y, card.height, card.opacity)
+        };
+        blocks.push((at, card.block));
     }
     let empty = stack.empty.is_some();
     if let Some(Empty { view, opacity }) = stack.empty {
         let view = EmptyView {
-            height: Some(EMPTY_H),
+            height: Some(PANEL_H),
             ..view
         };
-        blocks.push((place(0.0, EMPTY_H, opacity), Block::Empty(view)));
+        blocks.push((place(0.0, PANEL_H, opacity), Block::Empty(view)));
     }
     if let Some(footer) = stack.footer.filter(|footer| footer.opacity > 0.001) {
         let at = Place {
             inset: 0.0,
             offset: 0.0,
+            cut: (0.0, 0.0),
             y: TIGHT_INSET,
             height: FOOTER_H,
             opacity: footer.opacity,
@@ -162,7 +194,9 @@ pub fn stack(stack: Stack) -> Block {
         scroll => {
             let (visible, still) = match scroll {
                 Some(scroll) if !empty => (scroll.visible, scroll.still),
-                _ => (EMPTY_H, EMPTY_H),
+                // Those on their way out keep their room until they are clear of it.
+                Some(scroll) => (scroll.visible.max(PANEL_H), scroll.still.max(PANEL_H)),
+                None => (PANEL_H, PANEL_H),
             };
             (stack.height.max(visible), Some(visible), still.max(visible))
         }
@@ -173,6 +207,8 @@ pub fn stack(stack: Stack) -> Block {
         visible,
         still,
         rewind: None,
+        aside: INSET,
+        spill: INSET,
         list: None,
         blocks,
     })
@@ -221,6 +257,8 @@ pub fn across(left: Block, right: Block, at: f32, rightwards: bool) -> Block {
         // Its edges are the coming one's from the start, so they are there as it comes in.
         still: visible.unwrap_or(0.0) + coming_out_of_view,
         rewind,
+        aside: 0.0,
+        spill: INSET,
         list: None,
         blocks: left.blocks,
     })
@@ -247,6 +285,7 @@ pub fn opening(list: Block, above: Vec<Block>, open: f32) -> Vec<Block> {
         let at = Place {
             inset: 0.0,
             offset: 0.0,
+            cut: (0.0, 0.0),
             y: index as f32 * ABOVE_H * open,
             height: ABOVE_H * open,
             opacity: open,

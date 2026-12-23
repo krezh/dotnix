@@ -3,15 +3,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::Freed;
 use super::filesystem::{clean_group, cleanup_root, home, items_for_paths};
 use super::model::{CleanupGroup, CleanupKind};
+use super::run::Freed;
 
-pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
+pub fn scan(cancellation: &AtomicBool, keep: &[String]) -> CleanupGroup {
     let Some(home) = home() else {
         return CleanupGroup::unavailable(CleanupKind::Caches, "HOME is unavailable");
     };
-    let candidates = candidates(&home, &cache_home(&home), cancellation);
+    let candidates = candidates(&home, &cache_home(&home), keep, cancellation);
     let mut items = items_for_paths(candidates, &home, cancellation);
     items.sort_by(|left, right| {
         right
@@ -35,11 +35,12 @@ pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
 /// Removes the group's caches that are still listed as caches now, refusing anything else.
 pub fn clean(
     group: &CleanupGroup,
+    keep: &[String],
     cancellation: &AtomicBool,
     freed: &Freed,
 ) -> Result<u64, String> {
     let home = home().ok_or("HOME is unavailable")?;
-    let listed = candidates(&home, &cache_home(&home), cancellation)
+    let listed = candidates(&home, &cache_home(&home), keep, cancellation)
         .into_iter()
         .map(|(path, _)| path)
         .collect::<HashSet<_>>();
@@ -52,9 +53,14 @@ fn cache_home(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".cache"))
 }
 
-/// Every cache with its label: the entries of the cache directory, when it is safe to clean, then
-/// package managers' and Flatpak apps' caches.
-fn candidates(home: &Path, cache_home: &Path, cancellation: &AtomicBool) -> Vec<(PathBuf, String)> {
+/// Every cache with its label: the entries of the cache directory but those to `keep`, when it is
+/// safe to clean, then package managers' and Flatpak apps' caches.
+fn candidates(
+    home: &Path,
+    cache_home: &Path,
+    keep: &[String],
+    cancellation: &AtomicBool,
+) -> Vec<(PathBuf, String)> {
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
     if cleanup_root(cache_home, home).is_some() {
@@ -65,6 +71,10 @@ fn candidates(home: &Path, cache_home: &Path, cancellation: &AtomicBool) -> Vec<
             &mut seen,
             &mut candidates,
         );
+        candidates.retain(|(path, _)| {
+            path.file_name()
+                .is_none_or(|name| !keep.iter().any(|kept| name == kept.as_str()))
+        });
     }
 
     for (relative, label) in [

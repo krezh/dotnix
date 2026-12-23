@@ -21,8 +21,8 @@ use crate::{
     components::card::{Look, Motion, RAISED_GAP, RAISED_PAD},
     features::PanelCx,
     panel::{
-        Block, Cell, Column, Field, FrameView, HeaderStatus, IconButton, Item, Lead, Mark,
-        SearchView, Split, Stepper, Table, TableRow, Trail, Views, Width,
+        Block, Cell, Column, EmptyView, Field, FrameView, HeaderStatus, IconButton, Item, Lead,
+        Mark, SearchView, Split, Stepper, Table, TableRow, Trail, Views, Width,
     },
     theme::{ACCENT, CRITICAL, GREEN, OVERLAY0, OVERLAY2, PEACH, SUBTEXT1, TEXT, YELLOW},
     ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, HEADING_SIZE, TITLE_SIZE},
@@ -37,7 +37,7 @@ const LISTED: usize = 400;
 const ROW_H: f32 = 28.0;
 /// The figure over the disks, and the line under it.
 const STORAGE_HEAD: f32 = 38.0;
-const FIELD_H: f32 = 34.0;
+const FIELD_H: f32 = 36.0;
 const FIELD_GAP: f32 = 10.0;
 const NOTE_H: f32 = 34.0;
 /// A category's mark in the plan, and its row.
@@ -201,7 +201,8 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
         glyph: p.glyph("molt-search"),
         query: items.query.clone().into(),
         placeholder: items.filter_placeholder.into(),
-        empty: items.empty.unwrap_or_default().into(),
+        empty: EmptyView::new(p.glyph("molt-cleanup"), items.empty.unwrap_or_default(), ""),
+        unmatched: "Try fewer letters, or other words.".into(),
         filters: None,
         rows: Vec::new(),
         pictures: false,
@@ -330,7 +331,6 @@ fn retention(setting: &Retention, view: &View, p: &PanelCx<'_>) -> Block {
             on_focus: setting
                 .enabled
                 .then(|| p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Journals)),
-            folded: None,
         }),
     };
     Block::Frame(
@@ -400,7 +400,7 @@ fn plan(shown: &CleanupView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
     Block::Frame(frame("molt-cleanup-plan".to_owned(), None), blocks)
 }
 
-fn act(shown: &CleanupView, cleaning: bool, p: &PanelCx<'_>) -> IconButton {
+fn act(shown: &CleanupView, phase: Phase, armed: bool, p: &PanelCx<'_>) -> IconButton {
     let action = &shown.action;
     let color = match action.look {
         ActionLook::Primary => Some(ACCENT),
@@ -416,10 +416,10 @@ fn act(shown: &CleanupView, cleaning: bool, p: &PanelCx<'_>) -> IconButton {
         enabled: action.enabled,
         busy: action.busy,
         on_click: p.on_local::<Molt>(move |molt, view: &mut View| {
-            if cleaning {
+            if phase == Phase::Cleaning {
                 view.open(Screen::Home);
             }
-            molt.cleanup(Msg::Act);
+            molt.cleanup(Msg::Act { phase, armed });
         }),
     }
 }
@@ -429,7 +429,7 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
     let Some(screen) = &state.cleanup else {
         return (
             views(None, Some(back), p),
-            vec![Block::note("Inspecting every available cleaner…")],
+            super::parts::reading("molt-cleanup", "Inspecting every available cleaner…", p),
         );
     };
     let shown = present::view(screen, LISTED, &IslandUnits);
@@ -458,7 +458,6 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
     let columns_h = body_h() - storage_h - BLOCK_GAP;
     let (width, _) = Screen::Cleanup.size();
     let items_w = width - 2.0 * crate::ui::INSET - crate::components::card::GAP - PLAN_W;
-    let cleaning = screen.phase == Phase::Cleaning;
     (
         header,
         vec![
@@ -473,7 +472,7 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
                     plan(&shown, columns_h, view, p),
                 ],
             ),
-            row(vec![act(&shown, cleaning, p)], None),
+            row(vec![act(&shown, screen.phase, screen.armed, p)], None),
         ],
     )
 }

@@ -18,13 +18,14 @@ use super::{
 use crate::{
     components::{
         card::{RAISED_GAP, RAISED_PAD},
+        input::Collapsed,
         route::ROUTE_H,
         table::Line,
     },
     features::PanelCx,
     panel::{
-        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
-        IconButton, Item, Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
+        Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, EmptyView, Filters, IconButton,
+        InputView, Item, Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
     },
     theme::{ACCENT, CRITICAL, GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
     time,
@@ -87,14 +88,19 @@ fn changes(
             id: "molt-review-toolbar".into(),
             before: vec![Trail::Strip(tabs)],
             title: "".into(),
-            trail: vec![Trail::Field(Field {
+            trail: vec![Trail::Input(Box::new(InputView {
                 text: shown.query.clone().into(),
                 placeholder: shown.placeholder.into(),
-                width: FILTER_W,
                 focused: view.focus == Focus::Filter,
                 on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Filter)),
-                folded: p.glyph("molt-search"),
-            })],
+                glyph: p.glyph("molt-search"),
+                collapsed: Some(Collapsed {
+                    id: "molt-review-filter".into(),
+                    width: FILTER_W,
+                    on_leave: p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::None),
+                }),
+                ..Default::default()
+            }))],
             ..Default::default()
         },
         Vec::new(),
@@ -194,6 +200,7 @@ fn changes(
     }
     let listed = match shown.empty {
         Some(empty) => vec![Block::Empty(EmptyView {
+            min_width: None,
             tint: None,
             glyph: None,
             title: empty.into(),

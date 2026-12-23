@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     io::{self, BufRead, BufReader},
     os::unix::net::UnixStream,
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -18,6 +19,8 @@ use crate::{
     supervisor::Ended,
     wm::{Client, Keybind, Layer, Monitor, Place, Snapshot, Special, Window, Workspace},
 };
+
+const READ_AGAIN: Duration = Duration::from_millis(500);
 
 #[derive(Deserialize)]
 struct RawMonitor {
@@ -376,8 +379,10 @@ impl Follower<'_> {
             .collect()
     }
 
-    /// Reads what `wanted` asks for, each thing once; whether the workspaces are still wanted.
-    fn catch_up(&mut self, wanted: Wanted) -> bool {
+    /// Reads what `wanted` asks for, each thing once, leaving in it what could not be read; whether
+    /// the workspaces are still wanted.
+    fn catch_up(&mut self, unread: &mut Wanted) -> bool {
+        let wanted = std::mem::take(unread);
         let read = wanted.windows || wanted.workspaces;
         let monitors = if read {
             match query::<Vec<RawMonitor>>("j/monitors") {
@@ -406,17 +411,25 @@ impl Follower<'_> {
         if wanted.share || read {
             self.share_windows();
         }
+        unread.windows = wanted.windows && clients.is_none();
+        unread.workspaces = wanted.workspaces && monitors.is_none();
         match monitors {
-            Some(monitors) if wanted.workspaces => self.publish(monitors, clients.as_deref()),
+            Some(monitors) if wanted.workspaces => {
+                match snapshot(&self.urgent_places(), monitors, clients.as_deref()) {
+                    Ok(current) => self.publish(current),
+                    Err(error) => {
+                        warn!("cannot read the workspaces: {error}");
+                        unread.workspaces = true;
+                        true
+                    }
+                }
+            }
             _ => true,
         }
     }
 
     /// Publishes the workspaces if they changed; whether they are still wanted.
-    fn publish(&mut self, monitors: Vec<RawMonitor>, clients: Option<&[RawClient]>) -> bool {
-        let Ok(mut current) = snapshot(&self.urgent_places(), monitors, clients) else {
-            return true;
-        };
+    fn publish(&mut self, mut current: Snapshot) -> bool {
         let shown: Vec<&str> = current
             .monitors
             .iter()
@@ -507,31 +520,40 @@ fn follow(events: UnixStream, feed: &Feed<Snapshot>) -> Ended {
         urgent: BTreeSet::new(),
         last: Snapshot::default(),
     };
-    let everything = Wanted {
+    let mut wanted = Wanted {
         share: true,
         windows: true,
         workspaces: true,
     };
-    if !follower.catch_up(everything) {
+    if !follower.catch_up(&mut wanted) {
         return Ended::Unwanted;
     }
     info!("following Hyprland's events");
     let mut events = BufReader::new(events);
     let mut line = Vec::new();
-    let mut wanted = Wanted::default();
     loop {
-        line.clear();
+        let again = (wanted.windows || wanted.workspaces).then_some(READ_AGAIN);
+        if let Err(error) = events.get_ref().set_read_timeout(again) {
+            return Ended::Failed(error.to_string());
+        }
         match events.read_until(b'\n', &mut line) {
             Ok(0) => return Ended::Failed("the event socket closed".to_owned()),
             Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if !follower.catch_up(&mut wanted) {
+                    return Ended::Unwanted;
+                }
+                continue;
+            }
             Err(error) => return Ended::Failed(error.to_string()),
         }
         // Window titles in the stream can be any bytes.
         let text = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(&line));
         let (event, data) = text.split_once(">>").unwrap_or((&text, ""));
         follower.event(event, data, &mut wanted);
+        line.clear();
         // A burst, such as the several events of one workspace switch, is read in once it is all in.
-        if events.buffer().is_empty() && !follower.catch_up(std::mem::take(&mut wanted)) {
+        if events.buffer().is_empty() && !follower.catch_up(&mut wanted) {
             return Ended::Unwanted;
         }
     }

@@ -112,8 +112,8 @@ pub struct Question {
 pub enum Ask {
     Permission {
         tool: String,
-        /// What it would run or touch, such as the command.
-        subject: String,
+        /// All it would run or change, such as the command or a diff.
+        subject: Vec<LiveLine>,
         /// Why, when the tool says.
         reason: String,
         /// The first rule Claude Code suggests, as it sent it, for Always.

@@ -9,7 +9,8 @@ use crate::{
         tile::{Drive, Part, Segment, Tile, Volume},
     },
     config,
-    panel::{Block, Header, PanelView, SharedString},
+    features::PanelCx,
+    panel::{Block, EmptyView, Header, PanelView, SharedString},
     panels::{nice_peak, series, tile_meter, titled},
     sys::SysStats,
     theme::{BLUE, GREEN, LAVENDER, MAUVE, PEACH, PINK, RED, SUBTEXT1, TEAL, YELLOW},
@@ -87,17 +88,18 @@ fn cpu_tile(stats: &SysStats, phase: Phase) -> Tile {
     )
 }
 
-fn gpu_tile(stats: &SysStats, phase: Phase) -> Tile {
+fn gpu_tile(stats: &SysStats, phase: Phase, p: &PanelCx<'_>) -> Tile {
     let Some(gpu) = stats.gpu else {
         return titled(
             "tile-gpu",
             1,
             "GPU",
             None,
-            vec![
-                Part::Spacer,
-                Part::Legend(vec![(None, "No GPU found".into())]),
-            ],
+            vec![Part::Empty(EmptyView::new(
+                p.glyph("system-gpu"),
+                "No GPU found",
+                "It shows here once one is found.",
+            ))],
         );
     };
     let legend = [
@@ -228,7 +230,7 @@ fn processes_tile(stats: &SysStats) -> Tile {
     )
 }
 
-fn power_tile(stats: &SysStats, phase: Phase) -> Tile {
+fn power_tile(stats: &SysStats, phase: Phase, p: &PanelCx<'_>) -> Tile {
     const COLORS: [u32; 3] = [YELLOW, TEAL, MAUVE];
     if stats.power.is_empty() {
         return titled(
@@ -236,10 +238,11 @@ fn power_tile(stats: &SysStats, phase: Phase) -> Tile {
             1,
             "Power",
             None,
-            vec![
-                Part::Spacer,
-                Part::Legend(vec![(None, "No power sensors".into())]),
-            ],
+            vec![Part::Empty(EmptyView::new(
+                p.glyph("system-power"),
+                "No power sensors",
+                "They show here once one is found.",
+            ))],
         );
     }
     let peak = nice_peak(stats.power.iter().flat_map(|source| &source.history), 10.0);
@@ -519,7 +522,12 @@ fn temperatures_tile(stats: &SysStats, phase: Phase) -> Tile {
     )
 }
 
-pub fn view(state: &State, settings: &config::System, displays: usize) -> PanelView {
+pub fn view(
+    state: &State,
+    settings: &config::System,
+    displays: usize,
+    p: &PanelCx<'_>,
+) -> PanelView {
     let (stats, phase) = (&*state.stats, state.phase());
     PanelView {
         scroll: false,
@@ -529,10 +537,10 @@ pub fn view(state: &State, settings: &config::System, displays: usize) -> PanelV
                 cpu_tile(stats, phase),
                 memory_tile(stats, phase),
                 processes_tile(stats),
-                power_tile(stats, phase),
+                power_tile(stats, phase, p),
             ],
             vec![
-                gpu_tile(stats, phase),
+                gpu_tile(stats, phase, p),
                 network_tile(stats, phase),
                 storage_tile(stats, settings),
             ],

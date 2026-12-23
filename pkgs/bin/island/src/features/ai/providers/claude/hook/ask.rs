@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::{
     input::{Hook, text},
-    registry,
+    subject::subject,
 };
 use crate::features::ai::sessions::session::{Ask, Question, Request};
 
@@ -40,27 +40,13 @@ pub fn request(hook: &Hook, id: u64, now: i64, expires_at: i64) -> Option<Reques
             input,
             suggestion,
             ..
-        } => {
-            let subject = match tool.as_str() {
-                "Bash" => text(input, "command"),
-                "WebFetch" => text(input, "url"),
-                _ => {
-                    let path = text(input, "file_path");
-                    if path.is_empty() {
-                        registry::describe(tool, input).1
-                    } else {
-                        path
-                    }
-                }
-            };
-            Ask::Permission {
-                tool: tool.clone(),
-                subject,
-                reason: text(input, "description"),
-                suggestion: suggestion.clone(),
-                input: input.clone(),
-            }
-        }
+        } => Ask::Permission {
+            tool: tool.clone(),
+            subject: subject(tool, input),
+            reason: text(input, "description"),
+            suggestion: suggestion.clone(),
+            input: input.clone(),
+        },
         Hook::Questions { input, .. } => {
             let questions = questions(input);
             if questions.is_empty() {

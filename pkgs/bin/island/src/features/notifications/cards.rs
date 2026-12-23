@@ -5,9 +5,9 @@ use std::{
 
 use super::{
     Notifications, State,
-    dots::Dots,
     earlier_list::EarlierList,
     history::Earlier,
+    lines::Lines,
     missed_list::MissedList,
     notification::{Notification, Reason},
     toasts::Toasts,
@@ -91,7 +91,7 @@ pub struct Cards {
     pub(super) missed: MissedList,
     pub(super) earlier: bool,
     pub(super) across: Across,
-    pub(super) dots: Dots,
+    pub(super) lines: Lines,
     pub(super) filter: Filter,
     /// The sources dropdown is open.
     pub(super) picking: bool,
@@ -168,7 +168,7 @@ impl Local for Cards {
         self.toasts.advance(dt, now);
         self.missed.advance(dt, now);
         self.earlier_list.advance(dt, now);
-        self.dots.advance(dt, now);
+        self.lines.advance(dt, now);
         self.troubles.open.advance(dt, now);
     }
 
@@ -177,12 +177,12 @@ impl Local for Cards {
             && self.toasts.is_settled()
             && self.missed.is_settled()
             && self.earlier_list.is_settled()
-            && self.dots.is_settled()
+            && self.lines.is_settled()
             && self.troubles.open.is_settled()
     }
 
     fn popup(&self) -> bool {
-        !self.toasts.is_empty()
+        self.toasts.is_showing()
     }
 
     fn popup_shown(&mut self, shown: bool) {
@@ -223,7 +223,7 @@ pub(super) fn sync(state: &State, cards: &mut Cards, island: &IslandInfo<'_>, an
     cards
         .troubles
         .sync(&state.troubles, animate && island.panel_open);
-    cards.dots.show(state.missed.len(), animate);
+    cards.lines.show(state, animate);
     cards.history = Arc::clone(&state.history);
     if cards.earlier {
         cards.show_earlier(animate && island.panel_open);

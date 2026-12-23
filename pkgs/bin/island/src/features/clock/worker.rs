@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashSet,
-    fs,
+    fs, panic,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -29,7 +29,7 @@ use super::{
     reminders::{self, JOIN, Leads, MAPS, Remind, Reminder},
     runtime::{Clock, Request},
     settings::{DEFAULT_REMINDER_MINUTES, Reminders, Settings},
-    state::{Calendar, Check, Event, Own, Setting, Source, State},
+    state::{Calendar, Check, Event, Fault, Own, Setting, Source, State},
     store::{self, Cached},
 };
 use crate::{
@@ -47,6 +47,11 @@ const BACK_DAYS: i64 = 400;
 const AHEAD_DAYS: i64 = 760;
 /// The first retry after a calendar fails, doubling each time it fails again.
 const RETRY: Duration = Duration::from_secs(60);
+const RETRY_FILE: Duration = Duration::from_secs(2);
+
+fn backoff(first: Duration, failures: u32) -> Duration {
+    first.saturating_mul(1 << failures.saturating_sub(1).min(10))
+}
 /// How long after a file changes it is read, for whatever else changes with it.
 const QUIET: Duration = Duration::from_millis(500);
 /// How often files that are watched are read anyway, as the time laid out moves on.
@@ -55,6 +60,7 @@ const WATCHED: Duration = Duration::from_secs(86_400);
 const MOST_HINT: Duration = Duration::from_secs(86_400);
 /// How long a snoozed reminder waits for its calendar when that is not read yet.
 const WAIT_SECONDS: i64 = 60;
+const READ_AGAIN: Duration = Duration::from_secs(30);
 /// How long after the minute turns the clock moves, so it never shows the minute before.
 const LATE: Duration = Duration::from_millis(5);
 
@@ -75,6 +81,7 @@ pub enum Message {
     Touched(String),
     Pasted(Result<String, String>),
     Woke,
+    Online,
     Reply(Reply),
     /// The settings changed.
     Reloaded,
@@ -303,6 +310,18 @@ fn until_next_minute() -> Duration {
     Duration::from_secs(60).saturating_sub(into) + LATE
 }
 
+fn or_unread<T: Default>(read: Result<T, String>, unread: &mut bool) -> T {
+    read.unwrap_or_else(|error| {
+        if *unread {
+            debug!("{error}");
+        } else {
+            warn!("{error}");
+        }
+        *unread = true;
+        T::default()
+    })
+}
+
 fn minute() -> i64 {
     time::now().div_euclid(60)
 }
@@ -322,6 +341,8 @@ struct Worker<'a> {
     reminded: HashSet<String>,
     /// Snoozed reminders, with when they go off again.
     snoozed: Vec<(i64, String)>,
+    read_again: Option<Instant>,
+    passed_over: bool,
     /// Reminders up to this instant are done.
     checked: i64,
     calendar: Arc<Calendar>,
@@ -329,10 +350,8 @@ struct Worker<'a> {
 
 impl<'a> Worker<'a> {
     fn new(settings: Arc<Settings>, sender: &'a Sender<Message>) -> Self {
-        let choices = store::choices().unwrap_or_else(|error| {
-            warn!("{error}");
-            Default::default()
-        });
+        let mut unread = false;
+        let choices = or_unread(store::choices(), &mut unread);
         let mut tracked = Vec::new();
         for (index, calendar) in settings.calendars.iter().enumerate() {
             let key = format!("config:{}", calendar.name.trim());
@@ -370,10 +389,7 @@ impl<'a> Worker<'a> {
             tracked.push(each);
         }
         if settings.allow_adding() {
-            for added in store::added().unwrap_or_else(|error| {
-                warn!("{error}");
-                Vec::new()
-            }) {
+            for added in or_unread(store::added(), &mut unread) {
                 let key = format!("added:{}", added.id);
                 let choice = choices.get(&key).cloned().unwrap_or_default();
                 let mut each = Tracked::new(
@@ -391,9 +407,11 @@ impl<'a> Worker<'a> {
                 tracked.push(each);
             }
         }
-        let keys: Vec<String> = tracked.iter().map(|each| each.key.clone()).collect();
-        if let Err(error) = store::keep_feeds(&keys) {
-            warn!("{error}");
+        if !unread {
+            let keys: Vec<String> = tracked.iter().map(|each| each.key.clone()).collect();
+            if let Err(error) = store::keep_feeds(&keys) {
+                warn!("{error}");
+            }
         }
         for each in &mut tracked {
             each.load_cached();
@@ -402,8 +420,8 @@ impl<'a> Worker<'a> {
             .reminders
             .fixed()
             .then(|| (settings.reminders.enable != Some(false)).then(|| settings.before()));
+        let saved = or_unread(store::pref(store::REMINDER), &mut unread);
         let reminder = Setting::of(set, None, || {
-            let saved = store::pref(store::REMINDER).ok().flatten();
             match saved.as_deref().map(Remind::read).unwrap_or_default() {
                 Remind::Default => Some(vec![DEFAULT_REMINDER_MINUTES]),
                 Remind::Off => None,
@@ -421,11 +439,10 @@ impl<'a> Worker<'a> {
             adding: Check::default(),
             editing: Check::default(),
             pasted: None,
-            reminded: HashSet::new(),
-            snoozed: store::snoozed().unwrap_or_else(|error| {
-                warn!("{error}");
-                Vec::new()
-            }),
+            reminded: or_unread(store::reminded(), &mut unread),
+            snoozed: or_unread(store::snoozed(), &mut unread),
+            read_again: unread.then(|| Instant::now() + READ_AGAIN),
+            passed_over: false,
             checked: time::now(),
             calendar: Arc::default(),
         };
@@ -443,8 +460,15 @@ impl<'a> Worker<'a> {
                 each.follow_on(old);
             }
         }
-        self.reminded = before.reminded;
-        self.snoozed = before.snoozed;
+        self.reminded.extend(before.reminded);
+        if before.read_again.is_none() {
+            self.snoozed = before.snoozed;
+        } else {
+            self.snoozed
+                .retain(|(_, key)| !before.snoozed.iter().any(|(_, kept)| kept == key));
+            self.snoozed.extend(before.snoozed);
+        }
+        self.passed_over = before.read_again.is_none();
         // While off, neither time nor what is checked was followed.
         if before.settings.enabled() && self.settings.enabled() {
             self.checked = before.checked;
@@ -563,6 +587,7 @@ impl<'a> Worker<'a> {
                 || settings.sync_seconds(),
             ),
             pasted: self.pasted.clone(),
+            unread: self.read_again.is_some(),
         });
     }
 
@@ -589,7 +614,12 @@ impl<'a> Worker<'a> {
                 (each.login.clone(), each.etag.clone(), each.modified.clone());
             let sender = self.sender.clone();
             supervisor::spawn("island-calendar-fetch", move || {
-                let outcome = retrieve(&link, login.as_ref(), etag.as_deref(), modified.as_deref());
+                let outcome = panic::catch_unwind(|| {
+                    retrieve(&link, login.as_ref(), etag.as_deref(), modified.as_deref())
+                })
+                .unwrap_or_else(|_| {
+                    Outcome::Unreadable("cannot read the calendar: island stopped on it".to_owned())
+                });
                 let _ = sender.send(Message::Fetched {
                     key,
                     generation,
@@ -609,14 +639,13 @@ impl<'a> Worker<'a> {
         };
         each.fetching = false;
         let now = Instant::now();
-        let failed = |each: &mut Tracked, error: String, unreachable: bool| {
+        let failed = |each: &mut Tracked, error: String, unreachable: bool, retry: Duration| {
             each.failures += 1;
             each.error = Some(error);
             each.unreachable = unreachable;
             // What was watched may be gone, and another in its place later.
             each.watching = None;
-            let backoff = RETRY.saturating_mul(1 << (each.failures - 1).min(10));
-            each.next = now + backoff.min(each.every);
+            each.next = now + backoff(retry, each.failures).min(each.every);
         };
         match outcome {
             Outcome::Changed(parsed) => {
@@ -639,15 +668,19 @@ impl<'a> Worker<'a> {
             Outcome::Failed(Failure::Unreachable(words)) => {
                 debug!(calendar = each.name, "cannot reach the calendar: {words}");
                 let error = format!("cannot reach: {}", each.host);
-                failed(each, error, true);
+                failed(each, error, true, RETRY);
             }
             Outcome::Failed(Failure::Refused(words)) => {
                 warn!(calendar = each.name, "cannot fetch the calendar: {words}");
-                failed(each, format!("cannot fetch: {words}"), false);
+                failed(each, format!("cannot fetch: {words}"), false, RETRY);
             }
             Outcome::Unreadable(error) => {
-                warn!(calendar = each.name, "{error}");
-                failed(each, error, false);
+                if each.failures == 1 {
+                    warn!(calendar = each.name, "{error}");
+                } else {
+                    debug!(calendar = each.name, "{error}");
+                }
+                failed(each, error, false, RETRY_FILE);
             }
         }
     }
@@ -718,7 +751,10 @@ impl<'a> Worker<'a> {
         }
         let remind = change(&each.remind);
         match store::set_reminders(key, &remind) {
-            Ok(()) => each.remind = remind,
+            Ok(()) => {
+                each.remind = remind;
+                self.passed_over = true;
+            }
             Err(error) => warn!("{error}"),
         }
     }
@@ -737,11 +773,20 @@ impl<'a> Worker<'a> {
         self.reminder.change(value, |_| {
             store::set_pref(store::REMINDER, &written.unwrap_or_default())
         });
+        self.passed_over = true;
     }
 
     fn sync_now(&mut self) {
         let now = Instant::now();
         for each in &mut self.tracked {
+            each.next = now;
+        }
+    }
+
+    fn sync_unreachable(&mut self) {
+        let now = Instant::now();
+        for each in self.tracked.iter_mut().filter(|each| each.unreachable) {
+            each.failures = 0;
             each.next = now;
         }
     }
@@ -766,13 +811,16 @@ impl<'a> Worker<'a> {
         let link = match Link::typed(link) {
             Ok(link) => link,
             Err(why) => {
-                self.adding.fail(format!("cannot use this link: {why}"));
+                self.adding
+                    .fail(Some(Fault::Link), format!("cannot use this link: {why}"));
                 return;
             }
         };
         if self.tracked.iter().any(|each| each.link == link) {
-            self.adding
-                .fail("cannot add this link: it is already a calendar".to_owned());
+            self.adding.fail(
+                Some(Fault::Link),
+                "cannot add this link: it is already a calendar".to_owned(),
+            );
             return;
         }
         let number = self.adding.start();
@@ -805,25 +853,27 @@ impl<'a> Worker<'a> {
         };
         let link = match Link::typed(&link) {
             Ok(link) => link,
-            Err(why) => return self.editing.fail(format!("{why}.")),
+            Err(why) => return self.editing.fail(Some(Fault::Link), format!("{why}.")),
         };
         if self
             .tracked
             .iter()
             .any(|other| other.key != key && other.link == link)
         {
-            return self
-                .editing
-                .fail("cannot use this link: it is already a calendar".to_owned());
+            return self.editing.fail(
+                Some(Fault::Link),
+                "cannot use this link: it is already a calendar".to_owned(),
+            );
         }
         let login = match sign_in_with(sign_in, each.login.as_ref()) {
             Ok(Some(_)) if link.local().is_some() => {
-                return self
-                    .editing
-                    .fail("It is on this machine, so it takes no sign-in.".to_owned());
+                return self.editing.fail(
+                    Some(Fault::Link),
+                    "It is on this machine, so it takes no sign-in.".to_owned(),
+                );
             }
             Ok(login) => login,
-            Err(why) => return self.editing.fail(why.to_owned()),
+            Err((fault, why)) => return self.editing.fail(Some(fault), why.to_owned()),
         };
         let name = if name.is_empty() {
             each.name.clone()
@@ -890,7 +940,7 @@ impl<'a> Worker<'a> {
                 otherwise,
             } => match outcome {
                 Ok(parsed) => self.added(link, &name, color, otherwise, parsed),
-                Err(error) => self.adding.fail(error),
+                Err(error) => self.adding.fail(Some(Fault::Link), error),
             },
             Task::Edit {
                 key,
@@ -922,10 +972,10 @@ impl<'a> Worker<'a> {
             Ok(parsed) => Some(parsed),
             // The rest can change while what it was fetched from cannot be reached.
             Err(_) if !moved => None,
-            Err(error) => return self.editing.fail(error),
+            Err(error) => return self.editing.fail(Some(Fault::Link), error),
         };
         if let Err(error) = store::edit(id, &name, &link.written(), every, login.as_ref()) {
-            return self.editing.fail(error);
+            return self.editing.fail(None, error);
         }
         info!(calendar = name, "changed a calendar");
         each.name = name;
@@ -964,7 +1014,7 @@ impl<'a> Worker<'a> {
         let id = match store::add(&name, color, &link.written()) {
             Ok(id) => id,
             Err(error) => {
-                self.adding.fail(error);
+                self.adding.fail(None, error);
                 return;
             }
         };
@@ -1041,6 +1091,13 @@ impl<'a> Worker<'a> {
         })
     }
 
+    fn given(&mut self, key: String) {
+        if let Err(error) = store::remind(&key) {
+            debug!("{error}");
+        }
+        self.reminded.insert(key);
+    }
+
     /// Gives every reminder due by now.
     fn remind(&mut self) {
         let now = time::now();
@@ -1050,6 +1107,21 @@ impl<'a> Worker<'a> {
                 .into_iter()
                 .filter(|reminder| !self.reminded.contains(&reminder.key()))
                 .collect();
+        let passed_over = std::mem::take(&mut self.passed_over);
+        for reminder in reminders::late(&calendar.events, &self.leads, now) {
+            let key = reminder.key();
+            if self.reminded.contains(&key)
+                || due.contains(&reminder)
+                || self.snoozed.iter().any(|(_, snoozed)| *snoozed == key)
+            {
+                continue;
+            }
+            if passed_over {
+                self.given(key);
+            } else {
+                due.push(reminder);
+            }
+        }
         let (woken, waiting): (Vec<_>, Vec<_>) =
             self.snoozed.drain(..).partition(|(at, _)| *at <= now);
         self.snoozed = waiting;
@@ -1069,13 +1141,10 @@ impl<'a> Worker<'a> {
         }
         self.checked = now;
         for reminder in due {
-            self.reminded.insert(reminder.key());
-            notice::post(Post::Show(reminders::notice(
-                &reminder,
-                &calendar,
-                Clock::NAME,
-                now,
-            )));
+            self.given(reminder.key());
+            let mut notice = reminders::notice(&reminder, &calendar, Clock::NAME, now);
+            notice.quiet = !reminder.stands(now);
+            notice::post(Post::Show(notice));
         }
     }
 
@@ -1103,11 +1172,14 @@ fn name_of(color: &str) -> &'static str {
 }
 
 /// The login typed in the panel, its secret the one of `kept` unless another is typed.
-fn sign_in_with(sign_in: SignIn, kept: Option<&Login>) -> Result<Option<Login>, &'static str> {
+fn sign_in_with(
+    sign_in: SignIn,
+    kept: Option<&Login>,
+) -> Result<Option<Login>, (Fault, &'static str)> {
     Ok(match sign_in {
         SignIn::None => None,
         SignIn::Password(username, _) if username.is_empty() => {
-            return Err("It needs a user name.");
+            return Err((Fault::Username, "It needs a user name."));
         }
         SignIn::Password(username, typed) => {
             let kept = match kept {
@@ -1117,7 +1189,7 @@ fn sign_in_with(sign_in: SignIn, kept: Option<&Login>) -> Result<Option<Login>, 
             let password = typed
                 .map(Held::from)
                 .or(kept)
-                .ok_or("It needs a password.")?;
+                .ok_or((Fault::Secret, "It needs a password."))?;
             Some(Login::Password { username, password })
         }
         SignIn::Token(typed) => {
@@ -1125,7 +1197,10 @@ fn sign_in_with(sign_in: SignIn, kept: Option<&Login>) -> Result<Option<Login>, 
                 Some(Login::Token(token)) => Some(token.clone()),
                 _ => None,
             };
-            let token = typed.map(Held::from).or(kept).ok_or("It needs a token.")?;
+            let token = typed
+                .map(Held::from)
+                .or(kept)
+                .ok_or((Fault::Secret, "It needs a token."))?;
             Some(Login::Token(token))
         }
     })
@@ -1202,12 +1277,18 @@ impl Tracked {
             // What the old link's server said of its feed means nothing to the new one's.
             self.etag = None;
             self.modified = None;
-        } else if self.link.local().is_some() {
-            // Read again at once, as nothing of it is saved; shown as it was until then.
+            return;
+        }
+        // What is not saved, as nothing of one on this machine is, shows as it was.
+        let local = self.link.local().is_some();
+        if local || self.synced < old.synced {
             self.occurrences.clone_from(&old.occurrences);
             self.synced = old.synced;
             self.describe(old.meta.clone());
-        } else if !old.fetching && old.error.is_none() && old.synced.is_some() {
+            self.etag.clone_from(&old.etag);
+            self.modified.clone_from(&old.modified);
+        }
+        if !local && !old.fetching && old.error.is_none() && old.synced.is_some() {
             self.next = old.next.min(self.next + self.interval());
         }
     }
@@ -1308,6 +1389,7 @@ pub fn run(
             Some(next_minute),
             calendars.then(|| worker.next_fetch()).flatten(),
             calendars.then(|| worker.next_reminder()).flatten(),
+            calendars.then_some(worker.read_again).flatten(),
         ]
         .into_iter()
         .flatten()
@@ -1327,6 +1409,7 @@ pub fn run(
                 next_minute = Instant::now();
                 worker.sync_now();
             }
+            Some(Message::Online) => worker.sync_unreachable(),
             Some(Message::Reloaded) => {
                 worker.reload(settings.get());
                 changed = true;
@@ -1362,6 +1445,14 @@ pub fn run(
                 Err(error) => debug!("cannot paste: {error}"),
             },
             Some(Message::Reply(reply)) => worker.replied(reply),
+        }
+        if calendars && worker.read_again.is_some_and(|at| at <= Instant::now()) {
+            if store::choices().is_ok() {
+                worker.reload(worker.settings.clone());
+                changed = true;
+            } else {
+                worker.read_again = Some(Instant::now() + READ_AGAIN);
+            }
         }
         if changed {
             worker.rebuild();

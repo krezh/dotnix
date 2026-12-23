@@ -6,6 +6,7 @@
 
 use std::{
     env,
+    fs::File,
     io::{BufRead, BufReader, Write},
     os::unix::process::CommandExt,
     path::PathBuf,
@@ -16,7 +17,7 @@ use std::{
 };
 
 use rustix::event::{PollFd, PollFlags};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use wayland_client::Connection;
 
 use super::{
@@ -53,6 +54,10 @@ pub const SAFE: &str = "safe";
 const TELLS: &str = "ISLAND_LOCK_TELLS";
 /// And once the session is open again, from when on it can be locked anew.
 const UNLOCKED: &str = "unlocked";
+const LEAVING: &str = "leaving";
+const LEAVES: &str = "lock-leaving";
+const LEFT_WITHIN: Duration = Duration::from_secs(4);
+const LOOK_AGAIN: Duration = Duration::from_millis(30);
 /// The session is told it is open within this, or not at all.
 const TOLD_WITHIN: Duration = Duration::from_secs(2);
 /// A compositor that stopped is seen to be gone within this.
@@ -116,7 +121,7 @@ pub fn run(args: Vec<String>) -> i32 {
             return 2;
         }
     };
-    logging::start();
+    logging::start_beside();
     let done = match env::var(CHILD) {
         Ok(which) => watchdog::Watchdog::start(Instant::now())
             .map_err(Stopped::Broke)
@@ -175,6 +180,9 @@ fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> R
             config::Config::default()
         })
     };
+    if !plain {
+        logging::follow_config(&settings.log.level);
+    }
     let (settings, screensaver) = (settings.lock, settings.screensaver);
     let checker = if profile::preview() {
         Checker::new(Rehearsal)
@@ -203,6 +211,9 @@ fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> R
     };
     let (told, telling) = mpsc::channel();
     let unlocked = Box::new(move || {
+        if plain {
+            tell(LEAVING);
+        }
         let said = hints.map(|hints| hints.say(false));
         thread::spawn(move || {
             if let Some(said) = said {
@@ -213,7 +224,7 @@ fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> R
         });
     });
     if plain {
-        plain::run(locked, unlocked, checker, watchdog)?;
+        plain::run(locked, unlocked, checker, watchdog, false)?;
     } else {
         app::run(
             Start {
@@ -223,6 +234,7 @@ fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> R
                 hidden: again || env::var_os(HIDDEN).is_some(),
                 locked,
                 safe: Box::new(|| tell(SAFE)),
+                leaving: Box::new(|| tell(LEAVING)),
                 unlocked,
                 greeting: None,
             },
@@ -235,22 +247,41 @@ fn lock(grace: Option<Duration>, again: bool, watchdog: watchdog::Watchdog) -> R
 }
 
 /// Shows the lock as a login screen until `authenticator` lets someone in, in the process that
-/// does. Nothing here keeps it going if it stops; whoever started it does.
+/// does. Nothing here keeps it going if it stops; whoever started it does. A plain one needs
+/// neither the graphics card nor the config, and shows nothing of `greeting`.
 pub fn greet(
     greeting: Greeting,
     authenticator: impl Authenticator,
     config: Option<PathBuf>,
+    plain: bool,
 ) -> Result<(), String> {
     let watchdog = watchdog::Watchdog::start(Instant::now())?;
-    let settings = config::load(config).unwrap_or_else(|error| {
-        warn!("greeting without the config: {error}");
-        config::Config::default()
-    });
     let checker = if profile::preview() {
         Checker::new(Rehearsal)
     } else {
         Checker::new(authenticator)
     };
+    let done = if plain {
+        plain::run(Box::new(|| {}), Box::new(|| {}), checker, watchdog, true)
+    } else {
+        greet_in_full(greeting, checker, config, watchdog)
+    };
+    done.map_err(|stopped| match stopped {
+        Stopped::Refused(reason) | Stopped::Broke(reason) => reason,
+    })
+}
+
+fn greet_in_full(
+    greeting: Greeting,
+    checker: Checker,
+    config: Option<PathBuf>,
+    watchdog: watchdog::Watchdog,
+) -> Result<(), Stopped> {
+    let settings = config::load(config).unwrap_or_else(|error| {
+        warn!("greeting without the config: {error}");
+        config::Config::default()
+    });
+    logging::follow_config(&settings.log.level);
     app::run(
         Start {
             settings: settings.lock,
@@ -259,15 +290,13 @@ pub fn greet(
             hidden: true,
             locked: Box::new(|| {}),
             safe: Box::new(|| {}),
+            leaving: Box::new(|| {}),
             unlocked: Box::new(|| {}),
             greeting: Some(greeting),
         },
         checker,
         watchdog,
     )
-    .map_err(|stopped| match stopped {
-        Stopped::Refused(reason) | Stopped::Broke(reason) => reason,
-    })
 }
 
 /// Whether the compositor at the other end of `connection` is gone, and what it locked with it.
@@ -310,13 +339,33 @@ fn end_of(status: ExitStatus) -> End {
     }
 }
 
+fn hold_alone(waits: bool) -> Result<Option<File>, String> {
+    let until = Instant::now() + LEFT_WITHIN;
+    loop {
+        let leaving = waits && only::held(LEAVES).is_some();
+        let held = only::hold("lock")?;
+        if held.is_some() || !leaving || Instant::now() >= until {
+            return Ok(held);
+        }
+        thread::sleep(LOOK_AGAIN);
+    }
+}
+
 /// Keeps the screen locked until it is unlocked, however often the process that locks it dies.
 fn mind(args: &[String]) -> Result<(), String> {
     // Taken first, so that whoever finds this lock already there can count on it to hold sleep
     // back until it is safe.
-    let mut held = (!profile::preview()).then(sleep::hold_now).flatten();
+    let (mut held, refused) = if profile::preview() {
+        (None, None)
+    } else {
+        match sleep::hold_now() {
+            Ok(held) => (Some(held), None),
+            Err(error) => (None, Some(error)),
+        }
+    };
     // Only there to tell early that the screen is locked; the compositor refuses a second lock.
-    let mut only = match only::hold("lock") {
+    let tells = env::var_os(TELLS).is_some();
+    let mut only = match hold_alone(tells) {
         Ok(Some(only)) => Some(only),
         Ok(None) => {
             info!("the screen is already locked");
@@ -327,11 +376,16 @@ fn mind(args: &[String]) -> Result<(), String> {
             None
         }
     };
+    match refused {
+        Some(error) if tells => debug!("whoever locks the screen holds sleep back: {error}"),
+        Some(error) => warn!("cannot hold sleep back while the screen locks: {error}"),
+        None => {}
+    }
     let connection =
         Connection::connect_to_env().map_err(|error| format!("no Wayland display: {error}"))?;
     let mut course = Course::default();
     let mut plain = env::var_os(PLAIN).is_some();
-    let tells = env::var_os(TELLS).is_some();
+    let mut leaves = None;
     let mut scoped = false;
     loop {
         let started = Instant::now();
@@ -351,10 +405,14 @@ fn mind(args: &[String]) -> Result<(), String> {
                             tell(SAFE);
                         }
                     }
+                    if line == LEAVING {
+                        leaves = only::hold(LEAVES).ok().flatten();
+                    }
                     if line == UNLOCKED {
                         // Only the glass is still on its way, which must not keep another lock out.
                         open = true;
                         only = None;
+                        leaves = None;
                         drop(held.take());
                     }
                 }

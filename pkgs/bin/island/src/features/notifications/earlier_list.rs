@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::Instant};
+use std::{
+    collections::{HashMap, hash_map},
+    time::Instant,
+};
 
 use chrono::{Local, NaiveDate};
 
@@ -44,6 +47,10 @@ impl Kind for Days {
             Entry::Day(day) => Key::Day(*day),
             Entry::Card(kept) => Key::Card(kept.key()),
         }
+    }
+
+    fn slides(entry: &Entry) -> bool {
+        matches!(entry, Entry::Card(_))
     }
 
     fn enter(_: &(), _: bool, _: Instant) {}
@@ -97,14 +104,14 @@ impl EarlierList {
     pub fn measure(&mut self, measure: &Measure<'_>) -> bool {
         let mut measured = false;
         for kept in &self.items {
-            if !self.lines.contains_key(&kept.key()) {
+            if let hash_map::Entry::Vacant(place) = self.lines.entry(kept.key()) {
                 let lines = card::body_lines(
                     &kept.notification.body,
                     card::LIST_W,
                     card::LIST_LINES,
                     measure,
                 );
-                self.lines.insert(kept.key(), lines);
+                place.insert(lines);
                 measured = true;
             }
         }

@@ -34,10 +34,8 @@ pub fn drain(
     loop {
         match stream.peek()? {
             PeekResult::Data(bytes) => {
-                for chunk in bytes.chunks_exact(4) {
-                    if sample(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                        .is_break()
-                    {
+                for chunk in bytes.as_chunks::<4>().0 {
+                    if sample(f32::from_le_bytes(*chunk)).is_break() {
                         return Ok(ControlFlow::Break(()));
                     }
                 }

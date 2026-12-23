@@ -57,7 +57,7 @@ pub(in crate::features::ai) fn timestamp(value: &Value) -> Option<i64> {
 }
 
 pub(in crate::features::ai) fn severity(status: Option<&str>, used: f64) -> Severity {
-    match status {
+    match status.filter(|status| *status != "unknown") {
         Some("exhausted") => Severity::Exhausted,
         Some("ok") => Severity::Ok,
         Some(_) => Severity::High,

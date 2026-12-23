@@ -1,13 +1,16 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     fs,
     hash::{DefaultHasher, Hash, Hasher},
+    net::{IpAddr, ToSocketAddrs},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         LazyLock, Mutex,
         mpsc::{self, Receiver, Sender},
     },
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -244,7 +247,7 @@ fn art_dir() -> Option<PathBuf> {
 
 /// All but the newest `kept`.
 fn oldest(mut files: Vec<(SystemTime, PathBuf)>, kept: usize) -> Vec<PathBuf> {
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|(at, _)| Reverse(*at));
     files.into_iter().skip(kept).map(|(_, path)| path).collect()
 }
 
@@ -261,8 +264,10 @@ fn prune_art() {
     }
 }
 
-/// An `http` one not cached yet is downloaded in the background, at most once per run, and
-/// `changed` hears when it is in.
+const ART_AGAIN: Duration = Duration::from_secs(60);
+const MOST_HOPS: usize = 5;
+
+/// An `http` one not cached yet is downloaded in the background, and `changed` hears when it is in.
 fn art(url: &str, changed: &Sender<Event>) -> Option<PathBuf> {
     static STARTED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 
@@ -287,6 +292,8 @@ fn art(url: &str, changed: &Sender<Event>) -> Option<PathBuf> {
                 let _ = changed.send(Event::Changed);
             } else {
                 debug!(url, "cannot download the album art");
+                thread::sleep(ART_AGAIN);
+                lock(&STARTED).get_or_insert_default().remove(&path);
             }
         });
     }
@@ -296,11 +303,30 @@ fn art(url: &str, changed: &Sender<Event>) -> Option<PathBuf> {
 /// An `http(s)` address off this machine: a player names the art, so it must not be able to
 /// point island at services listening only locally.
 fn fetchable(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
+    host(url).is_some_and(|host| {
+        let host = host.trim_end_matches('.');
+        let local = host == "localhost"
+            || host.ends_with(".localhost")
+            || host.parse().is_ok_and(|ip| is_here(&ip));
+        !host.is_empty() && !local
+    })
+}
+
+fn is_here(ip: &IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || ip.is_unspecified()
+}
+
+fn leads_here(url: &str) -> bool {
+    host(url)
+        .and_then(|host| (host, 443).to_socket_addrs().ok())
+        .is_none_or(|mut found| found.any(|found| is_here(&found.ip())))
+}
+
+fn host(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
     if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
-        return false;
+        return None;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     let host = authority
@@ -309,14 +335,20 @@ fn fetchable(url: &str) -> bool {
     let host = match host.strip_prefix('[') {
         Some(bracketed) => bracketed.split(']').next().unwrap_or_default(),
         None => host.rsplit_once(':').map_or(host, |(host, _)| host),
+    };
+    Some(host.to_ascii_lowercase())
+}
+
+fn led_on(url: &str, to: &str) -> Option<String> {
+    if !to.starts_with('/') {
+        return Some(to.to_owned());
     }
-    .to_ascii_lowercase();
-    let local = host == "localhost"
-        || host.ends_with(".localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
-    !host.is_empty() && !local
+    let (scheme, rest) = url.split_once("://")?;
+    if to.starts_with("//") {
+        return Some(format!("{scheme}:{to}"));
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    Some(format!("{scheme}://{authority}{to}"))
 }
 
 fn download(url: &str, dir: &Path, path: &Path) -> Option<()> {
@@ -324,12 +356,29 @@ fn download(url: &str, dir: &Path, path: &Path) -> Option<()> {
     static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
             .build()
             .into()
     });
     std::fs::create_dir_all(dir).ok()?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let response = AGENT.get(url).call().ok()?;
+    let mut url = url.to_owned();
+    let mut hops = 0;
+    let response = loop {
+        if !fetchable(&url) || leads_here(&url) {
+            return None;
+        }
+        let response = AGENT.get(&url).call().ok()?;
+        if !response.status().is_redirection() {
+            break response;
+        }
+        hops += 1;
+        if hops > MOST_HOPS {
+            return None;
+        }
+        let to = response.headers().get("location")?.to_str().ok()?;
+        url = led_on(&url, to)?;
+    };
     let bytes = response
         .into_body()
         .with_config()
@@ -410,8 +459,10 @@ async fn identity(connection: &Connection, player: &str) -> Option<String> {
 
 /// The color of the art in `path`, worked out once for each picture.
 fn tint(path: &Path) -> Option<u32> {
-    static KNOWN: Mutex<Option<HashMap<PathBuf, Option<u32>>>> = Mutex::new(None);
-    if let Some(known) = lock(&KNOWN).get_or_insert_default().get(path) {
+    type Seen = (PathBuf, Option<(SystemTime, u64)>);
+    static KNOWN: Mutex<Option<HashMap<Seen, Option<u32>>>> = Mutex::new(None);
+    let seen = (path.to_owned(), picture::stamp(path));
+    if let Some(known) = lock(&KNOWN).get_or_insert_default().get(&seen) {
         return *known;
     }
     let tint = picture::decode(path).as_ref().and_then(picture::main_color);
@@ -420,7 +471,7 @@ fn tint(path: &Path) -> Option<u32> {
     if known.len() >= KEPT_ART {
         known.clear();
     }
-    known.insert(path.to_owned(), tint);
+    known.insert(seen, tint);
     tint
 }
 

@@ -12,6 +12,7 @@ const NIGHT_HOURS: Range<u32> = 0..8;
 /// average pace since the window started.
 const RECENT_SHARE: f64 = 0.1;
 const RECENT_WEIGHT: f64 = 0.6;
+const RECENT_LEAST: f64 = 0.025;
 /// Too early in a window, or with too little used, to say anything.
 const SETTLED: f64 = 0.1;
 const LEAST_USED: f64 = 5.0;
@@ -69,6 +70,7 @@ pub(in crate::features::ai) fn forecast(
         .iter()
         .filter(|(at, _)| *at >= start.max(since) && *at < now)
         .min_by_key(|(at, _)| *at)
+        .filter(|(at, _)| (now - at) as f64 >= duration as f64 * RECENT_LEAST)
         .and_then(|(at, then)| {
             let span = active(*at, now);
             (span > 0.0).then(|| (used - then).max(0.0) / span)

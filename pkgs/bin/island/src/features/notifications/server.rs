@@ -20,13 +20,15 @@ use crate::{
         Feed,
         notice::{BODY_MOST, TITLE_MOST, bounded},
     },
-    icons,
+    icons, picture,
     supervisor::Ended,
     uri,
 };
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+const MOST_ACTIONS: usize = 16;
+const IMAGE_MOST: u32 = 144;
 
 struct Server {
     feed: Feed<State, Event>,
@@ -92,7 +94,10 @@ fn pixels((width, height, stride, alpha, bits, channels, data): RawImage) -> Opt
             bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], opacity]);
         }
     }
-    let buffer = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
+    let mut buffer = image::RgbaImage::from_raw(width as u32, height as u32, bgra)?;
+    if buffer.width().max(buffer.height()) > IMAGE_MOST {
+        buffer = picture::fitted(buffer, IMAGE_MOST);
+    }
     Some(Picture::pixels(buffer))
 }
 
@@ -182,9 +187,11 @@ impl Server {
                 .as_chunks::<2>()
                 .0
                 .iter()
+                .filter(|[key, _]| key.len() <= TITLE_MOST)
+                .take(MOST_ACTIONS)
                 .map(|[key, label]| Action {
                     key: key.clone(),
-                    label: label.clone(),
+                    label: bounded(label.clone(), TITLE_MOST),
                     icon: action_icons.then(|| icons::lookup(key)).flatten(),
                     opens: None,
                 })

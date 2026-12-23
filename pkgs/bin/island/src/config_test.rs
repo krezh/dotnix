@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn only_the_sections_that_are_wrong_are_left_out() {
+    let (config, mistakes) = sound(
+        "[appearance]\nradius = 12\n[bar]\nspacing = 'wide'\n[features.battery]\nlow = 15\ncritical = 5\n\
+         [features.disk]\nlow = 5\n[features.idle]\n[features.nothing]\n",
+    );
+    assert_eq!(config.appearance.radius, 12.0);
+    assert_eq!(config.bar, Bar::default());
+    assert_eq!(config.features.battery.low, 15);
+    assert!(config.features.settings.contains_key("idle"));
+    assert!(!config.features.settings.contains_key("disk"));
+    assert_eq!(mistakes.len(), 3, "{mistakes:?}");
+    for section in ["[bar]", "[features.disk]", "[features.nothing]"] {
+        assert!(
+            mistakes.iter().any(|mistake| mistake.starts_with(section)),
+            "{mistakes:?}"
+        );
+    }
+}
+
+#[test]
+fn a_config_that_cannot_be_read_at_all_leaves_the_defaults() {
+    let (config, mistakes) = sound("[appearance\nradius = 12");
+    assert_eq!(config.appearance.radius, DEFAULT_RADIUS);
+    assert_eq!(mistakes.len(), 1);
+    let (_, none) = sound("[appearance]\nradius = 12");
+    assert!(none.is_empty());
+}
+
+#[test]
 fn layouts_name_feature_widgets() {
     let bar: Bar = toml::from_str("widgets = [\"notifications\", \"clock\", \"zowie\"]").unwrap();
     assert_eq!(

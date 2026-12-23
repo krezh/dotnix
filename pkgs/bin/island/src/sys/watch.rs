@@ -72,6 +72,7 @@ pub fn watch(mut publish: impl FnMut(&SysStats, Instant) -> bool + Send + 'stati
                     // Fresh costly readings now, rather than up to an interval of stale ones.
                     sampler.scan_processes();
                     std::thread::sleep(FIRST_LOOK);
+                    sampler.read_processes();
                     sampler.look();
                     if !publish(&sampler.stats, sampled) {
                         return Ended::Unwanted;

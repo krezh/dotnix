@@ -23,12 +23,12 @@ pub fn strength_color(strength: u8) -> u32 {
 fn tip(state: &State) -> String {
     let link = match (&state.wifi, state.connecting()) {
         (_, Some(joining)) => format!("Joining {}", joining.ssid),
-        (Some(wifi), None) if !wifi.enabled => "Wi-Fi is off".to_owned(),
-        (Some(wifi), None) => match wifi.active() {
+        (Some(wifi), None) if !state.on_cable() => match wifi.active() {
+            _ if !wifi.enabled => "Wi-Fi is off".to_owned(),
             Some(active) => format!("{} · {}%", active.ssid, active.strength),
             None => "Not connected".to_owned(),
         },
-        (None, None) => match &state.wired {
+        _ => match &state.wired {
             Some(wired) if wired.active => wired.name.clone(),
             _ => "No connection".to_owned(),
         },
@@ -55,7 +55,7 @@ pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
     let active = state
         .wifi
         .as_ref()
-        .filter(|wifi| wifi.enabled)
+        .filter(|wifi| wifi.enabled && !state.on_cable())
         .and_then(|wifi| wifi.active());
     let joining = state.connecting().is_some();
     let connected = active.is_some() || state.wired.as_ref().is_some_and(|wired| wired.active);

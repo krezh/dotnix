@@ -156,3 +156,43 @@ fn tools_read_as_a_verb_and_what_they_touch() {
         ("memory recall".to_owned(), "memini".to_owned())
     );
 }
+
+#[test]
+fn a_turn_cut_short_leaves_the_session_idle() {
+    let bash = json!({ "tool_name": "Bash", "tool_input": { "command": "nix build" } });
+    let mut failed = bash.clone();
+    failed["error"] = json!("Exit code 1");
+    for (event, extra, doing, reply) in [
+        ("Interrupt", json!({ "source": "user" }), "Interrupted", ""),
+        (
+            "StopFailure",
+            json!({ "last_assistant_message": "API Error: Rate limit reached" }),
+            "Stopped by an error",
+            "API Error: Rate limit reached",
+        ),
+    ] {
+        let mut sessions = Vec::new();
+        apply(
+            &mut sessions,
+            &hook("UserPromptSubmit", json!({ "prompt": "Go" })),
+            1,
+        );
+        apply(&mut sessions, &hook("PreToolUse", bash.clone()), 2);
+        apply(
+            &mut sessions,
+            &hook("PostToolUseFailure", failed.clone()),
+            3,
+        );
+        assert_eq!(steps(&sessions[0])[0].state, StepState::Done);
+        apply(&mut sessions, &hook("PreToolUse", bash.clone()), 4);
+        apply(&mut sessions, &hook(event, extra), 5);
+        assert_eq!(sessions[0].activity, Activity::Idle);
+        assert_eq!(sessions[0].doing, doing);
+        assert_eq!(sessions[0].reply(), reply);
+        assert!(
+            steps(&sessions[0])
+                .iter()
+                .all(|step| step.state == StepState::Done)
+        );
+    }
+}

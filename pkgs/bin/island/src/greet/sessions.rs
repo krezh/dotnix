@@ -148,7 +148,7 @@ pub fn read(dir: &Path) -> Vec<Session> {
             parse(&desktop, &fs::read_to_string(&path).ok()?)
         })
         .collect();
-    sessions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    sessions.sort_by_key(|a| a.name.to_lowercase());
     sessions
 }
 

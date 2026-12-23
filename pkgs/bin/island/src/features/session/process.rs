@@ -123,8 +123,8 @@ pub fn wait(fds: &mut [PollFd<'_>], until: Option<Instant>) -> Result<(), String
 }
 
 pub fn stat(pid: i32) -> Result<Option<Stat>, String> {
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(line) => parse_stat(pid, &line).map(Some),
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(line) => parse_stat(pid, &String::from_utf8_lossy(&line)).map(Some),
         Err(error)
             if matches!(
                 Errno::from_io_error(&error),

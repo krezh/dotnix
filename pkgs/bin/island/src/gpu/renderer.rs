@@ -2,6 +2,7 @@
 
 use std::{
     cell::RefCell,
+    panic::{self, AssertUnwindSafe},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -29,7 +30,7 @@ pub(crate) use window::{LockNative, Window};
 /// The atlas's side when the device opens; it grows once, to [`MOST_ATLAS`], before it is ever
 /// emptied to make room.
 const FIRST_ATLAS: u32 = 2048;
-const MOST_ATLAS: u32 = 4096;
+pub const MOST_ATLAS: u32 = 4096;
 static ATLAS_SIDE: AtomicU32 = AtomicU32::new(FIRST_ATLAS);
 
 /// How many pixels the atlas is across and down, now.
@@ -95,7 +96,7 @@ const SHADER: &str = r#"
 // `chain` holds the droplets splitting off the bar, two to each: left, width, waist and thread,
 // then where it parts, the edge it is cut at and whether it is. Its last row is the drop of glass
 // below a widget: its middle, radius and how softly it blends, with none at radius 0.
-struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 9> }
+struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 13> }
 const GAMMA_1_8 = vec4<f32>(0.14805, -0.89459, 1.47591, -0.32467);
 
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -154,14 +155,14 @@ fn is_merged(kind: f32) -> bool {
         }
         var low = min(rect.xy, v.uv.xy) - reach;
         var high = max(rect.xy + rect.zw, v.uv.xy + v.uv.zw) + reach;
-        for (var i = 0; i < 4; i++) {
+        for (var i = 0; i < 6; i++) {
             let drop = screen.chain[2 * i];
             if (drop.y > 0.5) {
                 low.x = min(low.x, drop.x - reach);
                 high.x = max(high.x, drop.x + drop.y + reach);
             }
         }
-        let drip = screen.chain[8];
+        let drip = screen.chain[12];
         if (drip.z > 0.01) {
             low = min(low, drip.xy - drip.z - reach);
             high = max(high, drip.xy + drip.z + reach);
@@ -222,7 +223,7 @@ fn with_chain(at: vec2<f32>, bar: f32, body: vec4<f32>, radius: f32, power: f32)
     let middle = body.y + DROP_HALF;
     let centre = body.x + body.z * 0.5;
     var d = bar;
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 6; i++) {
         let drop = screen.chain[2 * i];
         let part = screen.chain[2 * i + 1];
         if (drop.y < 0.5) {
@@ -235,7 +236,7 @@ fn with_chain(at: vec2<f32>, bar: f32, body: vec4<f32>, radius: f32, power: f32)
         }
         d = min(d, shape);
     }
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 6; i++) {
         let drop = screen.chain[2 * i];
         let edge = screen.chain[2 * i + 1].x;
         if (drop.y < 0.5 || drop.z <= 0.05) {
@@ -246,7 +247,7 @@ fn with_chain(at: vec2<f32>, bar: f32, body: vec4<f32>, radius: f32, power: f32)
         let down = length(at - vec2<f32>(edge, middle + DROP_HALF + r - drop.z)) - r;
         d = smooth_max(d, -min(up, down), WAIST_BLEND);
     }
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 6; i++) {
         let drop = screen.chain[2 * i];
         let edge = screen.chain[2 * i + 1].x;
         if (drop.y < 0.5 || drop.w <= 0.2) {
@@ -265,7 +266,7 @@ fn with_chain(at: vec2<f32>, bar: f32, body: vec4<f32>, radius: f32, power: f32)
 
 // The drop of glass in `screen.chain`'s last row blended into `d`, while there is one.
 fn with_drip(at: vec2<f32>, d: f32) -> f32 {
-    let drip = screen.chain[8];
+    let drip = screen.chain[12];
     if (drip.z <= 0.01) {
         return d;
     }
@@ -1716,7 +1717,22 @@ impl Gpu {
 
     /// Waits until all that was asked of the graphics card is done.
     pub fn finish(&self) {
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        self.settle();
+    }
+
+    fn settle(&self) -> bool {
+        if self.lost() {
+            return false;
+        }
+        let polled = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .is_ok()
+        }));
+        if polled.is_err() {
+            self.lost.store(true, Ordering::Relaxed);
+        }
+        polled.unwrap_or(false)
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -1840,8 +1856,7 @@ impl Gpu {
             .map_async(wgpu::MapMode::Read, move |done| {
                 let _ = sent.send(done.is_ok());
             });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        if !mapped.recv().ok()? {
+        if !self.settle() || !mapped.recv().ok()? {
             return None;
         }
         let data = buffer.slice(..).get_mapped_range().ok()?;

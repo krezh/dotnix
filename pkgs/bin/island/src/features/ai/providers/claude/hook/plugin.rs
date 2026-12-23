@@ -30,8 +30,11 @@ const HOOKS: &[Entry] = &[
     tell("SessionEnd"),
     tell("UserPromptSubmit"),
     tell("Stop"),
+    tell("StopFailure"),
+    tell("Interrupt"),
     tell("Notification"),
     tell("PostToolUse"),
+    tell("PostToolUseFailure"),
     // Every tool quietly, and questions again on a hook that waits for their answers.
     Entry {
         run: "ToolUse",

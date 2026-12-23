@@ -316,6 +316,70 @@ pub fn load(path: Option<PathBuf>) -> Result<Config, String> {
     }
 }
 
+pub fn salvage(path: Option<PathBuf>) -> (Config, Vec<String>) {
+    let Some(path) = path.or_else(default_path) else {
+        return (Config::default(), Vec::new());
+    };
+    match fs::read_to_string(&path) {
+        Ok(raw) => sound(&raw),
+        Err(error) => (
+            Config::default(),
+            vec![format!("{}: {error}", path.display())],
+        ),
+    }
+}
+
+fn sound(raw: &str) -> (Config, Vec<String>) {
+    let table = match raw.parse::<toml::Table>() {
+        Ok(table) => table,
+        Err(error) => return (Config::default(), vec![error.to_string().trim().to_owned()]),
+    };
+    let mut kept = toml::Table::new();
+    let mut config = Config::default();
+    let mut mistakes = Vec::new();
+    let mut keep = |name: String, with: toml::Table| {
+        let checked = toml::Value::Table(with.clone())
+            .try_into::<Config>()
+            .map_err(|error| error.to_string())
+            .and_then(Config::check);
+        match checked {
+            Ok(checked) => {
+                config = checked;
+                Some(with)
+            }
+            Err(error) => {
+                mistakes.push(format!("[{name}] is left out: {}", error.trim()));
+                None
+            }
+        }
+    };
+    for (name, value) in table {
+        match value {
+            toml::Value::Table(sections) if name == "features" => {
+                let mut features = toml::Table::new();
+                for (section, settings) in sections {
+                    let mut trying = features.clone();
+                    trying.insert(section.clone(), settings);
+                    let mut with = kept.clone();
+                    with.insert(name.clone(), toml::Value::Table(trying.clone()));
+                    if let Some(with) = keep(format!("features.{section}"), with) {
+                        kept = with;
+                        features = trying;
+                    }
+                }
+            }
+            value => {
+                let mut with = kept.clone();
+                with.insert(name.clone(), value);
+                if let Some(with) = keep(name, with) {
+                    kept = with;
+                }
+            }
+        }
+    }
+    (config, mistakes)
+}
+
 #[cfg(test)]
 #[path = "config_test.rs"]
 mod tests;

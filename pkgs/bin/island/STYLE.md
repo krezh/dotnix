@@ -37,6 +37,8 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Colors come from `theme.rs`. Never write a color in a feature.
 - Use the whole Catppuccin Mocha palette, not mostly blue: give different things different colors.
 - `ACCENT` means active or interactive; `CRITICAL` means something is wrong.
+- Sound going out is blue and coming in is mauve, on the dashboard, in the Sound panel and as they
+  change.
 - A holiday's day off colors its number in the month and the date in the bar, peach unless its
   country is given another color. Red is offered there, as paper calendars have it, but only when it
   is picked.
@@ -49,11 +51,13 @@ Always format through `units.rs`, so a value reads the same everywhere.
   `glides()`. Buttons, tiles and bar widgets light where they are. What is chosen in a list the
   pointer and the keys both move through is glass that always shows (`glass()`).
 - A field to type in hovers as the same glass, under the text cursor: mark it `types()`.
-- A filter field that leaves its row's tabs no room folds to its glyph on the field's fill, lit like
-  a button, while it is empty and takes no typing. Clicked, it opens to its width over the row's end,
-  led by the same glyph, and folds again once it is empty and let go. Its left edge glides on the
-  strip pill's spring, the glyph riding with it, and its words fade in as it opens and out as it
-  folds.
+- A field with little room collapses to its glyph on its own sunken square, 36 px or a row's 28, lit
+  like a button (`InputView::collapsed`). Clicked, it opens to its width. With room for that before
+  what is beside it, it opens in place, its left edge gliding on the strip pill's spring with the
+  glyph riding on it, and stays open while it holds text. Without, it pops out as a dropdown's list
+  does: a raised surface grows out of the square around it, over the panel, and folds back at a
+  click anywhere else. The text stays, the square lit in the accent while it holds some and red-edged
+  while that is wrong. One that sends opens around its button, whose glyph is the one that showed.
 - What is currently selected uses `ui::selected_fill`, the gray. It marks a choice, not the pointer.
 - A strip's picked tab is the same glass in that gray (`chosen_glass()`), its glyph or label white;
   on the top strip, while the dashboard's views are out, the picked view's glyph is accent blue. It
@@ -61,6 +65,9 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A card (`card_surface()`, and a switch tile) is glass at rest on a darker fill, through `.card()`:
   a light tint fading down it, a fine rim and a shine along its top, over a crust layer, lifted off
   the panel by one even shadow its own size. No outline outside it.
+- A notification card is solid instead (`Look::Solid`): one even color all the way down with a clear
+  edge and a deeper shadow, so it stands off the panel and covers the one it lies on. The edges of
+  those folded behind it are each a little darker.
 - A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is nearly clear
   glass on a thin crust layer, so it reads over a light wallpaper: its rim and the light along its
   top carry it, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active or
@@ -87,20 +94,32 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - Controls keep their established shapes. Do not swap one for a pill to make it fit.
 - Layouts must still work with many items, not just the few in a mockup.
 - A view of settings is as tall as what it holds, and scrolls only once the screen has no more room.
+- A panel with nothing to show is one `Block::empty_panel` centred straight on the panel, under its
+  header and any controls, never in a card. It keeps the notification list's width and height there.
+  Only a titled card or tile that is one part of a panel holds its own, centred under its title.
+- A search with nothing to list shows it across the whole room under the field, in place of the
+  preview too.
 - No visible scrollbars. Scrolling regions use soft edge fades (`components::edges`) instead.
+- A screen of a tool that is still being read, or cannot be, says so in the same way
+  (`molt::parts::reading` and `cannot`): its glyph, what is happening or could not be done, and why.
 
 ## Depth
 
 - A strip's track is sunk into the panel, and what is picked in it stands up from the track. Both
   draw through `gpu::depth::Depth`: `Sunken` for a track, `Raised` for the picked pill on it, and
-  `Proud` for a button standing beside a strip. Nothing draws its own shadows or light lines
+  `Proud` for a small tag. A dropdown beside a strip is as tall as it but raised glass, as every
+  dropdown's chip is. Nothing draws its own shadows or light lines
   for this.
 - A raised pill is chosen glass on a solid base, so the groove does not show through it. Its light
   along the top is the glass's own shine; it draws no second line.
 - Dividers in a track are cut into it: a dark line with a light one beside it.
 - What an open row holds is sunk into its card, and its buttons stand up from it as raised glass.
   The card's own dividers are cut in the same way as a track's.
-- A slim field (`InputView::slim`) is sunk into its card.
+- Every field to type in is sunk into its card (`blocks::surface::field`), 36 px tall, or 28 px in a
+  row beside its buttons and 48 px over the launcher's, clipboard's and keybinds' results. Its edge
+  lights in the accent while it is typed in. What it holds being turned down turns the edge red
+  (`InputView::wrong`) until it is typed in again, with why in words nearby. The edges fade into each
+  other, and the caret stands still.
 - A small solid color, such as a check box or a color dot, is a `Depth::Bead`: lit along its top,
   over a small shadow.
 
@@ -129,17 +148,30 @@ Always format through `units.rs`, so a value reads the same everywhere.
   and back, never let content blink to nothing, and never show two copies of the same text at once.
 - Words and icons rest on whole pixels and glide between them on the way (`Sprite::glided`). Give it
   where they rest and how far off they are; rounding a moving place makes them wait, then hop.
+- What rests at the bar's right end splits off that end as a droplet; everything else splits off the
+  end the config picks.
+- Missed notifications are lines, each in its app's color, the newest on top and up to four with
+  the count beside them past that. They rest faint at the end of the bar while nothing is missed,
+  and stand in a droplet while something is. A critical one leads in `CRITICAL`, with a line of it
+  round the droplet; do not disturb greys them and strikes them through.
 - Springs do not overshoot, except a drop of the bar's glass popping out or knocking into the bar,
   which rings once as liquid does.
+- A notification the user is done with slides off sideways, right and left in turn, and those below
+  rise into its room once it is mostly out. In a folded group it uncovers the next one as it goes.
+  One whose time is up rises and fades instead, and takes no turn.
 - The lock's parts hang from each other: the time leads and gives a little as it lands, and the date,
   the field and the rest are pulled along behind it. Out of the bar
   they fall together, never passing each other. Once there they stand still; only what is
   behind the glass goes on flowing.
-- The login screen is the lock without the bar to come out of. It comes up out of black onto the
-  wallpaper, then the time, the date and the field drop in from above together, each from further
-  up so they land as one, and the session picker and power buttons fade in with them.
+- The login screen is the lock pouring out of the boot splash's square instead of the bar. The square
+  stands on black just as the splash left it while the time comes in on it, then the glass pours over
+  the screen, sides ahead and foot last. The time flies up and grows out of it, the date and the field
+  go with it, and the wallpaper comes in inside the glass, never beside it. Logging in takes the glass
+  up into the bar.
 - A dropdown at the foot of the screen grows up out of its chip, keeping its foot, centred on the
   chip as far as the screen lets it.
+- A panel opened from a droplet grows out of that droplet, over the bar, which stays put until the
+  panel covers it, and closing it shrinks the panel back into the droplet.
 - Motion matches the island's own morph: it grows evenly from its source, with content held in
   place and uncovered.
 - Something that shows in more than one place, such as a tray app's icon in the bar, the fold's

@@ -15,7 +15,7 @@ use crate::{
     },
     features::PanelCx,
     panel::{
-        Block, ButtonRow, Header, IconButton, InputView, PanelView, PromptView, Reveal,
+        Block, ButtonRow, EmptyView, Header, IconButton, InputView, PanelView, PromptView, Reveal,
         SharedString,
     },
     panels::{nice_peak, series, tile_meter, titled},
@@ -52,6 +52,10 @@ fn hero(name: impl Into<SharedString>, lines: Vec<String>) -> Part {
     }
 }
 
+fn nothing(glyph: &str, title: &str, text: &str, p: &PanelCx<'_>) -> Vec<Part> {
+    vec![Part::Empty(EmptyView::new(p.glyph(glyph), title, text))]
+}
+
 fn joining<'a>(state: &'a State, ssid: &str) -> Option<&'a Joining> {
     state
         .joining
@@ -59,16 +63,18 @@ fn joining<'a>(state: &'a State, ssid: &str) -> Option<&'a Joining> {
         .filter(|joining| joining.ssid == ssid)
 }
 
-fn wifi_tile(state: &State) -> Tile {
+fn wifi_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let wifi = state.wifi.as_ref();
     let active = wifi.and_then(|wifi| wifi.active());
     let (stat_text, parts) = match (wifi, active, state.connecting()) {
         (Some(wifi), _, _) if !wifi.enabled => (
             stat("Off", OVERLAY2),
-            vec![hero(
+            nothing(
+                "network-wifi-off",
                 "Wi-Fi is off",
-                vec!["Turn it on with the button above".into()],
-            )],
+                "Turn it on with the button above.",
+                p,
+            ),
         ),
         (_, _, Some(joining)) => (
             stat("…", BLUE),
@@ -103,7 +109,7 @@ fn wifi_tile(state: &State) -> Tile {
         ),
         _ => (
             stat("—", OVERLAY2),
-            vec![hero("Not connected", vec!["Pick a network to join".into()])],
+            nothing("tab-network", "Not connected", "Pick a network to join.", p),
         ),
     };
     titled("network-wifi", 1, "Wi-Fi", Some(stat_text), parts)
@@ -254,7 +260,18 @@ fn network_entry(network: &AccessPoint, state: &State, p: &PanelCx<'_>) -> Entry
 
 fn networks_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let Some(wifi) = &state.wifi else {
-        return titled("network-networks", 2, "Networks", None, Vec::new());
+        return titled(
+            "network-networks",
+            2,
+            "Networks",
+            None,
+            nothing(
+                "network-wifi-off",
+                "No Wi-Fi device",
+                "Plug one in to see networks.",
+                p,
+            ),
+        );
     };
     if !wifi.enabled {
         return titled(
@@ -262,7 +279,12 @@ fn networks_tile(state: &State, p: &PanelCx<'_>) -> Tile {
             2,
             "Networks",
             None,
-            vec![hero("Wi-Fi is off", Vec::new())],
+            nothing(
+                "network-wifi-off",
+                "Wi-Fi is off",
+                "Networks show here once it is on.",
+                p,
+            ),
         );
     }
     let count = wifi.networks.len();
@@ -362,13 +384,7 @@ fn vpn_tile(state: &State, span: usize, p: &PanelCx<'_>) -> Tile {
             span,
             "VPN",
             Some(stat_text),
-            vec![hero(
-                "No VPNs",
-                vec![
-                    "Add one to NetworkManager".into(),
-                    "to switch it here".into(),
-                ],
-            )],
+            nothing("network-vpn", "No VPNs", "Add one in NetworkManager.", p),
         );
     }
     let mut parts = vec![Part::Entries {
@@ -421,14 +437,14 @@ fn vpn_tile(state: &State, span: usize, p: &PanelCx<'_>) -> Tile {
     titled("network-vpn", span, "VPN", Some(stat_text), parts)
 }
 
-fn connection_tile(state: &State) -> Tile {
+fn connection_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let Some(link) = &state.link else {
         return titled(
             "network-connection",
             1,
             "Connection",
             Some(stat("Offline", OVERLAY2)),
-            vec![hero("Offline", vec!["No connection is up".into()])],
+            nothing("network-offline", "Offline", "No connection is up.", p),
         );
     };
     let now = crate::time::now();
@@ -507,7 +523,7 @@ fn usage_tile(state: &State) -> Tile {
     )
 }
 
-fn access_point_tile(state: &State) -> Tile {
+fn access_point_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let Some((wifi, active)) = state
         .wifi
         .as_ref()
@@ -518,7 +534,12 @@ fn access_point_tile(state: &State) -> Tile {
             1,
             "Access point",
             Some(stat("—", OVERLAY2)),
-            vec![hero("Not connected", Vec::new())],
+            nothing(
+                "tab-network",
+                "Not connected",
+                "It shows here once you join one.",
+                p,
+            ),
         );
     };
     let width = if active.width > 0 {
@@ -594,7 +615,7 @@ fn channels_tile(state: &State) -> Tile {
     )
 }
 
-fn interfaces_tile(state: &State) -> Tile {
+fn interfaces_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let up = state
         .interfaces
         .iter()
@@ -605,38 +626,52 @@ fn interfaces_tile(state: &State) -> Tile {
         1,
         "Interfaces",
         Some(stat(format!("{up} up"), SUBTEXT1)),
-        vec![Part::Entries {
-            entries: state
-                .interfaces
-                .iter()
-                .map(|interface| Entry {
-                    lead: Some(EntryLead::Dot(if interface.up { GREEN } else { OVERLAY2 })),
-                    title: interface.name.clone().into(),
-                    title_color: None,
-                    detail: interface.kind.clone().into(),
-                    value: if interface.up {
-                        rate(interface.rate).into()
-                    } else {
-                        "down".into()
-                    },
-                    value_color: OVERLAY2,
-                    chosen: None,
-                    on_click: None,
-                })
-                .collect(),
-            scroll: true,
-        }],
+        if state.interfaces.is_empty() {
+            nothing(
+                "network-wired",
+                "No interfaces",
+                "They show here once one is found.",
+                p,
+            )
+        } else {
+            vec![Part::Entries {
+                entries: state
+                    .interfaces
+                    .iter()
+                    .map(|interface| Entry {
+                        lead: Some(EntryLead::Dot(if interface.up { GREEN } else { OVERLAY2 })),
+                        title: interface.name.clone().into(),
+                        title_color: None,
+                        detail: interface.kind.clone().into(),
+                        value: if interface.up {
+                            rate(interface.rate).into()
+                        } else {
+                            "down".into()
+                        },
+                        value_color: OVERLAY2,
+                        chosen: None,
+                        on_click: None,
+                    })
+                    .collect(),
+                scroll: true,
+            }]
+        },
     )
 }
 
-fn ethernet_tile(state: &State) -> Tile {
+fn ethernet_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     let Some(wired) = &state.wired else {
         return titled(
             "network-ethernet",
             1,
             "Ethernet",
             Some(stat("—", OVERLAY2)),
-            vec![hero("No wired port", Vec::new())],
+            nothing(
+                "network-wired",
+                "No wired port",
+                "One shows here once it is found.",
+                p,
+            ),
         );
     };
     let (stat_text, name, line) = if wired.active {
@@ -675,33 +710,42 @@ fn ethernet_tile(state: &State) -> Tile {
     )
 }
 
-fn routes_tile(state: &State) -> Tile {
+fn routes_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     titled(
         "network-routes",
         1,
         "Routes",
         Some(stat(state.routes.len().to_string(), SUBTEXT1)),
-        vec![Part::Entries {
-            entries: state
-                .routes
-                .iter()
-                .map(|route| Entry {
-                    lead: None,
-                    title: route.destination.clone().into(),
-                    title_color: None,
-                    detail: route
-                        .via
-                        .as_ref()
-                        .map_or_else(|| "on link".to_owned(), |via| format!("via {via}"))
-                        .into(),
-                    value: route.interface.clone().into(),
-                    value_color: OVERLAY2,
-                    chosen: None,
-                    on_click: None,
-                })
-                .collect(),
-            scroll: true,
-        }],
+        if state.routes.is_empty() {
+            nothing(
+                "network-route",
+                "No routes",
+                "They show here once you are online.",
+                p,
+            )
+        } else {
+            vec![Part::Entries {
+                entries: state
+                    .routes
+                    .iter()
+                    .map(|route| Entry {
+                        lead: None,
+                        title: route.destination.clone().into(),
+                        title_color: None,
+                        detail: route
+                            .via
+                            .as_ref()
+                            .map_or_else(|| "on link".to_owned(), |via| format!("via {via}"))
+                            .into(),
+                        value: route.interface.clone().into(),
+                        value_color: OVERLAY2,
+                        chosen: None,
+                        on_click: None,
+                    })
+                    .collect(),
+                scroll: true,
+            }]
+        },
     )
 }
 
@@ -791,29 +835,38 @@ fn dns_tile(state: &State) -> Tile {
     )
 }
 
-fn ports_tile(state: &State) -> Tile {
+fn ports_tile(state: &State, p: &PanelCx<'_>) -> Tile {
     titled(
         "network-ports",
         1,
         "Listening ports",
         Some(stat(state.ports.len().to_string(), MAUVE)),
-        vec![Part::Entries {
-            entries: state
-                .ports
-                .iter()
-                .map(|port| Entry {
-                    lead: None,
-                    title: port.app.clone().into(),
-                    title_color: None,
-                    detail: port.protocol.into(),
-                    value: port.port.to_string().into(),
-                    value_color: MAUVE,
-                    chosen: None,
-                    on_click: None,
-                })
-                .collect(),
-            scroll: true,
-        }],
+        if state.ports.is_empty() {
+            nothing(
+                "network-listening",
+                "Nothing listening",
+                "Apps that listen show here.",
+                p,
+            )
+        } else {
+            vec![Part::Entries {
+                entries: state
+                    .ports
+                    .iter()
+                    .map(|port| Entry {
+                        lead: None,
+                        title: port.app.clone().into(),
+                        title_color: None,
+                        detail: port.protocol.into(),
+                        value: port.port.to_string().into(),
+                        value_color: MAUVE,
+                        chosen: None,
+                        on_click: None,
+                    })
+                    .collect(),
+                scroll: true,
+            }]
+        },
     )
 }
 
@@ -930,13 +983,13 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
             },
             placeholder: "Password".into(),
             max_lines: 1,
-            slim: false,
             send_glyph: p.glyph("network-join"),
             on_send: ready
                 .then(|| p.on_local::<Network>(|network, view: &mut View| view.submit(network))),
             busy,
             on_stop: None,
             focused: true,
+            wrong: !prompt.typed && attempt.is_some_and(|joining| joining.failed.is_some()),
             on_focus: None,
             ..Default::default()
         }),
@@ -961,35 +1014,44 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
 }
 
 pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
-    let columns = if state.wifi.is_some() {
+    let switches = if state.wifi.as_ref().is_some_and(|wifi| wifi.enabled) {
+        vec![networks_tile(state, p), vpn_tile(state, 1, p)]
+    } else {
+        vec![vpn_tile(state, 2, p), routes_tile(state, p)]
+    };
+    let columns = if !state.on_cable() {
         vec![
-            vec![wifi_tile(state), signal_tile(state), latency_tile(state)],
+            vec![wifi_tile(state, p), signal_tile(state), latency_tile(state)],
             vec![networks_tile(state, p), traffic_tile(state)],
             vec![
                 vpn_tile(state, 1, p),
-                connection_tile(state),
+                connection_tile(state, p),
                 usage_tile(state),
             ],
             vec![
-                access_point_tile(state),
+                access_point_tile(state, p),
                 channels_tile(state),
-                interfaces_tile(state),
+                interfaces_tile(state, p),
             ],
         ]
     } else {
         vec![
             vec![
-                ethernet_tile(state),
+                ethernet_tile(state, p),
                 traffic_tile(state),
                 latency_tile(state),
             ],
             vec![
-                connection_tile(state),
+                connection_tile(state, p),
                 usage_tile(state),
-                interfaces_tile(state),
+                interfaces_tile(state, p),
             ],
-            vec![vpn_tile(state, 2, p), routes_tile(state)],
-            vec![connections_tile(state), dns_tile(state), ports_tile(state)],
+            switches,
+            vec![
+                connections_tile(state),
+                dns_tile(state),
+                ports_tile(state, p),
+            ],
         ]
     };
     let mut blocks = Vec::new();

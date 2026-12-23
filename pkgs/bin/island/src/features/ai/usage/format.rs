@@ -6,14 +6,23 @@ use crate::{
     units,
 };
 
+const SLIP: f64 = 1e-6;
+
 /// Usage as a percentage, truncated rather than rounded so a limit reads 100% only once it is
 /// spent.
 pub(in crate::features::ai) fn percent(value: f64) -> String {
     if (0.0..1.0).contains(&value) && value > 0.0 {
-        format!("{:.1}%", (value * 10.0).floor() / 10.0)
+        format!("{:.1}%", (value * 10.0 + SLIP).floor() / 10.0)
     } else {
-        format!("{:.0}%", value.floor())
+        format!("{:.0}%", (value + SLIP).floor())
     }
+}
+
+pub(in crate::features::ai) fn clock(at: i64) -> String {
+    use chrono::TimeZone;
+    let at = chrono::Local.timestamp_millis_opt(at).single();
+    at.map(|at| at.format("%H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// A day as `Thu 10 Dec`, in local time.
@@ -141,17 +150,15 @@ pub(in crate::features::ai) fn badge(
     if !freshness.is_fresh() {
         return format!("{}?", percent(limit.used));
     }
-    if countdown {
-        if let Some(at) = limit.resets_at {
-            return self::countdown(at, now);
-        }
+    if countdown && let Some(at) = limit.resets_at {
+        return self::countdown(at, now);
     }
     percent(limit.used)
 }
 
 pub(in crate::features::ai) fn next_countdown_ms(at: i64, now: i64) -> Option<u64> {
     let left = u64::try_from(at - now).ok().filter(|&left| left > 0)?;
-    let minutes = (left + 59_999) / 60_000;
+    let minutes = left.div_ceil(60_000);
     let threshold = if minutes < 1440 {
         (minutes - 1) * 60_000
     } else {

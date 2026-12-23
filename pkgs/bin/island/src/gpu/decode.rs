@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashSet,
+    panic::{self, AssertUnwindSafe},
     path::PathBuf,
     sync::{Arc, mpsc},
     task::{Context, Poll},
@@ -53,7 +54,10 @@ impl Decoder {
         supervisor::spawn("island-pictures", move || {
             for job in asked {
                 let size = (job.key.1, job.key.2);
-                let rgba = framed_picture(&job.source, size, job.framing);
+                let rgba = panic::catch_unwind(AssertUnwindSafe(|| {
+                    framed_picture(&job.source, size, job.framing)
+                }))
+                .unwrap_or_default();
                 let done = Done {
                     key: job.key,
                     rgba,

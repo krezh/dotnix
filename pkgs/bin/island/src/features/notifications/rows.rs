@@ -6,8 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::card;
+use super::{
+    card,
+    exit::{Exit, Turns},
+};
 use crate::{
+    components::stack,
     spring::Spring,
     stage::{CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
 };
@@ -16,12 +20,6 @@ pub const ENTER_DRIFT: f32 = 12.0;
 pub const LEAVE_STAGGER: Duration = Duration::from_millis(45);
 /// The most that leave one after another; any more leave with the last of them.
 pub const STAGGERED: u32 = 8;
-
-/// How far a leaving row has slid out, 0 to 1, as its fold goes from 1 to 0: it is gone by
-/// halfway, and the room it took closes after.
-pub fn sliding(fold: f32) -> f32 {
-    (1.0 - (fold - 0.5) * 2.0).clamp(0.0, 1.0)
-}
 
 /// What one list adds to the shared motion.
 pub trait Kind: Sized {
@@ -42,17 +40,23 @@ pub trait Kind: Sized {
         1.0
     }
 
+    /// Slides off as it leaves, rather than fading where it is.
+    fn slides(_: &Self::Body) -> bool {
+        true
+    }
+
     fn enter(place: &Self::Place, animate: bool, reveal_at: Instant) -> Self::Extra;
 
-    /// A row starting to leave, before it gives its room back.
-    fn leave(_: &mut Row<Self>) {}
+    /// A row starting to leave as `placed` stay, before it gives its room back.
+    fn leave(_: &mut Row<Self>, _: &[Place<Self>]) {}
 
     /// A row placed again where `place` says; `left` is how many began leaving in this layout.
     fn kept(_: &mut Row<Self>, _: &Place<Self>, _: Kept) {}
 
     fn assign(row: &mut Row<Self>, place: Self::Place);
 
-    fn advance(_: &mut Self::Extra, _: f32, _: Instant) {}
+    /// `out` is how far out of the way its row is, 0 to 1.
+    fn advance(_: &mut Self::Extra, _: f32, _: f32, _: Instant) {}
 
     fn settled(_: &Self::Extra) -> bool {
         true
@@ -62,15 +66,13 @@ pub trait Kind: Sized {
 #[derive(Clone, Copy)]
 pub struct Kept {
     pub animate: bool,
-    pub now: Instant,
     pub left: u32,
 }
 
 pub struct Row<K: Kind> {
     pub body: K::Body,
     pub y: Spring,
-    /// 1 while it stays; as it leaves, it slides out by halfway to 0 and the room it took closes.
-    pub fold: Spring,
+    pub exit: Exit,
     pub alpha: Spring,
     pub leaving: bool,
     pub extra: K::Extra,
@@ -92,20 +94,11 @@ impl<K: Kind> Row<K> {
         self.height
     }
 
-    /// How far it has slid out, 0 to 1.
-    pub fn out(&self) -> f32 {
-        if self.leaving {
-            sliding(self.fold.value())
-        } else {
-            0.0
-        }
-    }
-
-    /// The room a leaving row still takes from those below it: all of it while it slides out,
-    /// then closing.
+    /// The room a leaving row still takes from those below it: all of it until it is mostly out
+    /// of the way, then closing.
     fn folding(&self) -> f32 {
         if self.leaving {
-            self.room * (self.fold.value() * 2.0).clamp(0.0, 1.0)
+            self.room * self.exit.room()
         } else {
             0.0
         }
@@ -125,6 +118,7 @@ pub struct Place<K: Kind> {
 pub struct Rows<K: Kind> {
     rows: Vec<Row<K>>,
     height: f32,
+    turns: Turns,
     /// Laying out another set in place of this one, as a swap does.
     pub swapping: bool,
 }
@@ -134,6 +128,7 @@ impl<K: Kind> Default for Rows<K> {
         Self {
             rows: Vec::new(),
             height: 0.0,
+            turns: Turns::default(),
             swapping: false,
         }
     }
@@ -154,7 +149,13 @@ impl<K: Kind> Rows<K> {
 
     /// How tall it all is where the rows are going, with the room those leaving still take.
     pub fn full_height(&self) -> f32 {
-        self.height + self.rows.iter().map(Row::folding).sum::<f32>()
+        let folding: f32 = self.rows.iter().map(Row::folding).sum();
+        if self.is_empty() {
+            // The last of them has nothing below it to keep a gap to.
+            (folding - stack::GAP).max(0.0)
+        } else {
+            self.height + folding
+        }
     }
 
     /// Where each row is drawn, in the order of [`Self::rows`]: below every row folding away
@@ -200,14 +201,18 @@ impl<K: Kind> Rows<K> {
             row.leaving = true;
             if swapping {
                 row.room = 0.0;
-                row.fold.retarget(0.0, CONTENT_OUT);
+                row.exit.melt(CONTENT_OUT);
                 continue;
             }
-            K::leave(row);
-            if animate {
-                // Several leaving at once, as when cleared, fold away one after another.
-                row.fold
-                    .retarget_at(0.0, card::FOLD, now + LEAVE_STAGGER * left.min(STAGGERED));
+            K::leave(row, &placed);
+            if animate && row.alpha.target() > 0.0 {
+                // Several leaving at once, as when cleared, go one after another.
+                if K::slides(&row.body) {
+                    row.exit
+                        .slide(&mut self.turns, now + LEAVE_STAGGER * left.min(STAGGERED));
+                } else {
+                    row.exit.fade(CONTENT_OUT);
+                }
                 left += 1;
                 // Those below take their new places at once, and are drawn lower by what it still
                 // takes, so they rise with its edge.
@@ -216,7 +221,7 @@ impl<K: Kind> Rows<K> {
                     below.y.shift(-room);
                 }
             } else {
-                row.fold.reset(0.0);
+                row.exit.cut();
             }
         }
 
@@ -228,13 +233,13 @@ impl<K: Kind> Rows<K> {
             for slot in rows {
                 if slot.as_ref().is_some_and(|row| row.leaving)
                     && let Some(row) = slot.take()
-                    && !row.fold.is_settled()
+                    && !row.exit.is_done()
                 {
                     next.push(row);
                 }
             }
         };
-        let kept = Kept { animate, now, left };
+        let kept = Kept { animate, left };
         let mut next = Vec::with_capacity(placed.len());
         for place in placed {
             let key = K::key(&place.body);
@@ -256,7 +261,7 @@ impl<K: Kind> Rows<K> {
                     let mut row = Row {
                         body: place.body.clone(),
                         y: Spring::new(place.y - ENTER_DRIFT, motion, 0.1),
-                        fold: Spring::new(1.0, card::FOLD, 0.001),
+                        exit: Exit::new(card::LIST_W),
                         alpha: Spring::new(0.0, fade_in, 0.002),
                         leaving: false,
                         extra: K::enter(&place.extra, animate, reveal_at),
@@ -299,18 +304,17 @@ impl<K: Kind> Rows<K> {
     pub fn advance(&mut self, dt: f32, now: Instant) {
         for row in &mut self.rows {
             row.y.advance(dt, now);
-            row.fold.advance(dt, now);
+            row.exit.advance(dt, now);
             row.alpha.advance(dt, now);
-            K::advance(&mut row.extra, dt, now);
+            K::advance(&mut row.extra, row.exit.out(), dt, now);
         }
-        self.rows
-            .retain(|row| !(row.leaving && row.fold.is_settled()));
+        self.rows.retain(|row| !(row.leaving && row.exit.is_done()));
     }
 
     pub fn is_settled(&self) -> bool {
         self.rows.iter().all(|row| {
             row.y.is_settled()
-                && row.fold.is_settled()
+                && row.exit.is_settled()
                 && row.alpha.is_settled()
                 && K::settled(&row.extra)
         })

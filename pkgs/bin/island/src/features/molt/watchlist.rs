@@ -26,7 +26,7 @@ use crate::{
 };
 
 const LIST_W: f32 = 330.0;
-const FIELD_H: f32 = 34.0;
+const FIELD_H: f32 = 36.0;
 const FIELD_GAP: f32 = 10.0;
 const DOT: f32 = 12.0;
 /// The detail's parts over its branches: the chips and buttons, the title, the status line, the
@@ -113,7 +113,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
     let Some(screen) = &state.watchlist else {
         return (
             views(None, Some(back), p),
-            vec![Block::note("Reading the watchlist…")],
+            super::parts::reading("molt-watchlist", "Reading the watchlist…", p),
         );
     };
     let shown = present::view(screen);
@@ -132,7 +132,6 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
         text: shown.track.clone().into(),
         placeholder: shown.track_placeholder.into(),
         max_lines: 1,
-        slim: false,
         send_glyph: p.glyph("molt-track"),
         on_send: shown
             .track_enabled
@@ -140,6 +139,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
         busy: screen.tracking,
         on_stop: None,
         focused: view.focus == Focus::Track,
+        wrong: shown.track_wrong,
         on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Track)),
         ..Default::default()
     });
@@ -174,7 +174,8 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
             glyph: p.glyph("molt-search"),
             query: shown.query.clone().into(),
             placeholder: shown.filter_placeholder.into(),
-            empty: shown.empty.into(),
+            empty: EmptyView::new(p.glyph("molt-watchlist"), shown.empty, ""),
+            unmatched: "Try fewer letters, or other words.".into(),
             filters: None,
             rows,
             pictures: false,
@@ -198,6 +199,7 @@ pub(super) fn watchlist(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views
 
     let detail = match &shown.detail {
         None => vec![Block::Empty(EmptyView {
+            min_width: None,
             tint: None,
             glyph: p.glyph("molt-watchlist"),
             title: "Nothing selected".into(),

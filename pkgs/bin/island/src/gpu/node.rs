@@ -221,6 +221,10 @@ pub struct Node {
     depth: Option<(Depth, f32)>,
     opacity: f32,
     clip: bool,
+    /// How far past its sides it shows what it clips.
+    aside: f32,
+    spill: f32,
+    redraws_after: f32,
     content: Content,
     name: Option<u64>,
     children: Vec<Node>,
@@ -299,6 +303,9 @@ pub fn div() -> Node {
         depth: None,
         opacity: 1.0,
         clip: false,
+        aside: 0.0,
+        spill: 0.0,
+        redraws_after: f32::INFINITY,
         content: Content::None,
         name: None,
         children: Vec::new(),
@@ -933,6 +940,25 @@ impl Node {
     pub fn scrolls(mut self, key: impl Into<SharedString>) -> Self {
         self.scroll = Some(key.into());
         self.clip = true;
+        self
+    }
+
+    /// What it clips still shows this far past its sides, such as rows sliding off.
+    pub fn shows_aside(mut self, by: f32) -> Self {
+        self.aside = by;
+        self
+    }
+
+    /// What it scrolls is drawn this far past its edges, such as the shadows of its cards, though
+    /// past its top and bottom only while nothing more lies that way.
+    pub fn spills(mut self, by: f32) -> Self {
+        self.spill = by;
+        self
+    }
+
+    /// Holds only what is near what shows, so once scrolled this far it is laid out again.
+    pub fn redraws_after(mut self, by: f32) -> Self {
+        self.redraws_after = by;
         self
     }
 
@@ -2177,7 +2203,7 @@ impl Painting<'_> {
                 },
             ));
         }
-        let mine = [x, y, x + w, y + h];
+        let mine = [x - node.aside, y, x + w + node.aside, y + h];
         let own_clip = node
             .clip
             .then(|| clip.map_or(mine, |outer| overlap(mine, outer)));
@@ -2219,6 +2245,8 @@ impl Painting<'_> {
                 fixed: node.scroll_at.is_some(),
                 clip: own_clip.unwrap_or(mine),
                 soft: node.soft.then(|| room.min(node.soft_reach).max(0.0)),
+                spill: node.spill,
+                redraws_after: node.redraws_after,
                 rebuilds: false,
                 moved: 0.0,
                 carried: 0.0,

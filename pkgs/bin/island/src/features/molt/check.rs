@@ -7,7 +7,7 @@ use molt_core::{
     home::repository::{self, RepositoryKind},
     watchlist::{
         PrState, StepState,
-        db::{list_prs, open_db, save_pr},
+        db::{list_prs, open_db, update_pr},
         github::fetch_pr,
     },
 };
@@ -48,10 +48,10 @@ pub(super) fn check(fetch: bool) -> Result<Report, String> {
 fn watchlist(fetch: bool) -> Option<Watchlist> {
     let conn = open_db().ok()??;
     if fetch && let Ok(watched) = list_prs(&conn) {
-        for pr in watched {
+        for pr in watched.into_iter().filter(|pr| !pr.is_settled()) {
             if let Ok(refreshed) = fetch_pr(&pr.owner, &pr.repo, pr.pr_number, Some(pr.id), &NEVER)
             {
-                let _ = save_pr(&conn, &refreshed);
+                let _ = update_pr(&conn, pr.id, &refreshed);
             }
         }
     }

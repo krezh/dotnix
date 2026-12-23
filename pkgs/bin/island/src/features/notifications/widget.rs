@@ -1,22 +1,15 @@
 use super::{Cards, Notifications, State};
 use crate::{
-    bar_widget::{BarWidget, Part},
+    bar::ICON_GAP,
+    bar_widget::{BarWidget, Emphasis, Frame, Part},
     features::{Surface, WidgetCx},
-    theme::{ACCENT, OVERLAY1},
+    theme::CRITICAL,
     units::plural,
 };
 
 impl Notifications {
     pub(super) fn widget_view(&self, state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
         let missed = state.missed.len();
-        let color = if missed > 0 && !state.dnd {
-            ACCENT
-        } else {
-            OVERLAY1
-        };
-        let icon = w
-            .local::<Cards>()
-            .map(|cards| Part::Drawing(cards.dots.drawing(color)));
         let tip = match (missed, state.dnd) {
             (0, false) => "No missed notifications".to_owned(),
             (0, true) => "Do not disturb is on".to_owned(),
@@ -26,11 +19,30 @@ impl Notifications {
                 if dnd { " · do not disturb" } else { "" }
             ),
         };
-        Some(
-            w.base()
-                .tip(tip)
-                .parts(icon)
-                .on_click(w.toggle(Self::panel_handle())),
-        )
+        let widget = w
+            .base()
+            .gap(ICON_GAP)
+            .tip(tip)
+            .on_click(w.toggle(Self::panel_handle()));
+        let widget = match w.local::<Cards>().map(|cards| &cards.lines) {
+            Some(lines) => {
+                let many = lines.many();
+                let count = (many > 0.0).then(|| {
+                    Part::Widget(
+                        BarWidget::new(Frame::Row)
+                            .color(lines.color())
+                            .opacity(many)
+                            .share(many)
+                            .part(Part::text(lines.count.to_string(), Emphasis::Label)),
+                    )
+                });
+                widget
+                    .part(Part::Drawing(lines.drawing()))
+                    .parts(count)
+                    .rim(CRITICAL, lines.rim())
+            }
+            None => widget,
+        };
+        Some(if missed > 0 { widget.droplet() } else { widget })
     }
 }

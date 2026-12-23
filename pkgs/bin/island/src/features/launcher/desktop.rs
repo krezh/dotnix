@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
 };
 
@@ -40,6 +40,7 @@ fn parse(path: &Path, id: String) -> Option<App> {
     let mut icon = String::new();
     let mut kind = String::new();
     let mut hidden = false;
+    let (mut only, mut not) = (None, None);
     for (key, value) in entries::keys(&raw) {
         let value = value.to_owned();
         match key {
@@ -53,7 +54,12 @@ fn parse(path: &Path, id: String) -> Option<App> {
                     .map(str::to_lowercase)
                     .collect()
             }
-            "Exec" => app.exec = value,
+            "Exec" => app.exec = entries::unescaped(&value),
+            "TryExec" if !value.is_empty() => {
+                hidden |= launch::resolve(&entries::unescaped(&value)).is_none();
+            }
+            "OnlyShowIn" => only = Some(value),
+            "NotShowIn" => not = Some(value),
             "Terminal" => app.terminal = value == "true",
             "Path" if !value.is_empty() => app.directory = Some(PathBuf::from(value)),
             "Icon" => icon = value,
@@ -62,6 +68,8 @@ fn parse(path: &Path, id: String) -> Option<App> {
             _ => {}
         }
     }
+    let current = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    hidden |= !current.is_empty() && !entries::shown_in(&current, only.as_deref(), not.as_deref());
     if hidden || kind != "Application" || app.name.is_empty() || app.exec.is_empty() {
         return None;
     }

@@ -106,26 +106,24 @@ pub(super) fn popup(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
         return None;
     }
     let now = time::now_ms();
-    if let Some(ms) = state
-        .requests
+    let cards = view.cards(state);
+    if let Some(ms) = cards
         .iter()
-        .chain(view.leaving.iter().map(|(request, _)| request))
-        .filter_map(|request| format::next_ago_ms(request.received_at, now))
+        .filter_map(|(request, _)| format::next_ago_ms(request.received_at, now))
         .min()
     {
         p.redraw_in(Duration::from_millis(ms));
     }
-    let waiting = state
-        .requests
-        .iter()
-        .map(|request| asking::frame(request, view, p, Some(state.hold), false));
-    let leaving = view
-        .leaving
-        .iter()
-        .map(|(request, _)| asking::frame(request, view, p, None, true));
+    let blocks = cards
+        .into_iter()
+        .map(|(request, leaving)| {
+            let countdown = (!leaving).then_some(state.hold);
+            asking::frame(request, view, p, countdown, leaving)
+        })
+        .collect();
     Some(PanelView {
         scroll: false,
         header: Header::None,
-        blocks: waiting.chain(leaving).collect(),
+        blocks,
     })
 }

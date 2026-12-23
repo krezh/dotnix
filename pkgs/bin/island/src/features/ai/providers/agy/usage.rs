@@ -134,6 +134,11 @@ fn parse_bucket(raw: &Value, group_name: &str) -> Result<Option<Limit>, String> 
         .as_f64()
         .filter(|value| value.is_finite())
         .ok_or_else(invalid_amount)?;
+    let fraction = if (1.0..1.01).contains(&fraction) {
+        1.0
+    } else {
+        fraction
+    };
     let (used, remaining) = percentage((1.0 - fraction) * 100.0)?;
     let id = text(raw, "id").ok_or_else(invalid_report)?;
     let window = text(raw, "window");
@@ -150,6 +155,7 @@ fn parse_bucket(raw: &Value, group_name: &str) -> Result<Option<Limit>, String> 
         severity: severity(None, used),
         exhausts_at: None,
         expected: None,
+        live_at: None,
     }))
 }
 

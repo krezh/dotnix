@@ -49,6 +49,7 @@ fn layout(rows: &MissedList) -> Placed {
         })
         .collect();
     let empty = crate::panel::EmptyView {
+        min_width: None,
         tint: None,
         glyph: None,
         title: "Nothing missed".into(),
@@ -117,7 +118,7 @@ fn an_apps_cards_fold_under_its_heading_until_opened() {
         2,
         "two edges show below the front card"
     );
-    assert_eq!(rows.rows()[1].peek.target(), 1.0);
+    assert_eq!(rows.rows()[1].edges[1].target(), 1.0);
     let folded = rows.visible_height();
     let shown = |rows: &MissedList| {
         let placed = layout(rows);
@@ -138,7 +139,10 @@ fn an_apps_cards_fold_under_its_heading_until_opened() {
     );
     assert!(rows.rows().iter().all(|row| row.alpha.target() == 1.0));
     assert_eq!(shown(&rows), 0, "no edges once spread out");
-    assert!(rows.visible_height() > folded + 2.0 * missed_height(&from("Sonarr", 3), 1) - 1.0);
+    // Two more cards, and no edges showing below the front one.
+    let spread = folded + 2.0 * (missed_height(&from("Sonarr", 3), 1) + stack::GAP)
+        - stack::PEEKS.iter().sum::<f32>();
+    assert!((rows.visible_height() - spread).abs() < 0.01);
 
     rows.toggle("Sonarr");
     settle(&mut rows);
@@ -238,8 +242,8 @@ fn layout_block(rows: &MissedList) -> Block {
 }
 
 #[test]
-fn dismissing_last_or_clearing_keeps_the_final_empty_height_through_the_fade() {
-    for count in [1, 3] {
+fn clearing_closes_down_to_the_empty_state_as_the_cards_go() {
+    for count in [1, 3, 9] {
         let now = Instant::now();
         let mut rows = MissedList::default();
         let items: Vec<_> = (1..=count).map(notification).collect();
@@ -249,9 +253,14 @@ fn dismissing_last_or_clearing_keeps_the_final_empty_height_through_the_fade() {
         let empty_height = layout(&MissedList::default()).visible.unwrap();
         assert!(empty_height > 0.0 && empty_height != occupied);
         assert!(rows.rows().iter().any(|row| row.leaving));
+        let mut before = occupied.max(empty_height);
         for frame in 0..=120 {
-            let view = layout(&rows);
-            assert_eq!(view.visible, Some(empty_height), "frame {frame}");
+            let visible = layout(&rows).visible.unwrap();
+            assert!(
+                visible <= before + 0.01 && before - visible < 80.0,
+                "frame {frame} goes from {before} to {visible}"
+            );
+            before = visible;
             rows.advance(
                 1.0 / 60.0,
                 now + Duration::from_secs_f32(frame as f32 / 60.0),
@@ -259,6 +268,7 @@ fn dismissing_last_or_clearing_keeps_the_final_empty_height_through_the_fade() {
         }
         assert!(rows.rows().is_empty());
         let settled = layout(&rows);
+        assert_eq!(settled.visible, Some(empty_height));
         assert!(
             settled
                 .blocks
@@ -289,4 +299,50 @@ fn cards_on_their_way_somewhere_leave_nothing_to_scroll() {
         placed.visible,
         "it all fits where it is going"
     );
+}
+
+#[test]
+fn the_front_of_a_folded_group_uncovers_the_next_as_it_slides_off() {
+    let now = Instant::now();
+    let mut rows = MissedList::default();
+    let items = [from("Sonarr", 1), from("Sonarr", 2), from("Sonarr", 3)];
+    rows.sync(&items, false, now);
+    let height = rows.visible_height();
+    rows.sync(&items[1..], true, now);
+    let shown = |rows: &MissedList| {
+        let placed = layout(rows);
+        let front = placed
+            .blocks
+            .iter()
+            .filter(|(place, _)| place.drawn.is_none() && !place.leaving)
+            .map(|(place, _)| (place.cut, place.y, place.opacity))
+            .next_back()
+            .unwrap();
+        let leaving = placed
+            .blocks
+            .iter()
+            .position(|(place, _)| place.leaving)
+            .map(|at| (at, placed.blocks[at].0.offset));
+        (front, leaving, placed.blocks.len())
+    };
+    let ((cut, y, opacity), leaving, count) = shown(&rows);
+    assert_eq!(cut, (0.0, LIST_W), "covered whole at first");
+    assert_eq!(opacity, 1.0, "there already, not fading in");
+    assert_eq!(
+        leaving,
+        Some((count - 1, 0.0)),
+        "the leaving one lies on top"
+    );
+    for _ in 0..8 {
+        rows.advance(1.0 / 120.0, Instant::now());
+    }
+    let ((cut, moved, _), leaving, _) = shown(&rows);
+    let offset = leaving.unwrap().1;
+    assert!(offset > 0.0);
+    assert!((LIST_W - cut.1 - offset - 14.0).abs() < 0.01);
+    assert_eq!(moved, y, "it stays where it lies");
+    settle(&mut rows);
+    let ((cut, ..), leaving, _) = shown(&rows);
+    assert_eq!((cut, leaving), ((0.0, 0.0), None));
+    assert_eq!(rows.visible_height(), height - 8.0, "one edge fewer");
 }

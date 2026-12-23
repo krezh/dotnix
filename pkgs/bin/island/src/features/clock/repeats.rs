@@ -43,9 +43,12 @@ impl Repeats {
                 (zones.get(&tzid), date_time)
             }
         };
-        let mut lines = vec![format!("DTSTART:{}", written(start))];
+        let first = written(start);
+        let mut lines = vec![format!("DTSTART:{first}")];
+        let mut ended = false;
         let cadence = if let Some(rule) = rule {
             let rule = rule_on_wall(rule, |at| zone.wall(at));
+            ended = ends_before(&rule, &first);
             lines.push(format!("RRULE:{rule}"));
             cadence::of(&rule, start.date())
         } else {
@@ -62,8 +65,17 @@ impl Repeats {
                 }
             }
         }
+        let set = lines.join("\n").parse().or_else(|_| {
+            if let Some(rule) = lines.get_mut(1) {
+                *rule = format!("RDATE:{first}");
+            }
+            if ended {
+                lines.push(format!("EXDATE:{first}"));
+            }
+            lines.join("\n").parse()
+        });
         Some(Self {
-            set: lines.join("\n").parse().ok()?,
+            set: set.ok()?,
             cadence,
             zone,
         })
@@ -78,6 +90,17 @@ impl Repeats {
     pub fn instant(&self, at: DateTime<Tz>) -> i64 {
         self.zone.instant(at.naive_utc())
     }
+}
+
+fn ends_before(rule: &str, first: &str) -> bool {
+    rule.split(';')
+        .find_map(|part| part.strip_prefix("UNTIL="))
+        .and_then(|until| {
+            let until = until.trim_end_matches('Z');
+            let same = until.len().min(first.len());
+            Some(until.get(..same)? < first.get(..same)?)
+        })
+        .unwrap_or(false)
 }
 
 /// The times a property lists, as clocks in `zone` show them. A whole day stands for the event's

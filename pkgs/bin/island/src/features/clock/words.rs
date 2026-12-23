@@ -11,6 +11,12 @@ pub fn clock(at: i64) -> String {
     })
 }
 
+fn weekday(at: i64) -> String {
+    DateTime::from_timestamp(at, 0).map_or_else(String::new, |at| {
+        at.with_timezone(&Local).format("%a").to_string()
+    })
+}
+
 /// `14:00 – 15:00`, `All day`, or across days `Mon 23:00 – Tue 01:00`.
 pub fn hours(event: &Event) -> String {
     if event.all_day() {
@@ -29,7 +35,7 @@ pub fn hours(event: &Event) -> String {
             "{} {} – {} {}",
             first.format("%a"),
             clock(event.starts()),
-            last.format("%a"),
+            weekday(event.ends()),
             clock(event.ends())
         )
     }
@@ -96,9 +102,9 @@ pub fn every(seconds: u64) -> String {
     match seconds {
         3_600 => "hour".to_owned(),
         86_400 => "day".to_owned(),
-        _ if seconds % 86_400 == 0 => units::plural(seconds / 86_400, "day", "days"),
-        _ if seconds % 3_600 == 0 => units::plural(seconds / 3_600, "hour", "hours"),
-        _ if seconds % 60 == 0 && seconds < 3_600 => {
+        _ if seconds.is_multiple_of(86_400) => units::plural(seconds / 86_400, "day", "days"),
+        _ if seconds.is_multiple_of(3_600) => units::plural(seconds / 3_600, "hour", "hours"),
+        _ if seconds.is_multiple_of(60) && seconds < 3_600 => {
             units::plural(seconds / 60, "minute", "minutes")
         }
         _ => units::span(seconds),
@@ -125,7 +131,7 @@ pub fn dated(event: &Event, today: NaiveDate) -> String {
             "{}, {} – {} {}",
             day(first),
             clock(event.starts()),
-            last.format("%a"),
+            weekday(event.ends()),
             clock(event.ends())
         ),
     }
@@ -135,8 +141,8 @@ pub fn dated(event: &Event, today: NaiveDate) -> String {
 pub fn lead(minutes: u32) -> String {
     match minutes {
         ..60 => format!("{minutes}m"),
-        _ if minutes % 1_440 == 0 => format!("{}d", minutes / 1_440),
-        _ if minutes % 60 == 0 && minutes < 1_440 => format!("{}h", minutes / 60),
+        _ if minutes.is_multiple_of(1_440) => format!("{}d", minutes / 1_440),
+        _ if minutes.is_multiple_of(60) && minutes < 1_440 => format!("{}h", minutes / 60),
         _ => units::span(u64::from(minutes) * 60),
     }
 }

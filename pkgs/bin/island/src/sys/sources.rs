@@ -248,10 +248,10 @@ pub(super) fn read_net() -> Option<(u64, u64)> {
             continue;
         };
         let name = name.trim();
-        if name == "lo"
-            || name.starts_with("docker")
-            || name.starts_with("veth")
-            || name.starts_with("br-")
+        if !Path::new("/sys/class/net")
+            .join(name)
+            .join("device")
+            .exists()
         {
             continue;
         }

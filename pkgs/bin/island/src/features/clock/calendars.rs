@@ -12,7 +12,7 @@ use super::{
     },
     remind,
     runtime::{Clock, Request},
-    state::{Calendar, Own, Source},
+    state::{Calendar, Fault, Own, Source},
     view::{Add, Field, View},
 };
 use crate::{
@@ -242,7 +242,10 @@ pub fn adding(view: &View, otherwise: &'static str) -> Request {
 
 fn submit(view: &View, calendar: &Calendar, p: &PanelCx<'_>) -> Handler {
     let otherwise = view.new_color(&calendar.calendars);
-    p.on_local::<Clock>(move |clock, view: &mut View| clock.send(adding(view, otherwise)))
+    p.on_local::<Clock>(move |clock, view: &mut View| {
+        clock.send(adding(view, otherwise));
+        view.retyped.clear();
+    })
 }
 
 fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
@@ -252,6 +255,7 @@ fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
         send_glyph: p.glyph("calendar-add"),
         on_send: ready.then(|| submit(view, calendar, p)),
         busy,
+        wrong: view.wrong(Field::Link, Fault::Link, &calendar.adding),
         ..field(&view.link, "https://… or webcal://…", Field::Link, view, p)
     };
     let name = field(&view.name, "Name from the calendar", Field::Name, view, p);
@@ -283,12 +287,27 @@ fn add(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
     )
 }
 
+pub const UNREAD: &str = "Cannot read the calendars added here";
+pub const UNREAD_WHY: &str = "They show once the keyring is unlocked.";
+
 fn empty(calendar: &Calendar, p: &PanelCx<'_>) -> Block {
     let view = EmptyView {
+        min_width: None,
         tint: None,
-        glyph: p.glyph("calendar-none"),
-        title: "No calendars yet".into(),
-        text: if calendar.allow_adding {
+        glyph: p.glyph(if calendar.unread {
+            "calendar-error"
+        } else {
+            "calendar-none"
+        }),
+        title: if calendar.unread {
+            UNREAD
+        } else {
+            "No calendars yet"
+        }
+        .into(),
+        text: if calendar.unread {
+            UNREAD_WHY
+        } else if calendar.allow_adding {
             "Add one with the + above."
         } else {
             "Your config has none."
@@ -318,6 +337,13 @@ fn calendars(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
         ..Heading::new("Calendars")
     };
     let mut blocks = vec![section(heading, card)];
+    if calendar.unread && !calendar.calendars.is_empty() {
+        blocks.push(hint(
+            "calendar-unread",
+            format!("{UNREAD}. {UNREAD_WHY}"),
+            CRITICAL,
+        ));
+    }
     if !calendar.allow_adding {
         blocks.push(hint(
             "calendar-no-adding",

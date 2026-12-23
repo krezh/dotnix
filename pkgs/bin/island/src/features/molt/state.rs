@@ -154,7 +154,25 @@ impl Updates {
         })
     }
 
-    /// The build, while it runs and until its end is seen.
+    pub(super) fn forget_review(&mut self) {
+        if self
+            .review
+            .as_ref()
+            .is_some_and(|review| review.activating())
+        {
+            return;
+        }
+        self.review = None;
+        if let Some(build) = &self.build
+            && matches!(build.stage, Stage::Ready(_))
+        {
+            self.seen_build = build.generation;
+        }
+        if let Some(home) = changing(&mut self.home) {
+            home.reviewed.clear();
+        }
+    }
+
     /// Whether nothing changed since `published`: no screen touched and nothing else different.
     pub(super) fn unchanged(&self, published: &Self) -> bool {
         same(&self.home, &published.home)
@@ -175,6 +193,7 @@ impl Updates {
             && self.seen_activation == published.seen_activation
     }
 
+    /// The build, while it runs and until its end is seen.
     pub(super) fn build_shown(&self) -> Option<&Build> {
         self.build.as_deref().filter(|build| {
             matches!(build.stage, Stage::Running) || self.seen_build != build.generation

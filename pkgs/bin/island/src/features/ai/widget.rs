@@ -65,6 +65,15 @@ pub(super) fn tooltip(ai: &Ai, state: &State) -> String {
                 }
             } else {
                 for limit in &provider.limits {
+                    if provider.freshness_of(limit).is_fresh() {
+                        let _ = write!(
+                            text,
+                            "\n  {} · {}",
+                            limit.label,
+                            format::percent(limit.used),
+                        );
+                        continue;
+                    }
                     let _ = write!(
                         text,
                         "\n  {} · {} last reported",
@@ -138,7 +147,10 @@ fn waiting(icon: Part, state: &State) -> Part {
 }
 
 fn provider_badge(provider: &Provider, now: i64, state: Option<&State>, w: &WidgetCx<'_>) -> Part {
-    let tint = if !provider.freshness.is_fresh() {
+    let fresh = provider
+        .headline()
+        .map_or(provider.freshness, |limit| provider.freshness_of(limit));
+    let tint = if !fresh.is_fresh() {
         OVERLAY2
     } else {
         format::color(provider.severity())
@@ -151,7 +163,7 @@ fn provider_badge(provider: &Provider, now: i64, state: Option<&State>, w: &Widg
     parts.extend(provider.headline().map(|limit| {
         Part::plain(format::badge(
             limit,
-            provider.freshness,
+            provider.freshness_of(limit),
             now,
             limit.severity == Severity::Exhausted,
         ))
@@ -247,7 +259,7 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
                 }
             },
             |(provider, limit)| {
-                if provider.freshness.is_fresh() {
+                if provider.freshness_of(limit).is_fresh() {
                     format::color(limit.severity)
                 } else {
                     OVERLAY2
@@ -270,7 +282,7 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
             if let Some((provider, limit)) = worst {
                 base = base.part(Part::plain(format::badge(
                     limit,
-                    provider.freshness,
+                    provider.freshness_of(limit),
                     now,
                     true,
                 )));

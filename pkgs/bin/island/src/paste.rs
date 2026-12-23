@@ -87,10 +87,8 @@ impl Dispatch<ExtDataControlDeviceV1, ()> for Reading {
             ext_data_control_device_v1::Event::PrimarySelection { id: Some(offer) } => {
                 offer.destroy();
             }
-            ext_data_control_device_v1::Event::Finished => {
-                if reading.selection.is_none() {
-                    reading.selection = Some(None);
-                }
+            ext_data_control_device_v1::Event::Finished if reading.selection.is_none() => {
+                reading.selection = Some(None);
             }
             _ => {}
         }

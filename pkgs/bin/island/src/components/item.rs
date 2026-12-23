@@ -8,8 +8,8 @@ use crate::panel::SharedString;
 
 use crate::{
     components::{
-        badge::Mark, chip::Chip, dropdown::Dropdown, keycap::Keys, picks::Picks, search::Filters,
-        stepper::Stepper, tick::Tick,
+        badge::Mark, chip::Chip, dropdown::Dropdown, input::InputView, keycap::Keys, picks::Picks,
+        search::Filters, stepper::Stepper, tick::Tick,
     },
     panel::Handler,
     spring::SpringConfig,
@@ -78,6 +78,8 @@ pub enum Trail {
     Stepper(Stepper),
     /// A short field this wide, such as a duration, its text typed where focus sends it.
     Field(Field),
+    /// A field that can collapse to its glyph.
+    Input(Box<InputView>),
     /// A strip of tabs, each as wide as its words and count, such as which rows a list shows.
     Strip(Filters),
     /// Keys as caps, such as the shortcut the row stands for.
@@ -90,9 +92,6 @@ pub struct Field {
     pub width: f32,
     pub focused: bool,
     pub on_focus: Option<Handler>,
-    /// While it is empty and takes no typing, only this glyph, such as a magnifying glass; clicked,
-    /// it opens to its width over what is before it in the row.
-    pub folded: Option<PathBuf>,
 }
 
 pub struct TrailButton {

@@ -79,7 +79,7 @@ impl ScreenSaver {
             cookie = inhibits.add(&owner, &application_name, &reason_for_inhibit);
             true
         });
-        info!(
+        debug!(
             app = application_name,
             reason = reason_for_inhibit,
             cookie,
@@ -161,6 +161,19 @@ async fn restore(connection: &Connection, file: Option<&PathBuf>) -> Inhibits {
     inhibits
 }
 
+fn follow_name(connection: &Connection, heard: Sender<Heard>) -> zbus::Result<()> {
+    let rule = MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameAcquired")
+        .arg(0, NAME)
+        .build()?;
+    dbus::follow("island-idle-name", connection, rule, move |_| {
+        heard.send(Heard::Answering).is_ok()
+    })
+}
+
 /// Lets go of all an app asked for as it leaves the bus.
 fn follow_leaving(connection: &Connection, shared: Shared) -> zbus::Result<()> {
     let rule = MatchRule::builder()
@@ -182,6 +195,7 @@ fn follow_leaving(connection: &Connection, shared: Shared) -> zbus::Result<()> {
 
 pub fn serve(heard: Sender<Heard>) -> Result<Served, String> {
     let file = file();
+    let answering = heard.clone();
     let shared = Shared {
         inhibits: Arc::default(),
         file: file.clone(),
@@ -207,6 +221,9 @@ pub fn serve(heard: Sender<Heard>) -> Result<Served, String> {
     });
     if let Err(error) = follow_leaving(&connection, shared) {
         warn!("cannot hear apps leave, so what they asked may outlast them: {error}");
+    }
+    if let Err(error) = follow_name(&connection, answering) {
+        warn!("cannot hear when {NAME} comes free: {error}");
     }
     let mut served = Served {
         connection,

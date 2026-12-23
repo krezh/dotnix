@@ -27,7 +27,7 @@ fn device_above_low_posts_no_notice() {
         monitor
             .devices
             .get("mouse")
-            .map_or(true, |d| d.alerted.is_none())
+            .is_none_or(|d| d.alerted.is_none())
     );
 }
 
@@ -269,4 +269,22 @@ fn alerts_turned_off_and_on_come_back_unless_dismissed() {
         Some(AlertTier::Low)
     );
     assert_eq!(monitor.devices.get("mouse").unwrap().alerted, None);
+}
+
+#[test]
+fn a_critical_device_that_was_away_alerts_again_unless_dismissed() {
+    let (mut monitor, tx) = monitor();
+    let mouse = [device("mouse", "Zowie Mouse", 8, false)];
+    let alerted = |monitor: &Monitor| monitor.devices.get("mouse").unwrap().alerted;
+    monitor.update_batteries(&mouse);
+    monitor.update_batteries(&[]);
+    assert_eq!(alerted(&monitor), None);
+    monitor.update_batteries(&mouse);
+    assert_eq!(alerted(&monitor), Some(AlertTier::Critical));
+
+    tx.send(Reply::Dismissed("mouse".into())).unwrap();
+    monitor.drain_replies();
+    monitor.update_batteries(&[]);
+    monitor.update_batteries(&mouse);
+    assert_eq!(alerted(&monitor), None);
 }

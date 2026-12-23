@@ -140,8 +140,8 @@ fn padlock(to: &mut Pixmap, left: f32, middle: f32, side: f32) {
 pub fn draw(size: (u32, u32), shown: &Shown, letters: &mut Option<Letters>) -> Option<Pixmap> {
     let mut pixmap = Pixmap::new(size.0, size.1)?;
     let [_, r, g, b] = CRUST.to_be_bytes();
-    for pixel in pixmap.data_mut().chunks_exact_mut(4) {
-        pixel.copy_from_slice(&[r, g, b, 255]);
+    for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
+        *pixel = [r, g, b, 255];
     }
     let ground = Ground::new((size.0 as f32, size.1 as f32));
     let k = ground.k;

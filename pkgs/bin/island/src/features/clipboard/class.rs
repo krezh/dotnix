@@ -115,7 +115,7 @@ pub(super) fn color(text: &str) -> Option<u32> {
             3 => {
                 let value = u32::from_str_radix(hex, 16).ok()?;
                 let [r, g, b] = [(value >> 8) & 0xf, (value >> 4) & 0xf, value & 0xf];
-                Some((r * 0x11) << 16 | (g * 0x11) << 8 | b * 0x11)
+                Some((r * 0x11) << 16 | (g * 0x11) << 8 | (b * 0x11))
             }
             6 => u32::from_str_radix(hex, 16).ok(),
             _ => None,

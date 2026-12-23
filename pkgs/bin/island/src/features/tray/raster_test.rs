@@ -24,7 +24,13 @@ fn picks_the_smallest_pixmap_that_covers_the_size_and_converts_to_bgra() {
     let (width, height, bytes) = pixels(picture);
     assert_eq!((width, height), (SIZE, SIZE));
     // The 48px pixmap is the red one; BGRA puts red third.
-    assert!(bytes.chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]));
+    assert!(
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [0, 0, 255, 255])
+    );
 }
 
 #[test]
@@ -34,7 +40,9 @@ fn falls_back_to_the_largest_pixmap_when_all_are_small() {
     assert_eq!(width, SIZE);
     assert!(
         bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[1] > 250 && pixel[0] < 5)
     );
 }
@@ -50,7 +58,7 @@ fn transparent_pixels_do_not_darken_the_edges() {
         };
     }
     let (_, _, bytes) = pixels(resampled(buffer).unwrap());
-    for pixel in bytes.chunks_exact(4).filter(|pixel| pixel[3] > 8) {
+    for pixel in bytes.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 8) {
         assert!(pixel[..3].iter().all(|channel| *channel > 240), "{pixel:?}");
     }
 }

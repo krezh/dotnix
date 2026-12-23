@@ -239,6 +239,11 @@ fn close(
     action: Action,
     settings: &Settings,
 ) -> Result<Ended, String> {
+    if let Some(program) = settings.commands.of(action).first()
+        && launch::resolve(program).is_none()
+    {
+        return Err(format!("{program} is not installed"));
+    }
     let started = Instant::now();
     let mut events: Option<Changes> = apps.changes().ok();
     apps.close()?;

@@ -90,7 +90,7 @@ impl Chrome<'_> {
             .filter(|(tab, _)| tab.view)
             .map(|(_, place)| *place);
         let first = views.next();
-        if let (Some(first), Some(last)) = (first, views.last().or(first))
+        if let (Some(first), Some(last)) = (first, views.next_back().or(first))
             && fan > 0.01
         {
             let group = [x + first.0, y, last.0 + last.1 - first.0, HEADER_H];

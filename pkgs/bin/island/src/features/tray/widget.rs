@@ -37,9 +37,7 @@ impl Tray {
 
     pub(super) fn widget_view(&self, w: &WidgetCx<'_>) -> Option<BarWidget> {
         let icons = w.local::<Icons>()?;
-        if icons.slots.iter().next().is_none() {
-            return None;
-        }
+        icons.slots.iter().next()?;
         let half = w.padding();
         let breath = self.breath();
         let mut slots: Vec<Part> = icons

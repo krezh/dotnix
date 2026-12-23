@@ -14,7 +14,7 @@ use crate::{
         self, ActionTile, Block, Choice, Dropdown, Item, Lead, Mark, SharedString, Slider,
         SliderLabel, Trail,
     },
-    theme::{CRITICAL, MAUVE, OVERLAY2, PINK, SUBTEXT1},
+    theme::{ACCENT, BLUE, CRITICAL, MAUVE, OVERLAY2, SUBTEXT1},
     units::plural,
 };
 
@@ -31,7 +31,7 @@ pub fn switches(state: &AudioState, p: &PanelCx<'_>) -> Vec<ActionTile> {
         glyph: p.glyph(glyphs::microphone(muted)),
         label: "Microphone".into(),
         state: Some(if muted { "Muted" } else { "Live" }.into()),
-        color: if muted { CRITICAL } else { PINK },
+        color: if muted { CRITICAL } else { MAUVE },
         armed: true,
         on_click: p.call(|audio: &Audio| audio.send(Request::ToggleMute(Target::Input))),
     }]
@@ -44,9 +44,9 @@ fn level(state: &AudioState, target: Target, p: &PanelCx<'_>) -> Option<Block> {
         Target::Output => (
             "Output",
             glyphs::speaker(channel.volume, channel.muted),
-            MAUVE,
+            BLUE,
         ),
-        Target::Input => ("Input", glyphs::microphone(channel.muted), PINK),
+        Target::Input => ("Input", glyphs::microphone(channel.muted), MAUVE),
     };
     Some(Block::Slider(Slider {
         thin: false,
@@ -140,7 +140,7 @@ fn sound_card(audio: &Audio, state: &AudioState, p: &PanelCx<'_>) -> Option<Bloc
         blocks.push(Block::Row(crate::components::card::GAP, pickers));
     }
     let title = Title::from("Sound")
-        .glyph(p.glyph("tab-audio"), MAUVE)
+        .glyph(p.glyph("tab-audio"), BLUE)
         .opens(panel::on(|ui| ui.open(Audio::panel_handle())));
     Some(Block::Card(Some(title), Size::Medium, blocks))
 }
@@ -177,7 +177,7 @@ fn playing_card(state: &AudioState, p: &PanelCx<'_>) -> Option<Block> {
                 thin: false,
                 bars: None,
                 value: if app.muted { 0.0 } else { app.volume },
-                color: MAUVE,
+                color: ACCENT,
                 signal: None,
                 on_change: Some(p.slider(move |audio: &Audio, value| {
                     audio.send(Request::SetAppVolume(index, value))
@@ -193,7 +193,7 @@ fn playing_card(state: &AudioState, p: &PanelCx<'_>) -> Option<Block> {
     }
     let count = state.playing.len();
     let title = Title::with_detail("Playing", plural(count, "app", "apps"))
-        .glyph(p.glyph("tab-audio"), MAUVE)
+        .glyph(p.glyph("tab-audio"), BLUE)
         .opens(panel::on(|ui| ui.open(Audio::panel_handle())));
     Some(Block::Card(Some(title), Size::Medium, blocks))
 }

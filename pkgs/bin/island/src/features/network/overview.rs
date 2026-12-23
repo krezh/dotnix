@@ -44,7 +44,8 @@ pub fn switches(state: &State, p: &PanelCx<'_>) -> Vec<ActionTile> {
             armed: on,
             on_click: p.call(move |network: &Network| network.send(Request::Wifi(Some(!on)))),
         });
-    } else if let Some(wired) = &state.wired {
+    }
+    if let Some(wired) = state.wired.as_ref().filter(|_| state.on_cable()) {
         tiles.push(ActionTile {
             glyph: p.glyph(if wired.active {
                 "network-wired"

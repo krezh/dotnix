@@ -275,13 +275,14 @@ impl Field {
         ([left, centre.1 - h / 2.0, w, h], radius)
     }
 
-    /// Draws it round `centre`, `size` big and `shown` of it there. `grace` is how much of the
-    /// time to take the lock back is left, and `hover` the glass the pointer lights on it.
+    /// Draws it round `centre`, `size` big, `shown` of it there and `words` of what is in it.
+    /// `grace` is how much of the time to take the lock back is left, and `hover` the glass the
+    /// pointer lights on it.
     pub fn draw(
         &self,
         centre: (f32, f32),
         size: (f32, f32),
-        (shown, grace): (f32, f32),
+        (shown, words, grace): (f32, f32, f32),
         (k, now): (f32, Instant),
         hover: Option<Sprite>,
         pen: &mut Pen<'_>,
@@ -313,6 +314,7 @@ impl Field {
                     .push(Sprite::ring(rect, paint(tint, lit), radius, POWER).lined(edge));
             }
         }
+        let shown = shown * words;
         for says in &self.says {
             let come = says.shown.value();
             let from = if says.shown.target() > 0.0 {

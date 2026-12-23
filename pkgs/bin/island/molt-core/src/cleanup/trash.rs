@@ -3,9 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::Freed;
 use super::filesystem::{clean_group, cleanup_root, home, items_for_paths};
 use super::model::{CleanupGroup, CleanupKind};
+use super::run::Freed;
 
 pub fn scan(cancellation: &AtomicBool) -> CleanupGroup {
     let Some(home) = home() else {

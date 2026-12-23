@@ -120,7 +120,7 @@ fn hidden_cards_wait_below_the_stack_and_rise_into_a_freed_place() {
         let Some(folding) = toasts.cards().iter().find(|card| card.leaving) else {
             break;
         };
-        let edge = toasts.drawn_y()[0] + folding.height() * folding.fold.value();
+        let edge = toasts.drawn_y()[0] + folding.height() * folding.exit.room();
         let drawn = toasts.drawn_y();
         assert!(
             drawn[1] >= edge - 0.01,
@@ -146,6 +146,26 @@ fn hidden_cards_wait_below_the_stack_and_rise_into_a_freed_place() {
         risen.y.value() < oldest,
         "the hidden one rose into the freed place"
     );
+}
+
+#[test]
+fn the_last_card_keeps_the_pop_up_until_it_has_slid_off() {
+    let (mut toasts, start) = shown(notification(Expire::Default, false));
+    let height = toasts.height();
+    toasts.send_off(toasts.cards()[0].id);
+    assert!(toasts.is_empty() && toasts.is_showing());
+    let mut frames = 0;
+    while toasts.is_showing() {
+        assert_eq!(toasts.height(), height, "the island waits for it");
+        toasts.advance(1.0 / 60.0, start + Duration::from_secs(1));
+        frames += 1;
+        assert!(frames < 30, "but not for long");
+    }
+    assert!(toasts.cards()[0].exit.out() > 0.5);
+
+    let (mut timed_out, _) = shown(notification(Expire::Default, false));
+    timed_out.dismiss(timed_out.cards()[0].id);
+    assert!(!timed_out.is_showing(), "one fading goes with the island");
 }
 
 #[test]

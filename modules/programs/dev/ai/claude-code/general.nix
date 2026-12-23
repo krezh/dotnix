@@ -38,7 +38,7 @@
         settings = {
           theme = "dark";
           verbose = true;
-          includeCoAuthoredBy = false;
+          attribution = false;
           autoMemoryEnabled = false;
           remoteControlAtStartup = false;
 

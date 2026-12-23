@@ -16,10 +16,10 @@ pub fn signal(strength: u8) -> &'static str {
 /// What the bar shows for the whole network: the Wi-Fi signal, the cable, or that there is
 /// nothing.
 pub fn link(state: &State) -> &'static str {
-    if let Some(wifi) = &state.wifi {
-        if state.connecting().is_some() {
-            return "network-wifi-acquiring";
-        }
+    if state.wifi.is_some() && state.connecting().is_some() {
+        return "network-wifi-acquiring";
+    }
+    if let Some(wifi) = state.wifi.as_ref().filter(|_| !state.on_cable()) {
         if !wifi.enabled {
             return "network-wifi-off";
         }

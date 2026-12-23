@@ -17,9 +17,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::Freed;
 use super::filesystem::{directory_size, display_path, home, remove_counted};
 use super::model::{CleanupGroup, CleanupItem, CleanupKind};
+use super::run::Freed;
 
 /// What a trimmed prefix keeps, relative to `compatdata/<appid>`.
 const KEPT: [&str; 3] = [
@@ -129,8 +129,10 @@ pub fn scan_leftovers(cancellation: &AtomicBool) -> CleanupGroup {
             items.extend(item(path, &home, label, cancellation));
         }
     }
-    let uses = proton_uses(&steam.root, &home);
-    for tool in unused_tools(&steam.compat_tools(), &uses) {
+    let unused = proton_uses(&steam.root, &home)
+        .map(|uses| unused_tools(&steam.compat_tools(), &uses))
+        .unwrap_or_default();
+    for tool in unused {
         let label = format!("Proton · {}", file_name(&tool));
         items.extend(item(tool, &home, label, cancellation));
     }
@@ -211,7 +213,9 @@ fn clean_leftovers_in(
     // Checked again now: a game may have been installed, or a build put to use, since the scan.
     let shader_dirs = steam.library_dirs("shadercache").collect::<Vec<_>>();
     let tools = steam.compat_tools();
-    let unused = unused_tools(&tools, &proton_uses(&steam.root, home));
+    let unused = proton_uses(&steam.root, home)
+        .map(|uses| unused_tools(&tools, &uses))
+        .unwrap_or_default();
     let mut removal = Removal::new(freed);
     for item in &group.items {
         if cancellation.load(Ordering::Relaxed) {
@@ -394,7 +398,7 @@ fn unused_tools(tools: &Path, uses: &[String]) -> Vec<PathBuf> {
 
 /// Settings that name a Proton build: Steam's per-game and default mappings, and other launchers'
 /// game settings. Matching is by plain text, so anything that mentions a build keeps it.
-fn proton_uses(steam_root: &Path, home: &Path) -> Vec<String> {
+fn proton_uses(steam_root: &Path, home: &Path) -> io::Result<Vec<String>> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".config"));
@@ -417,7 +421,11 @@ fn proton_uses(steam_root: &Path, home: &Path) -> Vec<String> {
     }
     files
         .iter()
-        .filter_map(|file| fs::read_to_string(file).ok())
+        .map(|file| match fs::read(file) {
+            Ok(text) => Ok(String::from_utf8_lossy(&text).into_owned()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(error),
+        })
         .collect()
 }
 

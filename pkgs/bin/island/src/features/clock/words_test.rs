@@ -27,6 +27,10 @@ fn hours_of_timed_and_whole_day_events() {
         hours(&event(When::Span(at(29, 23, 0), at(30, 1, 0)))),
         "Sun 23:00 – Mon 01:00"
     );
+    assert_eq!(
+        hours(&event(When::Span(at(27, 18, 0), at(29, 0, 0)))),
+        "Fri 18:00 – Sun 00:00"
+    );
 }
 
 #[test]

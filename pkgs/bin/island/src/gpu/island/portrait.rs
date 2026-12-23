@@ -61,13 +61,18 @@ impl Island {
         self.draw_missing(glyphs, painter, gpu, now);
         self.sync_droplets();
         self.retarget();
+        self.aim_flight();
         if wanted.rested {
             let (rest, later) = (REST.as_secs_f32(), now + REST);
             self.stage.advance(rest, later);
             self.stand.advance(rest, later);
             self.bubble.advance(rest, later);
+            if let Some(flight) = &mut self.flight {
+                flight.advance(rest, later);
+            }
             self.retarget();
             self.stage.advance(rest, later);
+            self.aim_flight();
         }
         let sprites = self.compose(glyphs, painter, gpu);
         let (dx, dy) = self.stand.shift(self.scale);

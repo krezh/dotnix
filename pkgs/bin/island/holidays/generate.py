@@ -55,6 +55,8 @@ def days(code, country, categories, years):
         languages[1] = country.default_language
     places = ["", *country.subdivisions]
     found = defaultdict(set)
+    known = {}
+    several = []
     for category in categories:
         for place in places:
             native, english = (
@@ -69,9 +71,14 @@ def days(code, country, categories, years):
             )
             for day in native:
                 own, other = native.get_list(day), english.get_list(day)
-                pairs = zip(own, other) if len(own) == len(other) else ((name, name) for name in own)
-                for pair in pairs:
-                    found[(day.isoformat(), category, *pair)].add(place)
+                if len(own) == 1 and len(other) == 1:
+                    known[own[0]] = other[0]
+                    found[(day.isoformat(), category, own[0], other[0])].add(place)
+                else:
+                    several.append((day.isoformat(), category, place, own))
+    for day, category, place, own in several:
+        for name in own:
+            found[(day, category, name, known.get(name, name))].add(place)
     rows = []
     for (day, category, own, other), where in sorted(found.items()):
         row = {"on": day, "category": category, "name": own}

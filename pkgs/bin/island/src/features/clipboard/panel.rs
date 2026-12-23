@@ -12,10 +12,11 @@ use crate::{
     components::list::ROWS,
     features::PanelCx,
     panel::{
-        Block, Chip, Code, CodeLine, CodeMotion, FileRow, Filters, Header, IconButton, PanelView,
-        Preview, RowIcon, SearchPreview, SearchRow, SearchView, TabLabel,
+        Block, Chip, Code, CodeLine, CodeMotion, EmptyView, FileRow, Filters, Header, IconButton,
+        PanelView, Preview, RowIcon, SearchPreview, SearchRow, SearchView, TabLabel,
     },
     theme::{ACCENT, GREEN, LAVENDER, PEACH, PINK, RED, SAPPHIRE, YELLOW},
+    units::capitalise,
 };
 
 const PICTURES: &[&str] = &[
@@ -140,12 +141,16 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
             end: Vec::new(),
         },
     };
-    let empty = match picker.filter.empty() {
-        Some(words) => words.to_owned(),
-        None => state
-            .error
-            .clone()
-            .unwrap_or_else(|| "Nothing copied yet".to_owned()),
+    let empty = match &state.error {
+        Some(error) => EmptyView::new(
+            p.glyph("clipboard"),
+            "Cannot read the clipboard history",
+            capitalise(error),
+        ),
+        None => {
+            let (glyph, title, text) = picker.filter.empty();
+            EmptyView::new(p.glyph(glyph), title, text)
+        }
     };
     Some(PanelView {
         scroll: false,
@@ -154,7 +159,8 @@ pub(super) fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
             glyph: p.glyph("clipboard-search"),
             query: query.clone().into(),
             placeholder: "Search the clipboard".into(),
-            empty: empty.into(),
+            empty,
+            unmatched: "Try fewer letters, or other words.".into(),
             filters: Some(filters),
             rows,
             pictures: false,

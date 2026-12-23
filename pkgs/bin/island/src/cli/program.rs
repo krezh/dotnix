@@ -83,8 +83,12 @@ pub const ISLAND: &[Opt] = &[
 
 pub const LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 
-fn modules() -> Vec<&'static str> {
-    crate::features::NAMES.to_vec()
+fn times() -> Vec<&'static str> {
+    vec!["10m", "1h", "today", "yesterday"]
+}
+
+fn boots() -> Vec<&'static str> {
+    vec!["0", "-1", "-2"]
 }
 
 pub const LOGS: &[Opt] = &[
@@ -95,15 +99,43 @@ pub const LOGS: &[Opt] = &[
         about: "Recent entries to show before following, 50 unless given",
     },
     opt(
+        "since",
+        ("when", Kind::Suggested(times)),
+        "Show all since then, such as 1h, yesterday or 09:00",
+    ),
+    opt(
+        "boot",
+        ("which", Kind::Suggested(boots)),
+        "Show all from one boot: 0 is this one, -1 the one before",
+    ),
+    Opt {
+        long: "grep",
+        short: Some('g'),
+        value: Some(("text", Kind::Text)),
+        about: "Only entries with this in their message or details",
+    },
+    Opt {
+        long: "errors",
+        short: Some('e'),
+        value: None,
+        about: "Only warnings and errors",
+    },
+    opt(
         "level",
         ("level", Kind::OneOf(LEVELS)),
-        "Show this level and more severe ones, and have island log it while connected",
+        "The same as the level on its own",
     ),
     opt(
         "module",
-        ("name", Kind::Suggested(modules)),
-        "Only this module or feature, such as audio, media or tray",
+        ("name", Kind::Suggested(crate::logging::modules)),
+        "The same as the name on its own",
     ),
+    Opt {
+        long: "json",
+        short: None,
+        value: None,
+        about: "Print each entry as a line of JSON",
+    },
     Opt {
         long: "no-follow",
         short: None,
@@ -111,6 +143,39 @@ pub const LOGS: &[Opt] = &[
         about: "Print the recent entries and stop",
     },
 ];
+
+pub const LOGS_WORDS: Words = Words {
+    usage: "[what...] [options]",
+    title: "What",
+    rows: &[
+        (
+            "audio",
+            "Only this feature or module; name several to see each",
+        ),
+        (
+            "audio=debug",
+            "And have island log that much of it while you watch",
+        ),
+        (
+            "debug",
+            "This level and more severe ones, logged while you watch",
+        ),
+        ("level", "Show what is being logged"),
+        (
+            "level <what>",
+            "Log that until island restarts, such as audio=debug",
+        ),
+        ("level reset", "Go back to the config's level"),
+    ],
+    examples: &[
+        "island logs audio=debug tray",
+        "island logs --since 1h --errors",
+        "island logs --boot -1 --grep suspend",
+        "island logs level audio=debug",
+    ],
+    options: LOGS,
+    complete: crate::logging::complete,
+};
 
 pub const SHELLS: &[&str] = &["bash", "fish", "zsh"];
 
@@ -127,10 +192,21 @@ pub struct Client {
 }
 
 #[derive(Debug)]
+pub struct Words {
+    pub usage: &'static str,
+    pub title: &'static str,
+    pub rows: &'static [(&'static str, &'static str)],
+    pub examples: &'static [&'static str],
+    pub options: &'static [Opt],
+    pub complete: fn(&[String], &str) -> Vec<(String, String)>,
+}
+
+#[derive(Debug)]
 pub enum Takes {
     /// `island ctl`'s commands.
     Ctl,
     Options(&'static [Opt]),
+    Words(&'static Words),
     /// One value, named so in help, from these.
     One(&'static str, &'static [&'static str]),
 }
@@ -159,9 +235,11 @@ pub fn commands() -> Vec<Sub> {
         },
         Sub {
             name: "logs",
-            about: "Follow the running island's logs",
-            takes: Takes::Options(LOGS),
-            note: Some("Reads the running island over its log socket, however it was started."),
+            about: "Show and follow island's log, or change what is logged",
+            takes: Takes::Words(&LOGS_WORDS),
+            note: Some(
+                "Earlier entries come from the journal, with the lock's, the screensaver's and the login screen's.",
+            ),
             for_programs: false,
         },
         Sub {

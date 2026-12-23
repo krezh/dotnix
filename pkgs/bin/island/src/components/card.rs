@@ -41,6 +41,9 @@ pub enum Look {
     /// Its own outlined surface, filling the space it is given, such as a message; urgent ones
     /// have a red outline.
     Raised { urgent: bool },
+    /// As raised, in one even color with a clear edge, so it covers what it lies on, such as a
+    /// message in a stack; `behind` counts how many lie over it, each a little darker.
+    Solid { urgent: bool, behind: usize },
 }
 
 pub struct FrameView {

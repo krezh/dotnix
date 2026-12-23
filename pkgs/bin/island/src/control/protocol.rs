@@ -1,13 +1,18 @@
+use std::time::Duration;
+
 use zbus::{Connection, Proxy, block_on};
 
 use super::report::Report;
 use crate::{
     cli::{Line, Mistake, not_running},
+    dbus::session_within,
     profile,
 };
 
 pub const PATH: &str = "/io/github/krezh/Island";
 pub const INTERFACE: &str = "io.github.krezh.Island.Control";
+
+const ANSWERS_WITHIN: Duration = Duration::from_secs(30);
 
 /// The answer `Run` sends back.
 pub fn encode(answer: &Result<Report, String>) -> String {
@@ -28,7 +33,7 @@ fn decode(reply: String) -> Result<Report, Mistake> {
 
 /// Hands checked `args` to the running island, and gives back its answer.
 pub fn send(args: &[String]) -> Result<Report, Mistake> {
-    let connection = block_on(Connection::session())
+    let connection = block_on(session_within(ANSWERS_WITHIN))
         .map_err(|error| Mistake::new(Line::new().plain(format!("No session bus: {error}"))))?;
     ask(&connection, profile::instance(), args)
 }
@@ -38,8 +43,26 @@ pub fn ask(connection: &Connection, island: &str, args: &[String]) -> Result<Rep
     let reply: String = block_on(async {
         let proxy = Proxy::new(connection, island, PATH, INTERFACE)
             .await
-            .map_err(|_| not_running())?;
-        proxy.call("Run", &(args,)).await.map_err(|_| not_running())
+            .map_err(|error| unanswered(&error))?;
+        proxy
+            .call("Run", &(args,))
+            .await
+            .map_err(|error| unanswered(&error))
     })?;
     decode(reply)
+}
+
+fn unanswered(error: &zbus::Error) -> Mistake {
+    match error {
+        zbus::Error::MethodError(name, ..)
+            if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown"
+                || name.as_str() == "org.freedesktop.DBus.Error.NameHasNoOwner" =>
+        {
+            not_running()
+        }
+        zbus::Error::InputOutput(_) => {
+            Mistake::new(Line::new().plain("island is running but does not answer"))
+        }
+        error => Mistake::new(Line::new().plain(format!("island did not answer: {error}"))),
+    }
 }

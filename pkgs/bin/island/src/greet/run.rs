@@ -48,6 +48,9 @@ const LOOKS_EVERY: Duration = Duration::from_millis(50);
 const ITSELF: &str = "/proc/self/exe";
 /// One that stops at once is started again no sooner than this.
 const PACE: Duration = Duration::from_secs(1);
+const PLAIN: &str = "ISLAND_GREET_PLAIN";
+const HELD: Duration = Duration::from_secs(10);
+const MOST_FAILED: u32 = 2;
 
 pub const OPTIONS: &[cli::Opt] = &[
     cli::Opt {
@@ -106,7 +109,7 @@ pub fn run(args: Vec<String>) -> i32 {
         Ok(begun) => begun,
         Err(code) => return code,
     };
-    logging::start();
+    logging::start_beside();
     let done = if env::var_os(CHILD).is_some() {
         show(asked, found)
     } else {
@@ -194,18 +197,36 @@ fn show(asked: Asked, found: Vec<Session>) -> Result<(), String> {
         let _ = writeln!(out, "{STARTED}").and_then(|()| out.flush());
     });
     let greetd = Greetd::new(asked.user, found, (chosen, state), started);
-    lock::greet(greeting, greetd, asked.config)?;
-    if held { Ok(()) } else { leave() }
+    let plain = env::var_os(PLAIN).is_some();
+    lock::greet(greeting, greetd, asked.config, plain)?;
+    if held && !plain { Ok(()) } else { leave() }
+}
+
+#[derive(Default)]
+struct Tries {
+    failed: u32,
+    plain: bool,
+}
+
+impl Tries {
+    fn stopped(&mut self, ran: Duration) {
+        self.failed = if ran >= HELD { 0 } else { self.failed + 1 };
+        self.plain |= self.failed >= MOST_FAILED;
+    }
 }
 
 /// Keeps a login screen up until a session is to start.
 fn mind(args: &[String]) -> Result<(), String> {
+    let mut tries = Tries::default();
     loop {
         let begun = Instant::now();
         let mut command = Command::new(ITSELF);
         command.arg0("island");
         if profile::preview() {
             command.arg("--preview");
+        }
+        if tries.plain {
+            command.env(PLAIN, "1");
         }
         let mut child = command
             .arg("greet")
@@ -230,7 +251,12 @@ fn mind(args: &[String]) -> Result<(), String> {
             return leave();
         }
         let status = status.map_or_else(|error| error.to_string(), |status| status.to_string());
-        warn!(status, "the login screen stopped, showing another");
+        tries.stopped(begun.elapsed());
+        warn!(
+            status,
+            plain = tries.plain,
+            "the login screen stopped, showing another"
+        );
         thread::sleep(PACE.saturating_sub(begun.elapsed()));
     }
 }
