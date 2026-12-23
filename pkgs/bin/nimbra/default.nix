@@ -4,28 +4,53 @@
 }:
 let
   id = "com.riangle.nimbra";
-  gpuiVersion = "0.3.0";
 
-  gpuiCrates = {
-    gpui = "sha256-ksiSFijjmCE4BIo/dZ0VYECkQMopnJmXeoRy5MMRA1w=";
-    gpui_platform_apple = "sha256-QMZuXHYe3UcK8ABrKAZnFlvGYHZ+S68fQm7tYxXufFI=";
-    gpui_platform_linux = "sha256-Zh8d28Pdd48IP0vf/JMd/BOtAsbUwba0NMS4XbzxL1E=";
-    gpui_platform_macos = "sha256-yCSurbfXGNZAfHy2GRKESonpSAhUGURrZBr3N2V9Ov0=";
-    gpui_platform_windows = "sha256-lSh6ioQUZ5f3gqNB+rtZZQy0M8skxbAnEUBsOlswtwA=";
-    gpui_renderer_d3d11 = "sha256-RdF3qbtRss6OxAIJuJvuRj2VceTLaERUbuhFVRLgdEc=";
+  patchedCrates = {
+    accesskit_atspi_common = {
+      version = "0.19.1";
+      hash = "sha256-Aj2g5Ql/Rt9wktUoCwLvubv42TKY2uztQmUkY+NX1jY=";
+    };
+    accesskit_unix = {
+      version = "0.22.1";
+      hash = "sha256-A+FW7TgC417v6JTvJnG8bIiTA9in4RC14bSPUEuRNi8=";
+    };
+    gpui = {
+      version = "0.3.0";
+      hash = "sha256-ksiSFijjmCE4BIo/dZ0VYECkQMopnJmXeoRy5MMRA1w=";
+    };
+    gpui_platform_apple = {
+      version = "0.3.0";
+      hash = "sha256-QMZuXHYe3UcK8ABrKAZnFlvGYHZ+S68fQm7tYxXufFI=";
+    };
+    gpui_platform_linux = {
+      version = "0.3.0";
+      hash = "sha256-Zh8d28Pdd48IP0vf/JMd/BOtAsbUwba0NMS4XbzxL1E=";
+    };
+    gpui_platform_macos = {
+      version = "0.3.0";
+      hash = "sha256-yCSurbfXGNZAfHy2GRKESonpSAhUGURrZBr3N2V9Ov0=";
+    };
+    gpui_platform_windows = {
+      version = "0.3.0";
+      hash = "sha256-lSh6ioQUZ5f3gqNB+rtZZQy0M8skxbAnEUBsOlswtwA=";
+    };
+    gpui_renderer_d3d11 = {
+      version = "0.3.0";
+      hash = "sha256-RdF3qbtRss6OxAIJuJvuRj2VceTLaERUbuhFVRLgdEc=";
+    };
   };
 
-  unpackGpui = lib.concatStringsSep "\n" (
-    lib.mapAttrsToList (name: hash: ''
+  unpackCrates = lib.concatStringsSep "\n" (
+    lib.mapAttrsToList (name: crate: ''
       tar -xzf ${
         pkgs.fetchurl {
-          url = "https://static.crates.io/crates/${name}/${name}-${gpuiVersion}.crate";
-          inherit hash;
+          url = "https://static.crates.io/crates/${name}/${name}-${crate.version}.crate";
+          inherit (crate) hash;
         }
       } -C third_party/gpui
-      mv third_party/gpui/${name}-${gpuiVersion} third_party/gpui/${name}
+      mv third_party/gpui/${name}-${crate.version} third_party/gpui/${name}
       rm -f third_party/gpui/${name}/.cargo_vcs_info.json
-    '') gpuiCrates
+    '') patchedCrates
   );
 
   libraries = with pkgs; [
@@ -72,7 +97,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   postPatch = ''
     mkdir -p third_party/gpui
-    ${unpackGpui}
+    ${unpackCrates}
     git apply --whitespace=nowarn patches/gpui.patch
   '';
 
