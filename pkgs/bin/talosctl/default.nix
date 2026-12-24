@@ -5,16 +5,16 @@
 (pkgs.buildGoModule.override { go = pkgs.go-bin.latestStable; }) (finalAttrs: {
   pname = "talosctl";
   # renovate: datasource=github-releases depName=siderolabs/talos
-  version = "1.14.9";
+  version = "1.15.0";
 
   src = pkgs.fetchFromGitHub {
     owner = "siderolabs";
     repo = "talos";
     rev = "v${finalAttrs.version}";
-    hash = "sha256-kAjZZlEyG9NzYDI3xLJ/lB8ttzClnaxNKwBWniVjZPo=";
+    hash = "sha256-G9HIAmOdBcVM8lU8ip0MLQK/3NeYfnRmsn5N7FyTYk8=";
   };
 
-  vendorHash = "sha256-vrE/On6f7ybc/SPV+XSo/gM/nF92z73aubRoYoTIFEs=";
+  vendorHash = "sha256-B/6ELxuxdogpn6hlQEjmUIRKToH08QDXV+X3dLGY1wY=";
 
   overrideModAttrs = _: {
     buildPhase = ''
