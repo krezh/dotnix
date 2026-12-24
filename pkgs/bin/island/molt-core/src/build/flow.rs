@@ -16,6 +16,7 @@ use crate::build::work::{Throughput, WorkPlan, download_bytes};
 use crate::build::{BuildPhase, BuildUpdate, Target, build_report, derivation_log};
 use crate::command::CANCELLED;
 use crate::config::Config;
+use crate::home::repository::Revision;
 use crate::inputs::{self, FlakeInput};
 use crate::nix::{FlakeFetch, NixBuildProgress, failed_derivations};
 use crate::report::Report;
@@ -59,6 +60,8 @@ pub struct Build {
     pub after: AfterBuild,
     pub flake: String,
     pub flake_dir: PathBuf,
+    /// What the flake was at as the build started, once read.
+    pub revision: Option<Revision>,
     /// Tells this run's events from an earlier one's.
     pub generation: u64,
     pub phase: BuildPhase,
@@ -166,6 +169,7 @@ impl Build {
             after,
             flake,
             flake_dir: config.flake_dir.clone(),
+            revision: None,
             generation,
             phase: BuildPhase::Evaluate,
             started: Instant::now(),
@@ -290,6 +294,7 @@ impl Build {
         match msg {
             Msg::Update(generation, update) if generation == self.generation && self.running() => {
                 match update {
+                    BuildUpdate::Revision(revision) => self.revision = Some(revision),
                     BuildUpdate::Phase(next, message) => {
                         if next != self.phase {
                             if self.phase == BuildPhase::Evaluate {

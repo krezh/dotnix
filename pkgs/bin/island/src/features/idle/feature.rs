@@ -1,22 +1,36 @@
+use std::{cell::RefCell, sync::mpsc::Sender};
+
 use tracing::warn;
-use zbus::Connection;
 
 use super::{
+    plan::Heard,
     settings::Settings,
     state::{By, State},
     view, worker,
 };
 use crate::{
     control::{Command, Group, Report, Row, Shown, Takes},
-    features::{Feature, Feed, Surface, parse_settings},
+    features::{Feature, Feed, Surface, parse_settings, settings_of},
     profile, units,
 };
 
 /// Minds the session going idle: the screensaver, the lock, the screens going off and suspending,
 /// unless something keeps it awake.
 pub struct Idle {
-    /// Answers apps asking the screen to stay awake, for as long as it is kept.
-    _served: Option<Connection>,
+    feed: Feed<State>,
+    /// Hears of new settings, once going idle is first minded.
+    worker: RefCell<Option<Sender<Heard>>>,
+}
+
+fn mind(feed: &Feed<State>, settings: Settings) -> Option<Sender<Heard>> {
+    if !profile::preview() && settings.enable {
+        match worker::start(feed.clone(), settings) {
+            Ok(worker) => return Some(worker),
+            Err(error) => warn!("cannot mind the session going idle: {error}"),
+        }
+    }
+    feed.publish(State::default());
+    None
 }
 
 fn rows(state: &State) -> Vec<Row> {
@@ -68,19 +82,21 @@ impl Feature for Idle {
 
     fn start(feed: Feed<State>) -> Self {
         let settings: Settings = feed.settings();
-        if profile::preview() || !settings.enable {
-            feed.publish(State::default());
-            return Self { _served: None };
+        let worker = mind(&feed, settings);
+        Self {
+            feed,
+            worker: RefCell::new(worker),
         }
-        match worker::start(feed.clone(), &settings) {
-            Ok(served) => Self {
-                _served: Some(served),
-            },
-            Err(error) => {
-                warn!("cannot mind the session going idle: {error}");
-                feed.publish(State::default());
-                Self { _served: None }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        let settings: Settings = settings_of(settings);
+        let mut worker = self.worker.borrow_mut();
+        match &*worker {
+            Some(worker) => {
+                let _ = worker.send(Heard::Settings(settings));
             }
+            None => *worker = mind(&self.feed, settings),
         }
     }
 

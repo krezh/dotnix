@@ -5,7 +5,8 @@ use crate::bar_widget::BarWidget;
 use std::{any::Any, cell::Cell};
 
 use super::{
-    commands, glyphs, overview, panel, popup, pulse, runtime::Audio, state::AudioState, widget,
+    commands, glyphs, overview, panel, popup, pulse, request::Request, runtime::Audio,
+    state::AudioState, widget,
 };
 use crate::{
     control::{Command, Report, Row},
@@ -32,6 +33,10 @@ impl Feature for Audio {
             choosing: Cell::new(None),
             picking: Cell::new(None),
         }
+    }
+
+    fn icons_changed(&self) {
+        self.mixer.send(Request::Again);
     }
 
     /// Connected with no devices yet, so the widget waits for the first query instead of

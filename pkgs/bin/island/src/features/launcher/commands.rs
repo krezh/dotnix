@@ -15,7 +15,7 @@ use crate::{
 
 impl Launcher {
     pub(super) fn launch(&self, app: &App) {
-        match desktop::launch(app, &self.settings) {
+        match desktop::launch(app, &self.settings.get()) {
             Some(launch) => {
                 history::record(&app.id);
                 launch::spawn(launch);

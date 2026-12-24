@@ -209,16 +209,24 @@ impl Layout<'_> {
         !matches!(part, Part::Busy(_) | Part::Underline { .. })
     }
 
+    /// How much of the gap before it a part takes.
+    fn share(part: &Part) -> f32 {
+        match part {
+            Part::Widget(widget) => widget.share.unwrap_or(1.0),
+            _ => 1.0,
+        }
+    }
+
     fn content_width(&mut self, parts: &[Part], gap: f32, style: Style) -> f32 {
         let mut sum = 0.0;
-        let mut flowing = 0;
+        let mut gaps = -1.0;
         for part in parts {
             if Self::flows(part) {
                 sum += self.width_of(part, style);
-                flowing += 1;
+                gaps += Self::share(part);
             }
         }
-        sum + gap * (flowing as f32 - 1.0).max(0.0)
+        sum + gap * f32::max(gaps, 0.0)
     }
 
     fn padding(&self, widget: &BarWidget) -> f32 {
@@ -241,7 +249,7 @@ impl Layout<'_> {
             Some(width) => width,
             None => {
                 let content = self.content_width(&widget.parts, widget.gap.unwrap_or(0.0), style);
-                content + 2.0 * self.padding(widget)
+                (content + 2.0 * self.padding(widget)) * widget.share.unwrap_or(1.0)
             }
         }
     }
@@ -312,6 +320,9 @@ impl Layout<'_> {
         let mut first_lead = None;
         for part in &widget.parts {
             if Self::flows(part) {
+                if flowing > 0 {
+                    at += gap * Self::share(part);
+                }
                 let part_width = self.width_of(part, style);
                 let from = drawn.sprites.len();
                 self.part(part, at, style, drawn);
@@ -328,7 +339,7 @@ impl Layout<'_> {
                         sprites: (from, drawn.sprites.len()),
                     });
                 }
-                at += part_width + gap;
+                at += part_width;
                 flowing += 1;
             } else {
                 self.overlay(part, x, width, drawn);
@@ -523,19 +534,19 @@ impl Layout<'_> {
         let shown = noted(self.before.get(&key), text);
         let from = shown.from.clone();
         drawn.texts.insert(key, shown);
-        let Some((old, since)) = from else {
+        let Some(from) = from else {
             self.plain(text, size, weight, x, tint, drawn);
             return;
         };
         let line = self.line(text, size, weight);
         let top = Self::middle(size * 1.2);
-        let (start, slots, end) = self.painter.morph_parts(
+        let change = self.painter.change(
             self.gpu,
             FONT,
-            (&old, text),
+            (from, text),
             (size, weight),
             color(tint),
-            top,
+            ((x, top), 0.0),
             self.scale,
         );
         let mut rest = Vec::new();
@@ -550,10 +561,7 @@ impl Layout<'_> {
         drawn.morphs.push(MorphText {
             rect: [x, 0.0, line.width, WIDGET_H],
             align: 0.0,
-            since,
-            start,
-            slots,
-            end,
+            change,
             rest,
             clip: None,
             fade: 1.0,

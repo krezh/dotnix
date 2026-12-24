@@ -5,7 +5,7 @@ use std::{
     fs,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, OnceLock},
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -21,11 +21,10 @@ pub fn load(path: &str) -> Option<Cow<'static, [u8]>> {
 
 const TARGET_SIZE: u32 = 64;
 
-static THEME: OnceLock<String> = OnceLock::new();
 static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| {
     Mutex::new(Index::new(
         roots(),
-        THEME.get().map_or("hicolor", String::as_str).to_owned(),
+        "hicolor".to_owned(),
         PathBuf::from("/usr/share/pixmaps"),
     ))
 });
@@ -40,8 +39,9 @@ pub fn bundle(name: &str, svg: &'static str) -> PathBuf {
     PathBuf::from(path)
 }
 
-pub fn set_theme(theme: String) {
-    let _ = THEME.set(theme);
+/// Icons are looked up in `theme` from now on; those found before stay as they were.
+pub fn set_theme(theme: &str) {
+    sync::lock(&INDEX).set_theme(theme);
 }
 
 fn roots() -> Vec<PathBuf> {
@@ -365,6 +365,16 @@ impl Index {
             pixmap_extensions: Vec::new(),
             fresh: FRESH,
         }
+    }
+
+    /// Each theme's catalog stays, as it holds whichever theme is looked in.
+    fn set_theme(&mut self, theme: &str) {
+        if self.theme == theme {
+            return;
+        }
+        theme.clone_into(&mut self.theme);
+        self.successes.clear();
+        self.misses.clear();
     }
 
     fn refresh_roots(&mut self) {

@@ -37,8 +37,9 @@ pub enum Mark {
         color: u32,
         value: SharedString,
     },
-    /// A mark with a small glyph in the color at its corner, such as where a message came from.
-    Marked(Box<Mark>, PathBuf, u32),
+    /// A mark with a small glyph in the color at its corner, such as where a message came from,
+    /// taking this share of the mark's side.
+    Marked(Box<Mark>, PathBuf, u32, f32),
     /// A mark fading and coming back, over and over, such as something still being tried.
     Pulsing(Box<Mark>),
 }

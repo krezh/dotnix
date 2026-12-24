@@ -173,6 +173,8 @@ pub struct BarWidget {
     pub width: Option<f32>,
     /// Sits at its start rather than its middle.
     pub start: bool,
+    /// How much of its width it takes, and of the gap before it, as it comes and goes.
+    pub share: Option<f32>,
     pub padding: Option<f32>,
     pub clip: bool,
     pub opacity: Option<f32>,
@@ -208,6 +210,7 @@ impl BarWidget {
             color: None,
             width: None,
             start: false,
+            share: None,
             padding: None,
             clip: false,
             opacity: None,
@@ -282,6 +285,13 @@ impl BarWidget {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    pub fn share(mut self, share: f32) -> Self {
+        self.share = Some(share);
+        self.start = true;
+        self.clip = true;
         self
     }
 

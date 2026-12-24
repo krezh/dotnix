@@ -1,5 +1,5 @@
-//! The time and the date, as they grow from the bar's into the lock's: each figure by itself, so a
-//! new one can rise into its place, and the date with the words the bar leaves out.
+//! The time and the date, as they grow from the bar's into the lock's: the time turning as figures
+//! do everywhere, and the date with the words the bar leaves out.
 
 use std::time::{Duration, Instant};
 
@@ -7,8 +7,10 @@ use chrono::{DateTime, Local};
 
 use super::pen::{Anchor, Pen, Spot, made_in};
 use crate::{
+    components::figures::{self, Figures},
     gpu::Sprite,
-    math::{bezier, mix},
+    math::mix,
+    panel::SharedString,
 };
 
 /// Their sizes on a screen 900 tall.
@@ -18,26 +20,11 @@ const WEIGHT: f32 = 400.0;
 /// How much closer than usual the figures stand, of their size.
 const TIGHT: f32 = 0.02;
 
-const TURNING: Duration = Duration::from_millis(420);
-/// How far below its place a new figure starts, of its size, and how blurred.
-const RISES: f32 = 0.18;
-const BLURRED: f32 = 6.0;
-
-struct Figure {
-    glyph: char,
-    since: Option<Instant>,
-}
-
 pub struct Clock {
-    figures: Vec<Figure>,
+    figures: Figures,
     /// Alternating what the bar shows too and what it leaves out.
     date: [String; 4],
     minute: i64,
-}
-
-/// How a new figure rises.
-fn eased(t: f32) -> f32 {
-    bezier([0.2, 0.8, 0.2, 1.0], t)
 }
 
 /// `Wed`, `nesday,`, ` 16` and ` December`.
@@ -56,7 +43,7 @@ fn words(now: &DateTime<Local>) -> [String; 4] {
 impl Clock {
     pub fn new() -> Self {
         let mut clock = Self {
-            figures: Vec::new(),
+            figures: Figures::new("".into()),
             date: Default::default(),
             minute: i64::MIN,
         };
@@ -73,14 +60,12 @@ impl Clock {
         self.minute = minute;
         self.date = words(time);
         let text = time.format("%H:%M").to_string();
-        for (index, glyph) in text.chars().enumerate() {
-            match self.figures.get_mut(index) {
-                Some(figure) if figure.glyph == glyph => {}
-                Some(figure) => {
-                    *figure = Figure { glyph, since: now };
-                }
-                None => self.figures.push(Figure { glyph, since: None }),
+        match now {
+            Some(now) => {
+                let rises = figures::rises(self.figures.text(), &text);
+                self.figures.turn(&text.into(), rises, now);
             }
+            None => self.figures = Figures::new(text.into()),
         }
         true
     }
@@ -92,11 +77,7 @@ impl Clock {
     }
 
     pub fn turning(&self, now: Instant) -> bool {
-        self.figures.iter().any(|figure| {
-            figure
-                .since
-                .is_some_and(|since| now.saturating_duration_since(since) < TURNING)
-        })
+        self.figures.turning(now)
     }
 
     /// The time round `spot`, `size` big at its full, `p` of the way from the bar's weight to the
@@ -107,41 +88,60 @@ impl Clock {
         p: f32,
         spot: Spot,
         paint: [f32; 4],
-        (k, now): (f32, Instant),
+        now: Instant,
         pen: &mut Pen<'_>,
     ) {
         let weight = mix(from, WEIGHT, p);
         let nearest = made_in(weight);
         let tight = TIGHT * size * p;
-        let widths: Vec<f32> = self
+        // The middle of each figure of a text, from the middle of the text.
+        let middles: Vec<(SharedString, Vec<f32>)> = self
             .figures
-            .iter()
-            .map(|figure| {
-                let mut text = [0; 4];
-                pen.width(figure.glyph.encode_utf8(&mut text), size, nearest) - tight
+            .texts()
+            .into_iter()
+            .map(|text| {
+                let widths: Vec<f32> = text
+                    .chars()
+                    .map(|glyph| pen.width(glyph.encode_utf8(&mut [0; 4]), size, nearest) - tight)
+                    .collect();
+                let mut x = -widths.iter().sum::<f32>() / 2.0;
+                let middles = widths
+                    .iter()
+                    .map(|width| {
+                        let middle = x + (width + tight) / 2.0;
+                        x += width;
+                        middle
+                    })
+                    .collect();
+                (text, middles)
             })
             .collect();
-        let mut x = spot.at.0 - widths.iter().sum::<f32>() * spot.by / 2.0;
-        for (figure, width) in self.figures.iter().zip(widths) {
-            let middle = x + (width + tight) * spot.by / 2.0;
-            x += width * spot.by;
-            let turned = figure.since.map_or(1.0, |since| {
-                let gone = now.saturating_duration_since(since).as_secs_f32();
-                (gone / TURNING.as_secs_f32()).min(1.0)
-            });
-            let come = eased(turned);
+        let places = self.figures.places(now, |text, at| {
+            middles
+                .iter()
+                .find(|(known, _)| known == text)
+                .and_then(|(_, middles)| middles.get(at).copied())
+                .unwrap_or_default()
+        });
+        for piece in self.figures.pieces(now) {
+            let Some(glyph) = piece.text.chars().nth(piece.at) else {
+                continue;
+            };
             let figure_spot = Spot {
-                at: (middle, spot.at.1 + (1.0 - come) * RISES * size * spot.by),
-                blur: (1.0 - come) * BLURRED * k * spot.by,
-                still: spot.still && come == 1.0,
+                at: (
+                    spot.at.0 + places[piece.cell] * spot.by,
+                    spot.at.1 + piece.off * size * spot.by,
+                ),
+                blur: 0.0,
+                still: spot.still && piece.strength == 1.0,
                 ..spot
             };
             pen.text(
-                figure.glyph.encode_utf8(&mut [0; 4]),
+                glyph.encode_utf8(&mut [0; 4]),
                 (size, weight),
                 Anchor::Centre,
                 figure_spot,
-                paint.map(|channel| channel * come),
+                paint.map(|channel| channel * piece.strength),
             );
         }
     }

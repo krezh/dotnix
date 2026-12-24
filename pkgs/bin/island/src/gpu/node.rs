@@ -22,8 +22,8 @@ use super::{
     glass::Tone,
     paint::{Fit, Framing, Painter},
     panel::{
-        Built, Chart, Countdown, Ease, Easing, Hit, Marquee, MorphText, Pulse, PulseKind, Reveal,
-        Rise, Scrolling, Shown, Sliding, noted,
+        Beamed, Built, Chart, Countdown, Ease, Easing, Hit, Marquee, MorphText, Pulse, PulseKind,
+        Reveal, Rise, Scrolling, Shown, Sliding, noted,
     },
     renderer::{Gpu, Sprite, overlap},
     widget::tinted,
@@ -252,6 +252,8 @@ pub struct Node {
     beam_radius: f32,
     /// The hover on what it holds slides from one to the next, as along a list.
     glides: bool,
+    joins: bool,
+    inert: bool,
     /// Lit glass under it with corners this round in a tone, showing always, as a list's chosen
     /// row or a picked tab does.
     glass: Option<(f32, Tone)>,
@@ -316,6 +318,8 @@ pub fn div() -> Node {
         busy: None,
         beam_radius: crate::ui::CONTROL_RADIUS,
         glides: false,
+        joins: false,
+        inert: false,
         glass: None,
         card: None,
         raised: None,
@@ -1038,6 +1042,19 @@ impl Node {
         self
     }
 
+    /// The pointer goes through it and everything it holds, such as a view on its way out.
+    pub fn inert(mut self) -> Self {
+        self.inert = true;
+        self
+    }
+
+    /// A row of a list that lights by one of its own layers, rather than itself, still has the
+    /// hover slide to it along the list.
+    pub fn joins(mut self) -> Self {
+        self.joins = true;
+        self
+    }
+
     /// Lit glass under it with corners `radius` round, as the hover is, showing always: what is
     /// chosen in a list the pointer and the keys both move through.
     pub fn glass(mut self, radius: f32) -> Self {
@@ -1420,6 +1437,8 @@ enum RuleAt {
 }
 
 const UNDERLINE_DROP: f32 = 0.618;
+/// What stands where glass that always shows is drawn: its alpha is how strong the glass is.
+const GLAZED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The name of child `index` of the node named `path`.
 fn branch(path: u64, index: usize) -> u64 {
@@ -1455,6 +1474,34 @@ pub struct Painting<'a> {
     pub list: Option<u64>,
 }
 
+/// Which way a child of `node` keeps its place as its width changes: 0 at its start, 1 at its end.
+/// An only child in a box that says nothing keeps to where the box itself does, `held`.
+fn leaning(node: &Node, index: usize, held: f32) -> f32 {
+    let style = &node.style;
+    if style.flex_direction == FlexDirection::Column {
+        return if style.align_items == AlignItems::CENTER {
+            0.5
+        } else {
+            held
+        };
+    }
+    let justify = style.justify_content;
+    let last = node.children.len().saturating_sub(1);
+    let spread = justify == JustifyContent::SPACE_BETWEEN;
+    let grows = |children: &[Node]| children.iter().any(|child| child.style.flex_grow > 0.0);
+    let pushed = grows(&node.children[..index]) || (spread && index > 0);
+    let pushes = grows(&node.children[index..]) || (spread && index < last);
+    if justify == JustifyContent::FLEX_END || (pushed && !pushes) {
+        1.0
+    } else if justify == JustifyContent::CENTER {
+        0.5
+    } else if last == 0 && !spread {
+        held
+    } else {
+        0.0
+    }
+}
+
 impl Painting<'_> {
     /// Lays `node` out within `room` and returns how big it came out; what it paints goes in the
     /// built panel.
@@ -1470,7 +1517,10 @@ impl Painting<'_> {
 
     /// Answers the pointer over `rect`, cut off by `clip` and whatever else cuts it off.
     fn hit(&mut self, rect: [f32; 4], clip: Option<[f32; 4]>, hit: Hit) -> usize {
-        let list = self.list.filter(|_| hit.hover.is_some());
+        let list = self
+            .list
+            .filter(|_| hit.hover.is_some())
+            .map(|list| (list, self.path));
         self.built.hits.push(Hit {
             rect: seen_part(rect, self.full),
             raw: seen_part(rect, clip),
@@ -1637,7 +1687,7 @@ impl Painting<'_> {
         }
         let from = shown.from.clone();
         self.built.texts.insert(self.path, shown);
-        let Some((old, since)) = from else {
+        let Some(from) = from else {
             return false;
         };
         let line = self
@@ -1647,13 +1697,19 @@ impl Painting<'_> {
             return false;
         }
         let top = rect[1] + (words.line() - words.size * 1.2) / 2.0;
-        let (start, slots, end) = self.painter.morph_parts(
+        // Words in more room than they take start where it does.
+        let align = if rect[2] > line.width + 1.0 {
+            0.0
+        } else {
+            self.align
+        };
+        let change = self.painter.change(
             self.gpu,
             words.family(),
-            (&old, text),
+            (from, text),
             (words.size, words.weight),
             solid(words.color),
-            top,
+            ((rect[0], top), align),
             self.scale,
         );
         let mut rest = Vec::new();
@@ -1668,11 +1724,8 @@ impl Painting<'_> {
         self.drawn_apart();
         self.built.morphs.push(MorphText {
             rect,
-            align: self.align,
-            since,
-            start,
-            slots,
-            end,
+            align,
+            change,
             rest,
             clip,
             fade,
@@ -1865,6 +1918,7 @@ impl Painting<'_> {
         let fade = fade * node.opacity;
         let first = self.built.sprites.len();
         let eases_before = self.built.eases.len();
+        let answers_before = (self.built.hits.len(), self.built.sliding.len());
         if let Some((tint, radius)) = node.glow {
             self.built.sprites.push(Sprite::drop_shadow(
                 rect, tint, radius, GLOW_SIGMA, GLOW_DROP,
@@ -1951,7 +2005,7 @@ impl Painting<'_> {
         if let Some((radius, tone)) = node.glass {
             self.built
                 .sprites
-                .push(Sprite::shape(rect, [0.0; 4], radius, 2.0));
+                .push(Sprite::shape(rect, GLAZED, radius, 2.0));
             let at = self.built.sprites.len() - 1;
             self.built.glazed.push((self.path, at, tone));
         }
@@ -2181,23 +2235,15 @@ impl Painting<'_> {
         let holder_rect = std::mem::replace(&mut self.holder_rect, rect);
         let align = self.align;
         let path = self.path;
-        let list = std::mem::replace(&mut self.list, node.glides.then_some(path));
-        if node.style.flex_direction == FlexDirection::Column {
-            if node.style.align_items == AlignItems::CENTER {
-                self.align = 0.5;
-            }
+        let list = self.list;
+        self.list = if node.glides {
+            Some(path)
         } else {
-            let justify = node.style.justify_content;
-            self.align = if justify == JustifyContent::FLEX_END {
-                1.0
-            } else if justify == JustifyContent::CENTER {
-                0.5
-            } else {
-                0.0
-            };
-        }
+            list.filter(|_| node.joins)
+        };
         for (index, (child, laid)) in node.children.iter().zip(&laid.children).enumerate() {
             self.path = branch(path, index);
+            self.align = leaning(node, index, align);
             self.node(child, laid, taffy, (raw_x, raw_y - offset), fade, inner);
         }
         self.path = path;
@@ -2232,6 +2278,10 @@ impl Painting<'_> {
         if let Some(key) = &answers.anchor {
             self.built.anchored.insert(key.clone(), (first, count));
         }
+        if node.inert {
+            self.built.hits.truncate(answers_before.0);
+            self.built.sliding.truncate(answers_before.1);
+        }
         for (index, (easing, value, config)) in node.eases.iter().enumerate() {
             let easing = match *easing {
                 Easing::Wide { .. } => Easing::Wide {
@@ -2242,14 +2292,19 @@ impl Painting<'_> {
                     y: 0.0,
                 },
                 Easing::Stretch { .. } => Easing::Stretch { left: x },
+                Easing::Beside => Easing::Shift { x: 1.0, y: 0.0 },
                 easing => easing,
+            };
+            let value = match node.eases[index].0 {
+                Easing::Beside => x - self.holder_rect[0],
+                _ => *value,
             };
             self.built.eases.push(Ease {
                 key: branch(path, EASES + index),
                 from: first,
                 to: count,
                 easing,
-                value: *value,
+                value,
                 config: *config,
                 follows: None,
             });
@@ -2276,9 +2331,14 @@ impl Painting<'_> {
         }
         if let Some(busy) = node.busy {
             self.drawn_apart();
-            self.built
-                .beams
-                .push((path, busy, rect, node.beam_radius, full));
+            self.built.beams.push(Beamed {
+                key: path,
+                busy,
+                rect,
+                radius: node.beam_radius,
+                clip: full,
+                fade,
+            });
         }
         if let Some(leaving) = node.rises {
             self.built.rises.push(Rise {

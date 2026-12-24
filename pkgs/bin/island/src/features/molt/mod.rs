@@ -3,6 +3,8 @@ mod build;
 mod cache;
 mod check;
 mod cleanup;
+mod failed;
+mod failed_screen;
 mod feature;
 mod format;
 mod history;

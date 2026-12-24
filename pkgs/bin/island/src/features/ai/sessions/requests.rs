@@ -125,6 +125,15 @@ impl Waiting {
         expired
     }
 
+    /// Hands every request back to the terminal. True when there was any.
+    pub(in crate::features::ai) fn give_back(&mut self, state: &mut State) -> bool {
+        let ids = Self::ids(state);
+        for id in &ids {
+            self.answer(state, *id, &Answer::Terminal);
+        }
+        !ids.is_empty()
+    }
+
     pub(in crate::features::ai) fn next_due(&self, state: &State) -> Option<i64> {
         state
             .requests

@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     components::card::SLOTS,
-    features::Feed,
+    features::{Current, Feed},
     supervisor::{self, Ended},
     sync::{Watchers, lock},
     time,
@@ -472,6 +472,19 @@ impl World {
         }
     }
 
+    /// Forgets how far away the internet was once another address stands for it.
+    fn retarget(&mut self, probes: &Mutex<Probes>, settings: &Settings) {
+        let latency = &mut self.state.latency;
+        if latency.target == settings.latency_target {
+            return;
+        }
+        latency.target.clone_from(&settings.latency_target);
+        latency.internet = None;
+        latency.internet_history.fill(0.0);
+        latency.loss = 0.0;
+        lock(&probes).answered.clear();
+    }
+
     /// Writes the day's data used now and then, and keeps a week of it in view.
     fn usage(&mut self, force: bool) {
         let day = today();
@@ -693,7 +706,11 @@ impl World {
                         _ => Ok(()),
                     }
                 }
-                Request::Watch | Request::Sample | Request::Midnight | Request::Refresh => Ok(()),
+                Request::Watch
+                | Request::Sample
+                | Request::Midnight
+                | Request::Refresh
+                | Request::Reloaded => Ok(()),
             }
         });
         if let Err(error) = result {
@@ -825,7 +842,7 @@ pub(super) fn run(
     sender: &UnboundedSender<Request>,
     watched: &Watchers,
     probes: &Mutex<Probes>,
-    settings: &Settings,
+    settings: &Current<Settings>,
 ) -> Ended {
     let mut requests = lock(&requests);
     let connection = match block_on(Connection::system()) {
@@ -890,6 +907,7 @@ pub(super) fn run(
                 }
                 Event::Request(Request::Refresh) => changed = true,
                 Event::Request(Request::Sample) => sample = true,
+                Event::Request(Request::Reloaded) => world.retarget(probes, &settings.get()),
                 Event::Request(Request::Watch) => {
                     world.opened(&connection, sender);
                     (changed, sample) = (true, true);
@@ -911,7 +929,7 @@ pub(super) fn run(
             world.rebuild(&connection);
         }
         if sample && watching {
-            world.measure_all(&connection, probes, settings);
+            world.measure_all(&connection, probes, &settings.get());
         }
         let glance = Glance::of(&world.state);
         if (watching || world.published.as_ref() != Some(&glance))

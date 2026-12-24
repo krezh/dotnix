@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         mpsc::{self, Sender},
     },
     time::Duration,
@@ -26,7 +26,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// The latest reading, for the audio panel.
 static LATEST: Mutex<Option<Battery>> = Mutex::new(None);
 static WATCHERS: LazyLock<Watchers> = LazyLock::new(Watchers::default);
-static WAKE: Mutex<Option<Sender<Wake>>> = Mutex::new(None);
+/// Wakes the worker, for as long as the feature runs.
+static WAKE: Mutex<Weak<Sender<Wake>>> = Mutex::new(Weak::new());
 
 pub fn latest() -> Option<Battery> {
     lock(&LATEST).clone()
@@ -35,7 +36,7 @@ pub fn latest() -> Option<Battery> {
 /// Keeps readings frequent until the returned watch is dropped.
 pub fn watch() -> Watching {
     WATCHERS.watch(|| {
-        if let Some(wake) = lock(&WAKE).clone() {
+        if let Some(wake) = lock(&WAKE).upgrade() {
             let _ = wake.send(Wake::Retimed);
         }
     })
@@ -139,7 +140,7 @@ fn tip(battery: &Battery) -> String {
 }
 
 pub struct Headset {
-    refresh: Sender<Wake>,
+    refresh: Arc<Sender<Wake>>,
 }
 
 impl Headset {
@@ -157,8 +158,13 @@ impl Feature for Headset {
 
     fn start(feed: Feed<Refreshed<Reading>>) -> Self {
         let (refresh, requests) = mpsc::channel();
-        *lock(&WAKE) = Some(refresh.clone());
-        feed.supervise(move |feed| feed.poll(&requests, interval, reading, report));
+        let refresh = Arc::new(refresh);
+        *lock(&WAKE) = Arc::downgrade(&refresh);
+        feed.supervise(move |feed| {
+            let ended = feed.poll(&requests, interval, reading, report);
+            *lock(&LATEST) = None;
+            ended
+        });
         Self { refresh }
     }
 

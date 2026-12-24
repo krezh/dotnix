@@ -5,6 +5,7 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc};
 use chrono::{Datelike, Duration, Local, Months, NaiveDate};
 
 use super::{
+    accordion,
     depth::{self, Depth},
     node::{self, BOLD, MEDIUM, Node, Painting, Rest, SEMIBOLD, div, glyph, moving, text},
     panel::{
@@ -48,9 +49,10 @@ use crate::{
     panel::PLACED_MARGIN,
     panel::{
         ActionTile, Block, Button, ButtonRow, Chip, Grow, Handler, Header, HeaderLead, Hero,
-        IconButton, PanelView, Passing, Placed, RowLead, SharedString, Split, Views, Warning,
+        IconButton, Listed, Pages, PanelView, Passing, Placed, RowLead, SharedString, Split, Views,
+        Warning,
     },
-    stage::CONTENT_IN,
+    stage::{CONTENT_IN, CONTENT_OUT},
     theme::{
         ACCENT, ACCENT_TINT_ALPHA, CARD_ALPHA, CARD_BORDER_ALPHA, CONTROL_ALPHA, CRITICAL, CRUST,
         GREEN, HOVER_ALPHA, NOTIFICATION_ALPHA, ON_ACCENT, OVERLAY0, OVERLAY1, OVERLAY2, PEACH,
@@ -74,12 +76,11 @@ const STAGGER: std::time::Duration = std::time::Duration::from_millis(60);
 /// How thick a [`Block::Bar`] is.
 const PROGRESS_H: f32 = 8.0;
 pub(super) const BADGE_RADIUS: f32 = 6.0;
-const PILL: f32 = 1.0e4;
-const CAPTION: f32 = 12.0;
+pub(super) const PILL: f32 = 1.0e4;
+pub(super) const CAPTION: f32 = 12.0;
 const FACT_LEADING: f32 = 1.3;
 const HERO_LEADING: f32 = 1.4;
 const HERO_LEAD_GAP: f32 = 14.0;
-const GRID_GAP: f32 = 10.0;
 const SWITCH_GAP: f32 = 8.0;
 const SWITCHES_PER_ROW: usize = 4;
 const COMPACT_GAP: f32 = 6.0;
@@ -145,6 +146,10 @@ const NOTE_PAD: f32 = 14.0;
 /// A note held to a width keeps room for a second line.
 const HELD_NOTE_LINE: f32 = 20.0;
 const PASSING_GAP: f32 = 96.0;
+/// Between two of [`Block::Pages`] as they slide.
+const PAGE_GAP: f32 = 24.0;
+/// A card holding a group of controls or rows.
+pub(super) const GROUP_RADIUS: f32 = ROW_RADIUS + STRIP_PAD;
 /// How strongly a view growing out of a card carries the card's colour, as the card shows it.
 const GROW_WASH_ALPHA: u8 = 0x2e;
 
@@ -243,9 +248,9 @@ pub fn mark(mark: &Mark, size: f32, fill: f32, key: &str) -> Node {
                     .leading(1.15)
                     .child(moving(value.clone())),
             ),
-        Mark::Marked(inner, path, tint) => {
-            let disc = (size * 0.5).round();
-            let hang = -(disc * 0.28).round();
+        Mark::Marked(inner, path, tint, share) => {
+            let disc = (size * share).round();
+            let hang = -(size * 0.14).round();
             div()
                 .size(size)
                 .flex_none()
@@ -335,6 +340,22 @@ pub struct Popover {
     pub label: Option<(SharedString, bool)>,
 }
 
+/// The rows of a list a chip opens, side by side in columns when one would be too tall.
+fn in_columns(rows: Vec<Node>) -> Node {
+    const TALLEST: usize = 14;
+    const MOST: usize = 5;
+    let column = || div().col().gap(2.0).glides();
+    if rows.len() <= TALLEST {
+        return column().p(4.0).children(rows);
+    }
+    let columns = rows.len().div_ceil(TALLEST).min(MOST);
+    let tall = rows.len().div_ceil(columns);
+    let mut rows = rows.into_iter();
+    div().p(4.0).flex().gap(2.0).children(
+        (0..columns).map(|_| column().children(rows.by_ref().take(tall).collect::<Vec<_>>())),
+    )
+}
+
 /// What shows a chip opens a list: a chevron after its words.
 fn chevron(path: Option<PathBuf>, strip: bool) -> Option<Node> {
     let side = if strip { STRIP_CHEVRON } else { BADGE_CHEVRON };
@@ -401,12 +422,14 @@ impl Blocks<'_, '_> {
             Header::None => TIGHT_INSET,
             _ => INSET,
         };
-        let passing = match &mut view.header {
-            Header::Views(views) => views.passing.take(),
+        // Under the panel's own tabs, a page's row and what is under it pass, and the tabs stay.
+        let paged = !matches!(view.header, Header::Views(_));
+        let passing = match (&mut view.header, view.blocks.first_mut()) {
+            (Header::Views(views), _) | (_, Some(Block::Views(views))) => views.passing.take(),
             _ => None,
         };
         let mut header = match std::mem::replace(&mut view.header, Header::None) {
-            Header::Tabs => Some(div().h(HEADER_H).min_w(tabs_width().ceil())),
+            Header::Tabs => Some(div().h(HEADER_H).flex_none().min_w(tabs_width().ceil())),
             Header::Path(path) => Some(path_header(path)),
             Header::Views(views) => Some(self.views_header(views)),
             Header::None => None,
@@ -430,8 +453,17 @@ impl Blocks<'_, '_> {
             .col()
             .gap(BLOCK_GAP)
             .children(self.all(blocks, "block"));
+        // The tabs stay as what is under them scrolls.
+        let under_tabs = view.scroll && views.is_some();
         let content = match views {
-            Some(views) => div().col().gap(BLOCK_GAP).child(views).child(column),
+            Some(views) => div()
+                .col()
+                .gap(BLOCK_GAP)
+                .when(under_tabs, |content| content.min_h(0.0))
+                .child(views.flex_none())
+                .child(column.when(under_tabs, |column| {
+                    column.min_h(0.0).scrolls(BODY).soft_edges()
+                })),
             None => column,
         };
         let content = match passing {
@@ -451,12 +483,22 @@ impl Blocks<'_, '_> {
                     Some(header) => div()
                         .col()
                         .child(header)
-                        .child(div().h(HEADER_GAP).flex_none())
+                        .child(
+                            div()
+                                .h(if paged { BLOCK_GAP } else { HEADER_GAP })
+                                .flex_none(),
+                        )
                         .child(page),
                     None => page,
                 };
                 let popovers = self.popovers.len();
-                let leaving_header = views.map(|views| self.views_header(*views));
+                let leaving_header = views.map(|views| {
+                    if paged {
+                        self.views_row(*views)
+                    } else {
+                        self.views_header(*views)
+                    }
+                });
                 self.popovers.truncate(popovers);
                 let leaving_blocks = div()
                     .col()
@@ -487,9 +529,10 @@ impl Blocks<'_, '_> {
                     .left_share(0.5)
                     .ml((-leaving_w / 2.0).round())
                     .w(leaving_w)
+                    .inert()
                     .anchor(GROW_LEAVING);
                 let coming = held(
-                    with_header(header.take(), content.named("page")),
+                    with_header(header.take_if(|_| !paged), content.named("page")),
                     !grow.back,
                 )
                 .anchor(GROW_COMING);
@@ -530,7 +573,9 @@ impl Blocks<'_, '_> {
             }
             None => content.named("page"),
         };
-        let body = if view.scroll {
+        let body = if under_tabs {
+            div().flex_1().min_h(0.0).col().child(content)
+        } else if view.scroll {
             div()
                 .flex_1()
                 .min_h(0.0)
@@ -609,12 +654,12 @@ impl Blocks<'_, '_> {
                     });
                 div().flex().gap(INSET).children(cells)
             }
-            Block::Grid(columns, blocks) => {
+            Block::Grid(columns, [across, down], blocks) => {
                 let cells = self
                     .all(blocks, at)
                     .into_iter()
                     .map(|cell| div().min_w(0.0).col().child(cell));
-                div().grid(columns).gap(GRID_GAP).children(cells)
+                div().grid(columns).gap(across).gap_y(down).children(cells)
             }
             Block::Scrolled(key, height, blocks) => {
                 let held = self.all(blocks, at);
@@ -625,23 +670,28 @@ impl Blocks<'_, '_> {
                     .soft_edges()
                     .child(div().col().gap(RAISED_GAP).children(held))
             }
+            Block::Pages(pages) => self.pages(pages, at),
             Block::Rows(blocks) => div()
                 .col()
                 .gap(ROWS_GAP)
                 .glides()
                 .children(self.all(blocks, at)),
-            Block::Staggered(blocks) => div().col().gap(BLOCK_GAP).children(
-                self.all(blocks, at)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, node)| node.rises_after(STAGGER * index as u32)),
-            ),
+            Block::Staggered { glides, blocks } => div()
+                .col()
+                .gap(BLOCK_GAP)
+                .when(glides, Node::glides)
+                .children(
+                    self.all(blocks, at)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, node)| node.rises_after(STAGGER * index as u32)),
+                ),
             Block::Rule => div()
                 .flex_none()
                 .h(1.0)
                 .bg(tinted(SURFACE1, CARD_BORDER_ALPHA), 0.0),
             Block::Bar(parts) => records::parts_bar(parts, PROGRESS_H),
-            Block::Chip(view) => div().flex().child(chip(view)),
+            Block::Chips(chips) => div().wrap().gap(6.0).children(chips.into_iter().map(chip)),
             Block::Divided(blocks) => {
                 let rule = tinted(SURFACE1, CARD_BORDER_ALPHA);
                 let cells =
@@ -664,6 +714,11 @@ impl Blocks<'_, '_> {
                 let under = self.all(blocks, at);
                 self.item(item, under, at)
             }
+            Block::Accordion(view) => self.accordion(view, at),
+            Block::Unfolding(view) => self.unfolding(view, at),
+            Block::Heading(view) => self.heading(view),
+            Block::Picks(view) => accordion::picks(view),
+            Block::Swatches(view) => accordion::swatches(view),
             Block::Frame(view, blocks) => {
                 let held = self.all(blocks, at);
                 frame(view, held)
@@ -768,30 +823,32 @@ impl Blocks<'_, '_> {
             .child(div().col().gap(card::GAP).children(level(right)))
     }
 
-    fn item(&mut self, mut item: Item, under: Vec<Node>, at: &str) -> Node {
+    /// At the end of an item or before its title; [`trail_node`] draws those that need nothing
+    /// kept.
+    fn trail(&mut self, trail: Trail) -> Node {
+        match trail {
+            Trail::Dropdown(picker) => self.dropdown(picker),
+            Trail::Check(tick) => self.tick(tick),
+            Trail::Strip(filters) => {
+                self.strip(filters.tabs, filters.selected, filters.on_select, false)
+            }
+            other => trail_node(other),
+        }
+    }
+
+    pub(super) fn item(&mut self, mut item: Item, under: Vec<Node>, at: &str) -> Node {
         let top = item.lead.as_ref().is_some_and(|lead| lead.top);
         let lead = item.lead.map(|lead| lead_node(lead, at));
         let mut trail: Vec<Node> = item
             .trail
             .into_iter()
-            .map(|trail| match trail {
-                Trail::Dropdown(picker) => self.dropdown(picker),
-                Trail::Strip(filters) => {
-                    self.strip(filters.tabs, filters.selected, filters.on_select, false)
-                }
-                other => trail_node(other),
-            })
+            .map(|trail| self.trail(trail))
             .collect();
         let before: Vec<Node> = std::mem::take(&mut item.before)
             .into_iter()
-            .map(|trail| match trail {
-                Trail::Dropdown(picker) => self.dropdown(picker),
-                Trail::Strip(filters) => {
-                    self.strip(filters.tabs, filters.selected, filters.on_select, false)
-                }
-                other => trail_node(other),
-            })
+            .map(|trail| self.trail(trail))
             .collect();
+        let min_height = item.min_height;
         let beside = item.trail_beside.then(|| {
             div()
                 .flex_none()
@@ -829,6 +886,8 @@ impl Blocks<'_, '_> {
                 .child(text(words).nowrap())
         });
         let mono = item.title_mono;
+        // Only what it holds, beside its lead.
+        let untitled = item.plain && item.title.is_empty() && item.note.is_empty();
         let headline = item
             .title_size
             .map_or(HEADLINE_H, |size| HEADLINE_H.max((size * 1.3).round()));
@@ -850,7 +909,7 @@ impl Blocks<'_, '_> {
                             div()
                                 .min_w(0.0)
                                 .flex()
-                                .child(div().min_w(0.0).truncate().child(text(overline.clone())))
+                                .child(div().min_w(0.0).truncate().child(moving(overline.clone())))
                                 .children(tints(true)),
                         )
                         .children((!trail.is_empty()).then(|| {
@@ -918,7 +977,8 @@ impl Blocks<'_, '_> {
                             .when(!item.wrap, Node::truncate)
                             .when(mono, Node::mono)
                             .when_some(item.title_size, Node::text_size)
-                            .weight(SEMIBOLD)
+                            .weight(if item.plain { MEDIUM } else { SEMIBOLD })
+                            .when(item.plain, |title| title.line(BODY_LINE))
                             .when_some(item.title_color, Node::color)
                             .child(moving(item.title.clone())),
                     )
@@ -928,19 +988,30 @@ impl Blocks<'_, '_> {
                             div()
                                 .min_w(0.0)
                                 .truncate()
+                                .when(item.title_first, Node::flex_1)
                                 .color(OVERLAY2)
                                 .child(moving(item.detail.clone())),
                         )
                     });
-                column.gap(4.0).child(
+                let line = div()
+                    .flex()
+                    .items_center()
+                    .gap(8.0)
+                    .text_size(SMALL_SIZE)
+                    .child(title)
+                    .children(trail);
+                let note = (!item.note.is_empty()).then(|| {
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(8.0)
+                        .min_w(0.0)
+                        .line(BODY_LINE)
                         .text_size(SMALL_SIZE)
-                        .child(title)
-                        .children(trail),
-                )
+                        .color(OVERLAY1)
+                        .when(!item.wrap, Node::truncate)
+                        .child(moving(item.note.clone()))
+                });
+                column.gap(4.0).when(!untitled, |column| {
+                    column.child(div().min_w(0.0).col().child(line).children(note))
+                })
             }
         };
         div()
@@ -948,18 +1019,54 @@ impl Blocks<'_, '_> {
             .when(top, Node::items_start)
             .when(!top, Node::items_center)
             .gap(LEAD_GAP)
+            .when_some(min_height, Node::min_h)
             .children(lead)
             .child(column.children(under))
             .children(beside)
             .named(&item.id)
     }
 
+    fn pages(&mut self, pages: Pages, at: &str) -> Node {
+        let Pages {
+            width,
+            shown,
+            at: along,
+            pages,
+        } = pages;
+        let held: Vec<Node> = pages
+            .into_iter()
+            .enumerate()
+            .map(|(index, blocks)| {
+                let aside = (index as f32 - along) * (width + PAGE_GAP);
+                let page = div()
+                    .w(width)
+                    .left(aside)
+                    .col()
+                    .gap(BLOCK_GAP)
+                    .children(self.all(blocks, &format!("{at}-{index}")));
+                if index == shown {
+                    page
+                } else {
+                    page.absolute().top(0.0).inert()
+                }
+            })
+            .collect();
+        div().w(width).flex_none().children(held)
+    }
+
     fn placed(&mut self, placed: Placed, at: &str) -> Node {
-        let scroll = SharedString::from(format!("{at}-scroll"));
+        let scroll = match &placed.list {
+            Some(list) => list.scroll.clone(),
+            None => format!("{at}-scroll").into(),
+        };
+        let listed = placed.list.is_some();
+        let Listed { glass, seek, .. } = placed.list.unwrap_or_default();
+        let reach = (placed.height - placed.visible.unwrap_or(placed.height)).max(0.0);
+        let offset = self.painting.offsets.get(&scroll).copied().unwrap_or(0.0);
+        let sought = seek
+            .map(|seek| offset + (seek.to.clamp(0.0, reach) - offset) * seek.share.clamp(0.0, 1.0));
         let shown = placed.visible.map(|visible| {
-            let reach = (placed.height - visible).max(0.0);
-            let offset = self.painting.offsets.get(&scroll).copied().unwrap_or(0.0);
-            let from = offset.min(reach) - PLACED_MARGIN;
+            let from = sought.unwrap_or(offset).min(reach) - PLACED_MARGIN;
             (from, from + visible + 2.0 * PLACED_MARGIN)
         });
         let blocks: Vec<Node> = placed
@@ -987,7 +1094,7 @@ impl Blocks<'_, '_> {
                         .h(drawn)
                         .flex()
                         .child(inner.flex_1().min_w(0.0)),
-                    None => div().w_full().child(inner),
+                    None => div().w_full().when(listed, Node::joins).child(inner),
                 };
                 Some(
                     div()
@@ -998,6 +1105,8 @@ impl Blocks<'_, '_> {
                         .h(place.height)
                         .opacity(place.opacity.clamp(0.0, 1.0))
                         .when(place.drawn.is_some(), Node::clip)
+                        .when(place.leaving, Node::inert)
+                        .when(listed, Node::joins)
                         .flex()
                         .items_center()
                         .child(content),
@@ -1008,12 +1117,28 @@ impl Blocks<'_, '_> {
             .flex_none()
             .min_w(placed.width)
             .h(placed.height)
+            .when(listed, |content| {
+                content.glides().child(match glass {
+                    Some(glass) => div()
+                        .absolute()
+                        .left(0.0)
+                        .right(0.0)
+                        .top(glass.y)
+                        .h(glass.height)
+                        .opacity(glass.opacity.clamp(0.0, 1.0))
+                        .glass(CONTROL_RADIUS),
+                    None => div(),
+                })
+            })
             .children(blocks);
         match placed.visible {
             Some(visible) => div()
                 .h(visible)
                 .min_w(placed.width)
-                .scrolls(scroll)
+                .when(true, |list| match sought {
+                    Some(offset) => list.scrolled_to(scroll, offset),
+                    None => list.scrolls(scroll),
+                })
                 .soft_edges()
                 .soft_within(placed.still - visible)
                 .scrolls_within(placed.rewind.unwrap_or(f32::INFINITY))
@@ -1028,23 +1153,7 @@ impl Blocks<'_, '_> {
         } else {
             self.strip(views.tabs, views.selected, views.on_select, false)
         };
-        let back = views.back.map(|handler| {
-            control(None, CONTROL_RADIUS)
-                .size(HEADER_H)
-                .flex_none()
-                .text_size(HEADING_SIZE)
-                .color(SUBTEXT1)
-                .lit(TEXT)
-                .tip("Back")
-                .child(text("‹"))
-                .on_click(handler)
-        });
-        let lead = match (back, views.lead.map(header_lead)) {
-            (Some(back), Some(lead)) => {
-                Some(div().flex().items_center().gap(8.0).child(back).child(lead))
-            }
-            (back, lead) => back.or(lead),
-        };
+        let lead = led(views.back, views.lead);
         let pick = self.dropdowns(views.picks).or_else(|| {
             views
                 .segments
@@ -1105,7 +1214,9 @@ impl Blocks<'_, '_> {
     }
 
     fn views_row(&mut self, views: Views) -> Node {
-        let tabs = self.strip(views.tabs, views.selected, views.on_select, false);
+        let lead = led(views.back, views.lead);
+        let tabs = (!views.tabs.is_empty())
+            .then(|| self.strip(views.tabs, views.selected, views.on_select, false));
         let pick = self.dropdowns(views.picks);
         let icons = icon_strip(views.icons);
         div()
@@ -1116,17 +1227,25 @@ impl Blocks<'_, '_> {
             .gap(16.0)
             .child(
                 div()
+                    .min_w(0.0)
                     .flex()
                     .items_center()
                     .gap(12.0)
-                    .child(tabs)
+                    .children(lead)
+                    .children(tabs)
                     .children(pick),
             )
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(6.0)
+                    .children(
+                        views.field.map(|field| {
+                            div().w(ROW_FIELD_W).mr(ROW_FIELD_GAP).child(input(field))
+                        }),
+                    )
                     .children(views.buttons.into_iter().map(button_node))
                     .children(icons),
             )
@@ -1242,7 +1361,7 @@ impl Blocks<'_, '_> {
                 anchor: opener_anchor(&dropdown.id),
                 open: dropdown.open,
                 label: Some((label, strip)),
-                list: div().p(4.0).col().gap(2.0).glides().children(rows),
+                list: in_columns(rows),
                 on_toggle: toggle,
                 drops: false,
             });
@@ -1855,10 +1974,37 @@ fn card_title(title: Title) -> Node {
         .children(open)
 }
 
+/// What a row of views starts with: the way back, then what it is about.
+fn led(back: Option<Handler>, lead: Option<HeaderLead>) -> Option<Node> {
+    let back = back.map(|handler| {
+        control(None, CONTROL_RADIUS)
+            .size(HEADER_H)
+            .flex_none()
+            .text_size(HEADING_SIZE)
+            .color(SUBTEXT1)
+            .lit(TEXT)
+            .tip("Back")
+            .child(text("‹"))
+            .on_click(handler)
+    });
+    match (back, lead.map(header_lead)) {
+        (Some(back), Some(lead)) => Some(
+            div()
+                .min_w(0.0)
+                .flex()
+                .items_center()
+                .gap(8.0)
+                .child(back)
+                .child(lead),
+        ),
+        (back, lead) => back.or(lead),
+    }
+}
+
 fn header_lead(lead: HeaderLead) -> Node {
     let glyph_tint = match &lead.mark {
         Mark::Glyph(_, tint) => Some(*tint),
-        Mark::Pulsing(inner) => match inner.as_ref() {
+        Mark::Pulsing(inner) | Mark::Marked(inner, ..) => match inner.as_ref() {
             Mark::Glyph(_, tint) => Some(*tint),
             _ => None,
         },
@@ -1887,11 +2033,13 @@ fn header_lead(lead: HeaderLead) -> Node {
         Some(handler) => holder.on_point(handler),
         None => holder,
     };
+    // Larger, the title and what is over it keep to lines no taller together than the mark.
+    let large = lead.title_size.is_some();
     div()
         .min_w(0.0)
         .flex()
         .items_center()
-        .gap(10.0)
+        .gap(if large { LEAD_GAP } else { 10.0 })
         .child(holder)
         .child(
             div()
@@ -1899,15 +2047,22 @@ fn header_lead(lead: HeaderLead) -> Node {
                 .col()
                 .child(
                     div()
-                        .truncate()
+                        .flex()
                         .text_size(SMALL_SIZE)
+                        .when(large, |line| line.line(HEADLINE_H))
                         .color(OVERLAY2)
-                        .child(text(lead.overline)),
+                        .child(div().min_w(0.0).truncate().child(text(lead.overline)))
+                        .children(lead.after.into_iter().map(|(words, tint)| {
+                            div().flex_none().color(tint).child(moving(words).nowrap())
+                        })),
                 )
                 .child(
                     div()
                         .truncate()
                         .weight(SEMIBOLD)
+                        .when_some(lead.title_size, |title, size| {
+                            title.text_size(size).leading(1.3)
+                        })
                         .when_some(lead.title_color, Node::color)
                         .child(moving(lead.title)),
                 ),
@@ -2031,7 +2186,7 @@ fn button_node(button: Button) -> Node {
     let enabled = button.enabled;
     let has_glyph = button.glyph.is_some();
     let lit = button.active && !button.toggle;
-    let has_label = !has_glyph;
+    let has_label = !has_glyph || button.labelled;
     let default_fg = if has_label { TEXT } else { SUBTEXT1 };
     let (rest, tint) = match (button.bare, lit) {
         (true, true) => (None, ACCENT),
@@ -2053,11 +2208,18 @@ fn button_node(button: Button) -> Node {
         .color(tint)
         .when(button.busy, |node| node.beams(true))
         .when(button.toggle, |node| node.child(switch(button.active)))
-        .children(button.glyph.map(|path| glyph(path, ICON_GLYPH, tint)))
+        .children(button.glyph.map(|path| {
+            let size = if has_label {
+                LABELLED_GLYPH
+            } else {
+                ICON_GLYPH
+            };
+            glyph(path, size, tint)
+        }))
         .when(has_label, |node| {
             node.child(node::steady(button.label.clone(), button.fits.clone()))
         })
-        .when(has_glyph && !button.label.is_empty(), |node| {
+        .when(!has_label && !button.label.is_empty(), |node| {
             node.tip(button.label.clone())
         });
     if enabled {
@@ -2185,7 +2347,11 @@ fn lead_node(lead: Lead, at: &str) -> Node {
     let inner = lead
         .mark
         .as_ref()
-        .map(|shown| mark(shown, size, fill, at).opacity(if lead.faded { 0.4 } else { 1.0 }));
+        .map(|shown| match shown {
+            Mark::Glyph(path, tint) if lead.whole => glyph(path.clone(), size, *tint),
+            shown => mark(shown, size, fill, at),
+        })
+        .map(|shown| shown.opacity(if lead.faded { 0.4 } else { 1.0 }));
     let mut node = div()
         .size(size)
         .flex_none()
@@ -2237,13 +2403,30 @@ fn trail_node(trail: Trail) -> Node {
             .child(moving(words).nowrap()),
         Trail::Chip(view) => chip(view),
         Trail::Keys(keys) => keycaps(keys, false),
-        Trail::Dropdown(_) | Trail::Strip(_) => div(),
+        Trail::Dropdown(_) | Trail::Strip(_) | Trail::Check(_) => div(),
+        Trail::Picks(view) => div().flex_none().child(accordion::picks(view)),
+        Trail::Remove(label, on_click) => quiet(label, RED, on_click).mr(-REMOVE_PAD),
+        Trail::Quiet(label, on_click) => quiet(label, TEXT, on_click).mr(-QUIET_CLOSER),
+        Trail::Main(label, on_click) => {
+            let button = control(Some(Rest::Lit(ACCENT)), ROW_RADIUS)
+                .flex_none()
+                .h(STEPPER_H)
+                .px(MAIN_PAD)
+                .text_size(SMALL_SIZE)
+                .weight(SEMIBOLD)
+                .color(lifted(ACCENT))
+                .child(text(label).nowrap());
+            match on_click {
+                Some(handler) => button.on_click(handler),
+                None => button.unlit().opacity(0.5),
+            }
+        }
         Trail::Close { group, on_click } => control(None, CONTROL_RADIUS)
             .flex_none()
             .size(OVERLINE_H)
             .color(SUBTEXT1)
             .lit(TEXT)
-            .shown_in(group)
+            .shown_in(frame_anchor(&group))
             .child(text("✕"))
             .on_click(on_click),
         Trail::Button(trail) => {
@@ -2423,6 +2606,12 @@ fn trail_node(trail: Trail) -> Node {
 /// The tick box in a row's trail, and its mark.
 const TICK_BOX: f32 = 24.0;
 const TICK_MARK: f32 = 16.0;
+/// Round a quiet button's words, which line up with what is over them.
+const REMOVE_PAD: f32 = 10.0;
+/// How much closer than a row's end is laid out a quiet button stands to what follows it, as its
+/// own padding already keeps them apart.
+const QUIET_CLOSER: f32 = 4.0;
+const MAIN_PAD: f32 = 12.0;
 const STEPPER_H: f32 = 28.0;
 /// How narrow a field in a row's trail gets when the row runs out of room.
 const FIELD_MIN_W: f32 = 80.0;
@@ -2433,6 +2622,20 @@ const FIELD_PAD: f32 = 10.0;
 const STEP_W: f32 = 26.0;
 const STEP_VALUE_W: f32 = 34.0;
 const STEP_RADIUS: f32 = 8.0;
+
+/// Only words until the pointer is on them, which then turn to `lit`.
+fn quiet(label: SharedString, lit: u32, on_click: Handler) -> Node {
+    control(None, ROW_RADIUS)
+        .flex_none()
+        .h(STEPPER_H)
+        .px(REMOVE_PAD)
+        .text_size(SMALL_SIZE)
+        .weight(SEMIBOLD)
+        .color(OVERLAY2)
+        .lit(lit)
+        .child(text(label).nowrap())
+        .on_click(on_click)
+}
 
 /// How far a view growing out of another has come before what is drawn is near enough where it
 /// will end for clicks to reach it, so the panel answers again before it has quite settled.
@@ -2455,6 +2658,7 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
         look,
         on_click,
         on_dismiss,
+        on_hover,
         countdown,
         selected,
         shown_height,
@@ -2463,10 +2667,25 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
     } = view;
     let chosen = tinted(TINT, SELECTED_ALPHA);
     let lit = f32::from(u8::from(selected));
+    let row_pad = match look {
+        Look::Row { pad } => Some(pad),
+        _ => None,
+    };
     let node = match look {
-        Look::Inset | Look::Plain | Look::Washed(_) | Look::Row => div()
-            .when(look == Look::Row, |node| node.px(8.0).py(2.0))
-            .when(look != Look::Row, |node| node.p(8.0))
+        Look::Group { pad, gap } => div()
+            .p(pad)
+            .col()
+            .gap(gap)
+            .card(GROUP_RADIUS)
+            .children(children),
+        Look::Inset | Look::Plain | Look::Washed(_) | Look::Row { .. } => div()
+            .when_some(row_pad, |node, pad| {
+                node.px(pad)
+                    .py(2.0)
+                    .justify_center()
+                    .when_some(min_height, Node::min_h)
+            })
+            .when(row_pad.is_none(), |node| node.p(8.0))
             .col()
             .gap(6.0)
             .when(matches!(look, Look::Inset), |node| {
@@ -2540,7 +2759,7 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
                 .child(content)
         }
     };
-    let node = node.named(&id).anchor(frame_anchor(&id));
+    let node = node.named(&id).anchor(frame_anchor(&id)).joins();
     let node = match on_click {
         Some(handler) => node.on_click(handler),
         None => node,
@@ -2549,6 +2768,7 @@ fn frame(view: FrameView, children: Vec<Node>) -> Node {
         Some(handler) => node.on_right(handler),
         None => node,
     };
+    let node = node.when_some(on_hover, Node::on_hover);
     match motion {
         card::Motion::Still => node,
         card::Motion::Appear => node.rises(),
@@ -2828,6 +3048,8 @@ fn calendar(view: CalendarView) -> Node {
     /// How far a day's number moves up to make room for its dots.
     const NUMBER_LIFT: f32 = 6.0;
     const MORE_SIZE: f32 = 9.0;
+    /// How much of its color a day of another month keeps.
+    const OUTSIDE_TINT: f32 = 0.6;
     const NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     /// Six weeks of days.
     const GRID_H: f32 = 6.0 * DAY_H + 5.0 * DAY_GAP;
@@ -2848,6 +3070,7 @@ fn calendar(view: CalendarView) -> Node {
         .iter()
         .map(|marks| (marks.day, (marks.colors.as_slice(), marks.grow)))
         .collect();
+    let tints: HashMap<NaiveDate, u32> = view.tints.iter().copied().collect();
     let picked = view.picked.filter(|day| *day != today);
     let selection = view.selection;
     let on_pick = view.on_pick.clone();
@@ -2923,6 +3146,11 @@ fn calendar(view: CalendarView) -> Node {
                 });
                 let number = div()
                     .when(dots.is_some(), |number| number.pb(NUMBER_LIFT))
+                    .when_some(tints.get(&date).filter(|_| !is_today), |number, tint| {
+                        number
+                            .color(*tint)
+                            .opacity(if in_month { 1.0 } else { OUTSIDE_TINT })
+                    })
                     .child(text(date.day().to_string()));
                 let square = match &on_pick {
                     Some(pick) => {
@@ -3264,6 +3492,7 @@ fn history_meter(view: Meter) -> Node {
                     div()
                         .text_size(UNIT)
                         .color(SUBTEXT1)
+                        .eases(Easing::Beside, 0.0, FILL_SPRING)
                         .child(moving(unit).nowrap()),
                 ),
         )
@@ -4531,9 +4760,22 @@ fn board(columns: Vec<Vec<Tile>>) -> Node {
 }
 
 pub(super) fn input(view: InputView) -> Node {
+    const FIELD_ALPHA: u8 = 0x6b;
+    let fill = if view.slim {
+        tinted(CRUST, FIELD_ALPHA)
+    } else {
+        tinted(SURFACE1, CONTROL_ALPHA)
+    };
     const LINE: f32 = 18.0;
     const PAD_X: f32 = 12.0;
-    const PAD_Y: f32 = 13.0;
+    const LEAD_GLYPH: f32 = 16.0;
+    const CLEAR_SIDE: f32 = 24.0;
+    let (pad_y, side, corner) = if view.slim {
+        (9.0, STEPPER_H, ROW_RADIUS)
+    } else {
+        (13.0, ICON_BUTTON, CONTROL_RADIUS)
+    };
+    let sends = !view.slim || view.send_glyph.is_some();
     let empty = view.text.is_empty();
     let typed = view.text.to_string();
     let (shown, caret) = match (empty, view.focused) {
@@ -4574,11 +4816,11 @@ pub(super) fn input(view: InputView) -> Node {
         .when(view.send_glyph.is_none(), |send| send.child(text("↑")))
         .eases(Easing::Strength, 1.0 - lit, CONTENT_IN);
     let stop = layer()
-        .bg(tinted(RED, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
+        .bg(tinted(RED, ACCENT_TINT_ALPHA), corner)
         .child(div().size(STOP_SIDE).bg(color(RED), 2.5))
         .eases(Easing::Strength, lit, CONTENT_IN);
-    let send = control(Some(resting(ready)), CONTROL_RADIUS)
-        .size(ICON_BUTTON)
+    let send = control(Some(resting(ready)), corner)
+        .size(side)
         .flex_none()
         .child(stop)
         .child(arrow);
@@ -4586,33 +4828,81 @@ pub(super) fn input(view: InputView) -> Node {
         (true, Some(handler), _) | (false, _, Some(handler)) => send.on_click(handler),
         _ => send,
     };
-    let inset = (LINE + 2.0 * PAD_Y - ICON_BUTTON) / 2.0;
+    let inset = (LINE + 2.0 * pad_y - side) / 2.0;
+    let led = view.glyph.map(|path| {
+        div()
+            .flex_none()
+            .h(LINE + 2.0 * pad_y)
+            .pl(PAD_X)
+            .flex()
+            .items_center()
+            .child(glyph(path, LEAD_GLYPH, OVERLAY2))
+    });
+    let start = if led.is_some() { 0.0 } else { PAD_X };
+    let clear = view.clear.map(|(path, handler)| {
+        control(None, corner)
+            .flex_none()
+            .size(CLEAR_SIDE)
+            .mb((LINE + 2.0 * pad_y - CLEAR_SIDE) / 2.0)
+            .color(OVERLAY2)
+            .lit(TEXT)
+            .child(glyph(path, LEAD_GLYPH, OVERLAY2))
+            .on_click(handler)
+            .eases(
+                Easing::Strength,
+                f32::from(u8::from(!empty)),
+                if empty { CONTENT_OUT } else { CONTENT_IN },
+            )
+            .when(empty, Node::inert)
+    });
     div()
         .named(&format!("input-{}", view.placeholder))
         .yields()
+        .eases(
+            Easing::Strength,
+            f32::from(u8::from(!view.away)),
+            if view.away { CONTENT_OUT } else { CONTENT_IN },
+        )
+        .when(view.away, Node::inert)
         .when_some(view.on_focus, Node::on_click)
         .beams(view.busy)
-        .bg(tinted(SURFACE1, CONTROL_ALPHA), CONTROL_RADIUS)
+        .bg(fill, CONTROL_RADIUS)
+        .when(view.slim, |field| {
+            field.depth(Depth::Sunken, CONTROL_RADIUS)
+        })
         .types(CONTROL_RADIUS)
+        .when(view.slim && view.focused, |field| {
+            field.outline(tinted(ACCENT, 0x99), CONTROL_RADIUS)
+        })
         .child(
             div()
                 .flex()
                 .items_end()
                 .gap(8.0)
                 .pr(inset)
+                .children(led)
                 .child(
-                    div().flex_1().min_w(0.0).px(PAD_X).py(PAD_Y).child(
-                        div()
-                            .max_h(LINE * view.max_lines.max(1) as f32)
-                            .clip()
-                            .col()
-                            .justify_end()
-                            .text_size(SMALL_SIZE)
-                            .line(LINE)
-                            .child(words),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w(0.0)
+                        .pl(start)
+                        .pr(PAD_X)
+                        .py(pad_y)
+                        .child(
+                            div()
+                                .max_h(LINE * view.max_lines.max(1) as f32)
+                                .clip()
+                                .col()
+                                .justify_end()
+                                .text_size(SMALL_SIZE)
+                                .line(LINE)
+                                .child(words),
+                        ),
                 )
-                .child(div().flex_none().pb(inset).child(send)),
+                .children(clear)
+                .when(sends, |line| {
+                    line.child(div().flex_none().pb(inset).child(send))
+                }),
         )
 }
 
@@ -4828,6 +5118,9 @@ const TAG_H: f32 = 22.0;
 const DIVIDED_PAD: f32 = 16.0;
 /// A field in a header, such as what to add to its list.
 const HEADER_FIELD_W: f32 = 280.0;
+const ROW_FIELD_W: f32 = 240.0;
+/// Past the gap between a row's buttons.
+const ROW_FIELD_GAP: f32 = 3.0;
 const TAG_GLYPH: f32 = 14.0;
 const ROW_MARK: f32 = 14.0;
 const HEADING_MARK: f32 = 16.0;

@@ -33,18 +33,26 @@ fn only_one_day_is_ever_leaving() {
 }
 
 #[test]
-fn opening_another_folds_the_first() {
+fn an_event_turned_round_carries_on_from_where_it_is() {
     let mut motion = Motion::default();
-    motion.open(None, Some("a"));
-    motion.advance(0.2, Instant::now());
-    motion.open(Some("a".to_owned()), Some("b"));
-    assert_eq!(
-        motion.closing.as_ref().map(|(key, _)| key.as_str()),
-        Some("a")
-    );
+    motion.grow_event("a");
+    motion.advance(0.1, Instant::now());
+    let partway = motion.open.value();
+    assert!(partway > 0.0 && partway < 1.0);
+    motion.shrink_event("a".to_owned());
+    assert_eq!(motion.open.value(), partway);
+    motion.grow_event("a");
+    assert_eq!(motion.open.value(), partway);
+    assert_eq!(motion.closing, None);
+    motion.shrink_event("a".to_owned());
+    motion.grow_event("b");
+    assert_eq!(motion.open.value(), 0.0);
     settle(&mut motion);
-    assert!(motion.closing.is_none());
     assert_eq!(motion.open.value(), 1.0);
+    motion.shrink_event("b".to_owned());
+    settle(&mut motion);
+    assert_eq!(motion.closing, None);
+    assert!(motion.is_settled());
 }
 
 #[test]
@@ -82,4 +90,51 @@ fn the_square_jumps_when_the_month_changes() {
     assert_eq!(motion.column.value(), 5.0);
     motion.select((0.0, 0.0), true, true);
     assert_eq!(motion.row.value(), 0.0);
+}
+
+#[test]
+fn a_row_turned_round_carries_on_from_where_it_is() {
+    let mut motion = Motion::default();
+    assert_eq!(motion.unfolded("a", true), 1.0);
+    motion.unfold("a", true);
+    assert_eq!(motion.unfolded("a", true), 0.0);
+    motion.advance(0.05, Instant::now());
+    let partway = motion.unfolded("a", true);
+    assert!(partway > 0.0 && partway < 1.0);
+    motion.unfold("a", false);
+    assert_eq!(motion.unfolded("a", false), partway);
+    settle(&mut motion);
+    assert_eq!(motion.unfolded("a", false), 0.0);
+    assert!(motion.is_settled());
+}
+
+#[test]
+fn days_left_without_events_shrink_their_dots_away() {
+    let mut motion = Motion::default();
+    motion.marks([day(1), day(2)].into(), true);
+    motion.marks([day(1)].into(), true);
+    assert!(motion.fading(day(2)) && !motion.fading(day(1)));
+    assert_eq!(motion.grow(day(2)), 1.0);
+    motion.advance(0.05, Instant::now());
+    let partway = motion.grow(day(2));
+    assert!(partway < 1.0);
+    motion.marks([day(1), day(2)].into(), true);
+    assert_eq!(motion.grow(day(2)), partway);
+    settle(&mut motion);
+    assert!(motion.dots.is_empty() && motion.is_settled());
+}
+
+#[test]
+fn the_list_ends_where_it_was_to_scroll() {
+    let mut motion = Motion::default();
+    motion.seek(200.0);
+    let mut now = Instant::now();
+    let mut offset = 40.0;
+    while let Some(seek) = &motion.seek {
+        let Seek { to, share } = seek.now();
+        offset += (to - offset) * share;
+        now += Duration::from_millis(16);
+        motion.advance(0.016, now);
+    }
+    assert_eq!(offset, 200.0);
 }

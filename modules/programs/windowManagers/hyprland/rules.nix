@@ -96,6 +96,8 @@
                   "^(chrome)$"
                   "^(vivaldi-stable)$"
                   "^(helium)$"
+                  "^(ardia.*)$"
+                  "^(org.ladybird.Ladybird)$"
                   "^(brave-browser)$"
                 ];
                 apply.opacity = "1.0 override";

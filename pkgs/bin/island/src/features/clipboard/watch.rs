@@ -42,7 +42,7 @@ use super::{
 };
 use crate::{
     compositor,
-    features::Feed,
+    features::{Current, Feed},
     pipe, profile,
     supervisor::{self, Ended},
     wake::{self, Waker, Woken},
@@ -318,7 +318,7 @@ struct Worker<'a> {
     keyboards: Option<ZwpVirtualKeyboardManagerV1>,
     store: Store,
     feed: &'a Feed<State>,
-    settings: &'a Settings,
+    settings: &'a Current<Settings>,
 }
 
 impl Worker<'_> {
@@ -362,8 +362,9 @@ impl Worker<'_> {
 
     /// An emptied clipboard gets the newest entry back with `persist`.
     fn selection(&self, watch: &mut Watch, offer: Option<ExtDataControlOfferV1>) -> bool {
+        let settings = self.settings.get();
         let Some(offer) = offer else {
-            if self.settings.persist && !profile::preview() && watch.served.is_none() {
+            if settings.persist && !profile::preview() && watch.served.is_none() {
                 if let Ok(Some(newest)) = self.store.newest() {
                     debug!("the clipboard emptied; handing the newest entry back");
                     self.serve(watch, newest);
@@ -372,14 +373,9 @@ impl Worker<'_> {
             return false;
         };
         let mimes = watch.offers.remove(&offer.id()).unwrap_or_default();
-        let wanted = wanted(&mimes, self.settings.history.images);
-        let limit = usize::try_from(
-            self.settings
-                .history
-                .max_item_mb
-                .saturating_mul(1024 * 1024),
-        )
-        .unwrap_or(usize::MAX);
+        let wanted = wanted(&mimes, settings.history.images);
+        let limit = usize::try_from(settings.history.max_item_mb.saturating_mul(1024 * 1024))
+            .unwrap_or(usize::MAX);
         // One app's broken handover loses only that copy; a lost connection still shows at the
         // next flush.
         let clip = if wanted.is_empty() {
@@ -397,7 +393,7 @@ impl Worker<'_> {
         if let Err(error) = self
             .store
             .insert(&clip)
-            .and_then(|()| self.store.prune(self.settings))
+            .and_then(|()| self.store.prune(&settings))
         {
             warn!("cannot keep the copy: {error}");
             return false;
@@ -415,18 +411,19 @@ impl Worker<'_> {
         let Some(keyboards) = &self.keyboards else {
             return warn!("cannot paste: the compositor offers no virtual keyboards");
         };
+        let settings = self.settings.get();
         let class = compositor::backend().and_then(|backend| backend.focused_class());
         let terminal = class.as_deref().is_some_and(|class| {
-            self.settings
+            settings
                 .paste
                 .terminals
                 .iter()
                 .any(|terminal| terminal.eq_ignore_ascii_case(class))
         });
         let keys = if terminal {
-            &self.settings.paste.terminal_keys
+            &settings.paste.terminal_keys
         } else {
-            &self.settings.paste.keys
+            &settings.paste.keys
         };
         let Ok(Some(shortcut)) = Shortcut::parse(keys) else {
             return;
@@ -459,6 +456,7 @@ impl Worker<'_> {
                 self.store.clear()?;
                 info!("cleared the clipboard history, keeping what is pinned");
             }
+            Request::Reloaded => self.store.prune(&self.settings.get())?,
         }
         Ok(())
     }
@@ -466,7 +464,7 @@ impl Worker<'_> {
 
 fn connect<'a>(
     feed: &'a Feed<State>,
-    settings: &'a Settings,
+    settings: &'a Current<Settings>,
     previewed: Previewed,
 ) -> Result<(Worker<'a>, wayland_client::EventQueue<Watch>), String> {
     let connection = Connection::connect_to_env()
@@ -501,7 +499,7 @@ pub(super) fn run(
     feed: &Feed<State>,
     requests: &Receiver<Request>,
     (wake, waker): (&Woken, &Waker),
-    settings: &Settings,
+    settings: &Current<Settings>,
 ) -> Ended {
     let previewed = Previewed {
         done: Arc::new(AtomicBool::new(false)),

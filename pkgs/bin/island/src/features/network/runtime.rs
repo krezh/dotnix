@@ -14,7 +14,7 @@ use tracing::warn;
 use super::{probe, state::State, worker};
 use crate::{
     components::chart,
-    features::Feed,
+    features::{Current, Feed},
     resume,
     secret::SecretString,
     supervisor,
@@ -73,6 +73,8 @@ pub(super) enum Request {
     Midnight,
     /// Something may have moved on without a signal saying so, such as a join that timed out.
     Refresh,
+    /// The settings changed, so what is probed may have.
+    Reloaded,
 }
 
 /// Written by hand so a joined network's password never reaches the logs.
@@ -93,6 +95,7 @@ impl std::fmt::Debug for Request {
             Self::Sample => formatter.write_str("Sample"),
             Self::Midnight => formatter.write_str("Midnight"),
             Self::Refresh => formatter.write_str("Refresh"),
+            Self::Reloaded => formatter.write_str("Reloaded"),
         }
     }
 }
@@ -115,6 +118,7 @@ pub(super) struct Probes {
 pub struct Network {
     requests: UnboundedSender<Request>,
     watched: Watchers,
+    settings: Current<Settings>,
 }
 
 /// Asks for a sample each second while the panel is open, and sleeps while it is not.
@@ -159,18 +163,29 @@ fn midnight(requests: &UnboundedSender<Request>) {
     }
 }
 
-fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, settings: &Settings) {
-    let target: Option<Ipv4Addr> = settings.latency_target.parse().ok();
+fn target(settings: &Settings) -> Option<Ipv4Addr> {
+    let target = settings.latency_target.parse().ok();
     if target.is_none() {
         warn!(
             target = settings.latency_target,
             "latency_target is not an IPv4 address; pinging only the gateway"
         );
     }
+    target
+}
+
+fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Settings>) {
+    let mut settings = latest.get();
+    let mut target = self::target(&settings);
     let mut sequence: u16 = 0;
     loop {
         watched.wait();
         while watched.watching() {
+            let now = latest.get();
+            if !Arc::ptr_eq(&now, &settings) {
+                target = self::target(&now);
+                settings = now;
+            }
             let (gateway_address, dns_address, round) = {
                 let probes = lock(&probes);
                 (probes.gateway_address, probes.dns_address, probes.round)
@@ -197,6 +212,10 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, settings: &Settings) {
                     lookup,
                 )
             });
+            if !Arc::ptr_eq(&latest.get(), &settings) {
+                // Measured to where the settings no longer say.
+                continue;
+            }
             {
                 let mut probes = lock(&probes);
                 probes.round += 1;
@@ -220,7 +239,7 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, settings: &Settings) {
 
 impl Network {
     pub(super) fn start(feed: Feed<State>) -> Self {
-        let settings: Settings = feed.settings();
+        let settings: Current<Settings> = feed.current();
         let (requests, received) = mpsc::unbounded();
         let received: Arc<Mutex<UnboundedReceiver<Request>>> = Arc::new(Mutex::new(received));
         let watched = Watchers::default();
@@ -243,10 +262,20 @@ impl Network {
         }
         let shared = watched.clone();
         let sender = requests.clone();
+        let latest = settings.clone();
         feed.supervise(move |feed| {
-            worker::run(feed, &received, &sender, &shared, &probes, &settings)
+            worker::run(feed, &received, &sender, &shared, &probes, &latest)
         });
-        Self { requests, watched }
+        Self {
+            requests,
+            watched,
+            settings,
+        }
+    }
+
+    pub(super) fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        self.send(Request::Reloaded);
     }
 
     pub(super) fn send(&self, request: Request) {

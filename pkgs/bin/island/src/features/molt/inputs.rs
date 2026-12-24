@@ -13,7 +13,7 @@ use molt_core::{
 
 use super::{
     format::IslandUnits,
-    parts::{frame, views},
+    parts::{frame, lead, views},
     runtime::Molt,
     state::Updates,
     view::{Focus, Screen, View},
@@ -22,14 +22,13 @@ use crate::{
     components::card::{Look, Motion, RAISED_GAP, RAISED_PAD},
     features::PanelCx,
     panel::{
-        Block, ButtonRow, Chip, FrameView, HeaderLead, IconButton, InputView, Item, Lead, Mark,
-        RowIcon, RowLead, SearchRow, SearchView, Segments, Split, TabLabel, Tint, Trail, Views,
+        Block, ButtonRow, Chip, FrameView, IconButton, InputView, Item, Lead, Mark, RowIcon,
+        RowLead, SearchRow, SearchView, Segments, Split, TabLabel, Tint, Trail, Views,
     },
     theme::{ACCENT, BLUE, CRITICAL, LAVENDER, MAUVE, OVERLAY2, SUBTEXT1, TEAL, YELLOW},
     ui::{BLOCK_GAP, CONTROL_H, HEADER_GAP, HEADER_H, HEADING_SIZE, INSET, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 const LIST_W: f32 = 300.0;
 const FIELD_H: f32 = 34.0;
 const FIELD_GAP: f32 = 10.0;
@@ -138,6 +137,7 @@ fn history_row(entry: &HistoryRow, p: &PanelCx<'_>) -> Block {
             look: Look::Plain,
             on_click: (!current)
                 .then(|| p.call(move |molt: &Molt| molt.inputs(Msg::LockAt(index)))),
+            on_hover: None,
             on_dismiss: None,
             countdown: None,
             selected: current,
@@ -162,19 +162,13 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
     };
     let shown = present::view(screen, SystemTime::now(), &IslandUnits);
     let mut header = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-inputs")
-                .map_or(Mark::Letter("I".into(), MAUVE), |path| {
-                    Mark::Glyph(path, MAUVE)
-                }),
-            size: LEAD,
-            overline: shown.subtitle.clone().into(),
-            title: shown.title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(
+            p,
+            ("molt-inputs", "I"),
+            MAUVE,
+            shown.subtitle.clone(),
+            shown.title,
+        )),
         Some(back),
         p,
     );
@@ -312,12 +306,14 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             text: pin.text.clone().into(),
             placeholder: pin.placeholder.into(),
             max_lines: 1,
+            slim: false,
             send_glyph: p.glyph("molt-pin"),
             on_send: apply.then(|| p.call(|molt: &Molt| molt.inputs(Msg::ApplyPin))),
             busy: false,
             on_stop: None,
             focused: view.focus == Focus::Pin,
             on_focus: Some(p.on_local::<Molt>(|_, view: &mut View| view.focus = Focus::Pin)),
+            ..Default::default()
         }));
     }
     let history = &shown.history;

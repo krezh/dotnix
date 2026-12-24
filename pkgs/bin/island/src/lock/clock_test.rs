@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
 
-use super::{Clock, TURNING, eased, words};
+use super::{Clock, words};
+use crate::components::figures::TURNING;
 
 #[test]
 fn the_date_grows_out_of_the_bars() {
@@ -21,12 +22,14 @@ fn only_figures_that_change_turn() {
     assert!(!clock.tick(&first, Some(now)));
     let next = Local.with_ymd_and_hms(2026, 12, 16, 18, 30, 0).unwrap();
     assert!(clock.tick(&next, Some(now)));
-    let turned: Vec<bool> = clock
+    let coming: Vec<usize> = clock
         .figures
+        .pieces(now)
         .iter()
-        .map(|figure| figure.since.is_some())
+        .filter(|piece| piece.strength == 0.0)
+        .map(|piece| piece.at)
         .collect();
-    assert_eq!(turned, [false, false, false, true, true]);
+    assert_eq!(coming, [3, 4]);
     assert!(clock.turning(now));
     assert!(!clock.turning(now + TURNING));
 }
@@ -35,11 +38,4 @@ fn only_figures_that_change_turn() {
 fn it_wakes_as_the_minute_ends() {
     let late = Local.with_ymd_and_hms(2026, 12, 16, 18, 24, 59).unwrap();
     assert_eq!(Clock::next(&late), Duration::from_secs(1));
-}
-
-#[test]
-fn the_curve_runs_from_nothing_to_whole() {
-    assert!(eased(0.0) < 0.01);
-    assert!(eased(0.3) > 0.6);
-    assert!(eased(1.0) > 0.99);
 }

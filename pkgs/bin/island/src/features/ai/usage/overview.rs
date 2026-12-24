@@ -856,7 +856,7 @@ fn entry_heading(
         return parts.join(" · ");
     }
     let mut ages: Vec<(Source, i64, bool)> = Vec::new();
-    for &source in &ai.settings.sources {
+    for &source in &ai.settings.get().sources {
         let mine: Vec<&&Provider> = providers
             .iter()
             .filter(|provider| provider.source == source)
@@ -945,7 +945,7 @@ pub(in crate::features::ai) fn blocks(
 ) -> Vec<Block> {
     let providers = view.ordered(state);
     let mut blocks = Vec::new();
-    if ai.settings.sources.is_empty() {
+    if ai.settings.get().sources.is_empty() {
         blocks.push(Block::Card(
             None,
             card::Size::Full,

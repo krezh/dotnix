@@ -25,7 +25,7 @@ pub struct Countdown {
     pub color: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Look {
     /// A quiet surface inset in its card, such as one of many rows in a grid.
     Inset,
@@ -33,8 +33,11 @@ pub enum Look {
     Plain,
     /// As inset, washed in a color, such as a warning about what is under it.
     Washed(u32),
-    /// As plain, closer round what it holds, such as one of a list's rows.
-    Row,
+    /// As plain, closer round what it holds, such as one of a list's rows, this far in from its
+    /// sides.
+    Row { pad: f32 },
+    /// A quiet card holding a group of controls, this far from its edges and apart.
+    Group { pad: f32, gap: f32 },
     /// Its own outlined surface, filling the space it is given, such as a message; urgent ones
     /// have a red outline.
     Raised { urgent: bool },
@@ -46,6 +49,8 @@ pub struct FrameView {
     pub on_click: Option<Handler>,
     /// On a right click.
     pub on_dismiss: Option<Handler>,
+    /// Told when the pointer comes onto it, such as for the keys to go on from there.
+    pub on_hover: Option<Handler>,
     pub countdown: Option<Countdown>,
     /// Tinted as the chosen one of several, such as a picked answer; the tint eases in and out.
     pub selected: bool,
@@ -56,6 +61,23 @@ pub struct FrameView {
     /// At least this tall, its last block kept to the bottom, such as cards side by side whose
     /// actions line up.
     pub min_height: Option<f32>,
+}
+
+impl FrameView {
+    pub fn new(id: impl Into<SharedString>, look: Look) -> Self {
+        Self {
+            id: id.into(),
+            look,
+            on_click: None,
+            on_dismiss: None,
+            on_hover: None,
+            countdown: None,
+            selected: false,
+            motion: Motion::Still,
+            shown_height: None,
+            min_height: None,
+        }
+    }
 }
 
 /// How a frame comes and goes, for one that is not placed and moved by its owner.

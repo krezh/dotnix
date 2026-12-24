@@ -1064,14 +1064,15 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
     let now = Instant::now();
     let mut painter = Painter::new();
     painter.vary();
-    let (notes, sessions, face, name) = match start.greeting {
+    let (notes, sessions, face, name, holds) = match start.greeting {
         Some(greeting) => (
             greeting.notes,
             Some((greeting.sessions, greeting.chosen)),
             greeting.face,
             Some(greeting.name),
+            greeting.holds,
         ),
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
     let mut field = Field::new(now);
     field.face = face;
@@ -1331,6 +1332,17 @@ pub fn run(start: Start, checker: Checker, mut watchdog: Watchdog) -> Result<(),
         )?;
     }
 
+    if let Some(holds) = holds {
+        // Holding takes longer than anything here may.
+        watchdog.rest()?;
+        if let Some((gpu, _)) = &app.gpu {
+            gpu.finish();
+        }
+        conn.roundtrip()
+            .map_err(|error| format!("the Wayland connection failed: {error}"))?;
+        holds();
+        return Ok(());
+    }
     app.unlock()?;
     conn.roundtrip()
         .map_err(|error| format!("cannot unlock the screen: {error}"))?;

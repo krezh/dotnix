@@ -45,13 +45,21 @@ const SUDDEN: f64 = 1.5;
 
 /// The panel's spectrum: measured only while a panel shows it, and read by the panel as it is
 /// drawn.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Shown {
     watchers: Watchers,
     levels: Arc<Mutex<Vec<f32>>>,
 }
 
 impl Shown {
+    /// `widget` is what wants the bar widget's bands.
+    pub fn beside(widget: &Watchers) -> Self {
+        Self {
+            watchers: widget.beside(),
+            levels: Arc::default(),
+        }
+    }
+
     /// Measures the panel's bands until dropped.
     pub fn watch(&self) -> Watching {
         self.watchers.watch(|| {})
@@ -81,14 +89,12 @@ pub fn start<S: Send + 'static>(feed: Feed<S>, shown: Shown) {
     let mut panel: Option<Analyser> = None;
     let spawned = supervisor::supervise("visualizer", move || {
         loop {
-            if !feed.wants_live() {
-                shown.watchers.wait();
-            }
+            shown.watchers.wait_either(feed.live_wanted());
             match capture(&feed, &shown, &mut panel) {
                 Ended::Unwanted => return supervisor::Ended::Unwanted,
                 Ended::Moved => debug!("default output changed, capturing it instead"),
                 Ended::Unwatched => {
-                    debug!("the panel's spectrum is no longer shown");
+                    debug!("no spectrum is shown any longer");
                     shown.show(Vec::new());
                 }
                 Ended::Stopped => {
@@ -112,7 +118,7 @@ enum Ended {
     Unwanted,
     /// The default output changed; capture again right away.
     Moved,
-    /// Only the panel wanted it, and it closed.
+    /// Neither the panel nor the bar shows it any longer.
     Unwatched,
     /// The connection failed or dropped; retry after a delay.
     Stopped,
@@ -178,7 +184,7 @@ fn capture<S: Send + 'static>(
     }
     debug!("capturing the default output");
 
-    let mut widget = feed.wants_live().then(|| Analyser::new(BARS));
+    let mut widget: Option<Analyser> = None;
     let mut measuring = false;
     loop {
         if !iterate(&mut mainloop) || !matches!(context.get_state(), State::Ready) {
@@ -189,6 +195,9 @@ fn capture<S: Send + 'static>(
             return Ended::Moved;
         }
         let watched = shown.watchers.watching();
+        if feed.wants_live() != widget.is_some() {
+            widget = widget.is_none().then(|| Analyser::new(BARS));
+        }
         if widget.is_none() && !watched {
             let _ = stream.disconnect();
             return Ended::Unwatched;

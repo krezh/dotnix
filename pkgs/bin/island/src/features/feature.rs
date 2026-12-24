@@ -43,6 +43,13 @@ pub trait Feature: Sized + 'static {
         Err(format!("[features.{}] takes no settings", Self::NAME))
     }
 
+    /// The config was read again and its section changed: it goes on with `settings`, checked
+    /// before, or with the defaults once there are none, keeping its state.
+    fn reload(&self, _settings: Option<&toml::Value>) {}
+
+    /// The icon theme changed, so icons kept in its state are found anew.
+    fn icons_changed(&self) {}
+
     fn initial() -> Self::State {
         Self::State::default()
     }

@@ -9,11 +9,15 @@ use crate::{components::list, key::Key, panel::Handler, secret::SecretString};
 
 pub const CARET: &str = "▏";
 
+#[derive(Default)]
 pub struct InputView {
     pub text: SharedString,
     pub placeholder: SharedString,
     /// The most lines it grows to; past that the oldest scroll out of view.
     pub max_lines: usize,
+    /// As tall as a control, such as one of a few fields in a card, its button there only with a
+    /// glyph.
+    pub slim: bool,
     pub send_glyph: Option<PathBuf>,
     /// `None` while there is nothing to send, or sending has to wait.
     pub on_send: Option<Handler>,
@@ -25,6 +29,12 @@ pub struct InputView {
     pub focused: bool,
     /// Clicked, such as to take the typing from another field.
     pub on_focus: Option<Handler>,
+    /// Before the text, such as a magnifying glass.
+    pub glyph: Option<PathBuf>,
+    /// At its end while it holds text, emptying it: its glyph and what it does.
+    pub clear: Option<(PathBuf, Handler)>,
+    /// Faded out with its place kept, such as on a view it has no use on.
+    pub away: bool,
 }
 
 /// A dot for each character, for a field whose text must not reach the drawing.

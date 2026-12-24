@@ -48,10 +48,10 @@ pub fn address(link: &str) -> Result<String, String> {
     let link = link.trim();
     let (scheme, rest) = link
         .split_once("://")
-        .ok_or_else(|| "it must start with https:// or webcal://".to_owned())?;
+        .ok_or_else(|| "it must start with https:// or webcal://, or be a path".to_owned())?;
     let scheme = match scheme.to_ascii_lowercase().as_str() {
         "https" | "webcal" | "webcals" => "https",
-        _ => return Err("it must start with https:// or webcal://".to_owned()),
+        _ => return Err("it must start with https:// or webcal://, or be a path".to_owned()),
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() || host.contains(char::is_whitespace) || rest.contains(char::is_whitespace) {
@@ -69,9 +69,11 @@ pub fn host(link: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// `login` is the `Authorization` header its server wants, which is not passed on when it redirects.
 pub fn fetch(
     agent: &Agent,
     link: &str,
+    login: Option<&str>,
     etag: Option<&str>,
     modified: Option<&str>,
 ) -> Result<Fetched, Failure> {
@@ -79,6 +81,9 @@ pub fn fetch(
     let mut request = agent
         .get(&address)
         .header("Accept", "text/calendar, */*;q=0.5");
+    if let Some(login) = login {
+        request = request.header("Authorization", login);
+    }
     if let Some(etag) = etag {
         request = request.header("If-None-Match", etag);
     }

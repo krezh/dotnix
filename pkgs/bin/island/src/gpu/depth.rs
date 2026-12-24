@@ -19,6 +19,9 @@ const FAR_SIGMA: f32 = 4.0;
 const FAR_DROP: f32 = 3.0;
 const BUTTON_SHADOW: f32 = 0.3;
 const BUTTON_LIGHT_ALPHA: u8 = 0x17;
+const BEAD_SHADOW: f32 = 0.5;
+const BEAD_SIGMA: f32 = 1.5;
+const BEAD_LIGHT: f32 = 0.3;
 
 #[derive(Clone, Copy)]
 pub enum Depth {
@@ -30,6 +33,8 @@ pub enum Depth {
     Raised([f32; 4]),
     /// A button beside a strip, standing a little off the panel.
     Proud,
+    /// Something small in a solid color, such as a check box, lit along its top.
+    Bead,
 }
 
 fn black(alpha: f32) -> [f32; 4] {
@@ -61,6 +66,13 @@ impl Depth {
                 NEAR_SIGMA,
                 1.0,
             )],
+            Self::Bead => vec![Sprite::drop_shadow(
+                rect,
+                black(BEAD_SHADOW),
+                radius,
+                BEAD_SIGMA,
+                1.0,
+            )],
         }
     }
 
@@ -79,6 +91,10 @@ impl Depth {
                 LINE_SIGMA,
                 1.0,
             )],
+            Self::Bead => vec![
+                Sprite::shape(rect, [BEAD_LIGHT; 4], radius, 2.0).fading_down(1.0),
+                Sprite::inner_shadow(rect, [BEAD_LIGHT; 4], radius, LINE_SIGMA, 1.0),
+            ],
         }
     }
 }

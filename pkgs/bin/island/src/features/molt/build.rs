@@ -15,7 +15,7 @@ use molt_core::build::{
 use super::{
     format::IslandUnits,
     inputs::{body_h, row},
-    parts::{frame, hue, views},
+    parts::{copy, frame, hue, lead, views},
     runtime::Molt,
     view::{Focus, Screen, View},
 };
@@ -28,15 +28,14 @@ use crate::{
     features::PanelCx,
     panel::{
         Block, Cell, ChartView, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
-        FrameView, Handler, HeaderLead, HeaderStatus, IconButton, Item, Mark, RouteProgress,
-        RowLead, Series, Split, Stop, StopState, TabLabel, Table, TableRow, Trail, TrailButton,
-        Views, Width, on,
+        FrameView, Handler, HeaderLead, HeaderStatus, IconButton, Item, RouteProgress, RowLead,
+        Series, Split, Stop, StopState, TabLabel, Table, TableRow, Trail, TrailButton, Views,
+        Width, on,
     },
     theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY1, OVERLAY2, SAPPHIRE, SUBTEXT1, TEXT, YELLOW},
     ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
 /// The side column, beside the list.
 const SIDE_W: f32 = 380.0;
 /// The most rows listed at once; the filter finds the rest.
@@ -239,16 +238,9 @@ fn list_card(shown: &BuildView, inputs: bool, height: f32, view: &View, p: &Pane
 }
 
 fn log_card(log: &LogView, height: f32, p: &PanelCx<'_>) -> Block {
-    let copy_text = log.text.clone().unwrap_or_default();
     let mut trail = Vec::new();
-    if log.text.is_some() {
-        trail.push(Trail::Button(TrailButton {
-            label: Some(log.copy.into()),
-            glyph: None,
-            turned: false,
-            tint: None,
-            on_click: on(move |_| crate::copy::text(copy_text.clone())),
-        }));
+    if let Some(text) = log.text.clone() {
+        trail.push(copy(log.copy, move || text.clone()));
     }
     let header = Block::Item(
         Item {
@@ -300,7 +292,7 @@ fn log_card(log: &LogView, height: f32, p: &PanelCx<'_>) -> Block {
     Block::Frame(frame("molt-build-log".to_owned(), Some(height)), blocks)
 }
 
-fn card(
+pub(super) fn card(
     id: &str,
     title: &str,
     title_color: Option<u32>,
@@ -465,6 +457,7 @@ pub(super) fn warnings(card_view: &WarningsCard, on_toggle: Option<Handler>) -> 
                     id: format!("molt-build-warning-{warning}").into(),
                     look: Look::Washed(YELLOW),
                     on_click: None,
+                    on_hover: None,
                     on_dismiss: None,
                     countdown: None,
                     selected: false,
@@ -484,13 +477,7 @@ pub(super) fn warnings(card_view: &WarningsCard, on_toggle: Option<Handler>) -> 
     }
     let mut trail = Vec::new();
     if let Some((label, text)) = card_view.copy.clone() {
-        trail.push(Trail::Button(TrailButton {
-            label: Some(label.into()),
-            glyph: None,
-            turned: false,
-            tint: None,
-            on_click: on(move |_| crate::copy::text(text.clone())),
-        }));
+        trail.push(copy(label, move || text.clone()));
     }
     if let (Some(toggle), Some(on_click)) = (card_view.toggle, on_toggle) {
         trail.push(Trail::Button(TrailButton {
@@ -543,17 +530,8 @@ pub(super) fn header(
 ) -> Views {
     views(
         Some(HeaderLead {
-            mark: p
-                .glyph("molt-nixos")
-                .map_or(Mark::Letter("N".into(), tint), |path| {
-                    Mark::Glyph(path, tint)
-                }),
-            size: LEAD,
-            overline: subtitle.into(),
-            title: title.into(),
             title_color: failed.then_some(CRITICAL),
-            on_click: None,
-            on_point: None,
+            ..lead(p, ("molt-nixos", "N"), tint, subtitle, title)
         }),
         back.then(|| p.on_local::<Molt>(|_, view: &mut View| view.open(Screen::Home))),
         p,

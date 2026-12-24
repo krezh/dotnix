@@ -46,6 +46,7 @@ mod portrait;
 mod presence;
 mod profile;
 mod pulse;
+mod reload;
 mod resume;
 mod rim;
 mod run;
@@ -73,29 +74,20 @@ mod user;
 mod wake;
 mod wm;
 
-use std::{path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 use futures::channel::mpsc::unbounded;
 use tracing::{error, info, warn};
 
-use config::Startup;
+use reload::{Loaded, Source};
 
-#[derive(Default)]
-struct Args {
-    config: Option<PathBuf>,
-    radius: Option<f32>,
-    power: Option<f32>,
-    opacity: Option<f32>,
-    icon_theme: Option<String>,
-}
-
-fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, cli::Mistake> {
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Source, cli::Mistake> {
     let commands: Vec<&str> = cli::commands().iter().map(|sub| sub.name).collect();
-    let mut parsed = Args::default();
+    let mut parsed = Source::default();
     for (opt, value) in cli::parse_options(cli::ISLAND, args, "island", &commands)? {
         let value = value.unwrap_or_default();
         match opt.long {
-            "config" => parsed.config = Some(PathBuf::from(value)),
+            "config" => parsed.path = Some(PathBuf::from(value)),
             "radius" => parsed.radius = Some(number(opt, &value, 0.0..=f32::MAX)?),
             "power" => parsed.power = Some(number(opt, &value, 1.0..=f32::MAX)?),
             "opacity" => parsed.opacity = Some(number(opt, &value, 0.0..=1.0)?),
@@ -201,44 +193,41 @@ fn main() {
         cli::print_help(None);
         std::process::exit(0);
     }
-    let parsed = match parse_args(args.into_iter()) {
-        Ok(parsed) => parsed,
+    let source = match parse_args(args.into_iter()) {
+        Ok(source) => source,
         Err(mistake) => {
             cli::print_error(&mistake.lines());
             std::process::exit(2);
         }
     };
-    let from_env = logging::start();
+    let source = Source {
+        logs_from_env: logging::start(),
+        ..source
+    };
     info!(
         version = env!("CARGO_PKG_VERSION"),
         preview = profile::preview(),
         "starting"
     );
 
-    let config_path = parsed.config.clone().or_else(config::default_path);
-    let settings = match config::load(parsed.config) {
+    let settings = match source.load() {
         Ok(settings) => settings,
         Err(error) => {
             error!("cannot load the config: {error}");
             std::process::exit(2);
         }
     };
-    if let Some(path) = &config_path {
+    if let Some(path) = source.path.clone().or_else(config::default_path) {
         info!(path = %path.display(), "config loaded");
     }
-    if !from_env
+    if !source.logs_from_env
         && settings.log.level != logging::DEFAULT
         && let Err(error) = logging::set(&settings.log.level)
     {
         warn!(spec = settings.log.level, "ignoring [log] level: {error}");
     }
-    let appearance = &settings.appearance;
 
-    icons::set_theme(
-        parsed
-            .icon_theme
-            .unwrap_or_else(|| appearance.icon_theme.clone()),
-    );
+    icons::set_theme(&settings.appearance.icon_theme);
     let (controls, incoming) = unbounded();
     let bus = match dbus::serve(controls) {
         Ok(bus) => bus,
@@ -257,33 +246,24 @@ fn main() {
     logging::serve();
 
     let workspaces = compositor::start();
-    features::battery::set_low(settings.features.battery.low);
-    let config = Startup {
-        layout: Rc::new(settings.bar.clone()),
-        features: Rc::new(settings.features.settings),
-        battery: settings.features.battery.clone(),
-        top: compositor::backend()
-            .and_then(|backend| backend.top_gap())
-            .unwrap_or(10.0),
-        corner: (
-            parsed.radius.unwrap_or(appearance.radius),
-            parsed.power.unwrap_or(appearance.power),
-        ),
-        opacity: parsed.opacity.unwrap_or(appearance.opacity),
-        shadow: appearance.shadow.max(0.0),
-        glow: settings.features.visualizer.glow.max(0.0),
-        border: appearance.border.max(0.0),
-        bubble: appearance.bubble,
-    };
+    let top = compositor::backend()
+        .and_then(|backend| backend.top_gap())
+        .unwrap_or(10.0);
 
-    if settings.lock.before_sleep && !profile::preview() {
-        before_sleep::start();
-    }
     if !profile::preview() {
         greet::keep();
     }
 
-    if let Err(error) = gpu::run(config, incoming, workspaces, (sittings, changes)) {
+    if let Err(error) = gpu::run(
+        Loaded {
+            source,
+            config: settings,
+        },
+        top,
+        incoming,
+        workspaces,
+        (sittings, changes),
+    ) {
         error!("{error}");
         std::process::exit(1);
     }

@@ -6,6 +6,7 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, unbounded},
+    future::ready,
     stream::{LocalBoxStream, SelectAll},
 };
 use tracing::debug;
@@ -21,6 +22,7 @@ use crate::{
     key::{Key, Modifier},
     panel::{Mark, PanelView},
     rim::Rim,
+    sync::{Watchers, Watching},
 };
 
 /// Something a feature sent, ready for the frontend to apply.
@@ -34,6 +36,9 @@ pub struct Instance<F: Surface> {
     /// Shared with the snapshots islands hold, so taking one copies nothing.
     state: RefCell<Rc<F::State>>,
     live: RefCell<Vec<f32>>,
+    /// Shared with its feed, which measures the levels only while they are wanted.
+    live_wanted: Watchers,
+    wanting: RefCell<Option<Watching>>,
 }
 
 impl<F: Surface> Instance<F> {
@@ -42,6 +47,18 @@ impl<F: Surface> Instance<F> {
             feature,
             state: RefCell::new(Rc::new(F::initial())),
             live: RefCell::default(),
+            live_wanted: Watchers::default(),
+            wanting: RefCell::default(),
+        }
+    }
+
+    fn want_live(&self, wanted: bool) {
+        let mut wanting = self.wanting.borrow_mut();
+        if !wanted {
+            *wanting = None;
+            self.live.take();
+        } else if wanting.is_none() {
+            *wanting = Some(self.live_wanted.watch(|| {}));
         }
     }
 
@@ -58,6 +75,10 @@ impl<F: Surface> Instance<F> {
     }
 
     fn set_live(&self, live: Vec<f32>, frontend: &mut dyn Frontend) {
+        // Sent before the worker heard they are no longer wanted.
+        if self.wanting.borrow().is_none() {
+            return;
+        }
         self.live.replace(live);
         frontend.live(F::NAME);
     }
@@ -80,6 +101,9 @@ pub trait AnyFeature {
     fn name(&self) -> &'static str;
     fn widgets(&self) -> Vec<&'static str>;
     fn live_widgets(&self) -> &'static [&'static str];
+    fn want_live(&self, wanted: bool);
+    fn reload(&self, settings: Option<&toml::Value>);
+    fn icons_changed(&self);
     /// On the island whose part of it is `local`.
     fn present(&self, widget: &str, local: Option<&dyn AnyLocal>) -> bool;
     /// Kept by island so a folding widget can still draw what it last showed.
@@ -122,6 +146,19 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
 
     fn live_widgets(&self) -> &'static [&'static str] {
         F::LIVE
+    }
+
+    fn want_live(&self, wanted: bool) {
+        Instance::want_live(self, wanted);
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        debug!(feature = F::NAME, "settings changed");
+        self.feature.reload(settings);
+    }
+
+    fn icons_changed(&self) {
+        self.feature.icons_changed();
     }
 
     fn present(&self, widget: &str, local: Option<&dyn AnyLocal>) -> bool {
@@ -270,11 +307,27 @@ pub struct Features {
 }
 
 impl Features {
+    #[cfg(test)]
     pub(super) fn new(all: Vec<Rc<dyn AnyFeature>>) -> Self {
         Self {
             all,
             alerts: RefCell::default(),
         }
+    }
+
+    /// `all` running in place of these. The battery alerts move to them.
+    pub(super) fn replaced_by(&self, all: Vec<Rc<dyn AnyFeature>>) -> Self {
+        Self {
+            all,
+            alerts: RefCell::new(self.alerts.take()),
+        }
+    }
+
+    pub(super) fn shared(&self, name: &str) -> Option<Rc<dyn AnyFeature>> {
+        self.all
+            .iter()
+            .find(|feature| feature.name() == name)
+            .cloned()
     }
 
     pub fn get(&self, name: &str) -> Option<&dyn AnyFeature> {
@@ -299,9 +352,15 @@ impl Features {
             .collect()
     }
 
-    /// Alerts when a battery runs low, as `settings` say, from now on.
+    /// Alerts when a battery runs low, and draws it so, as `settings` say, from now on.
     pub fn alert_batteries(&self, settings: BatterySettings) {
-        *self.alerts.borrow_mut() = Some(battery::Monitor::new(settings));
+        battery::set_low(settings.low);
+        let mut alerts = self.alerts.borrow_mut();
+        match alerts.as_mut() {
+            Some(alerts) => alerts.configure(settings),
+            None => *alerts = Some(battery::Monitor::new(settings)),
+        }
+        drop(alerts);
         self.changed();
     }
 
@@ -321,21 +380,22 @@ impl Features {
     }
 }
 
+/// What `instance` is sent, until it stops: this alone does not keep it running.
 fn arriving<F: Surface, T: 'static>(
     instance: &Rc<Instance<F>>,
     sent: UnboundedReceiver<T>,
     apply: fn(&Instance<F>, T, &mut dyn Frontend),
 ) -> LocalBoxStream<'static, Arrival> {
-    let instance = instance.clone();
-    sent.map(move |value| -> Arrival {
-        let instance = instance.clone();
-        Box::new(move |frontend| apply(&instance, value, frontend))
+    let instance = Rc::downgrade(instance);
+    sent.scan((), move |(), value| {
+        ready(instance.upgrade().map(|instance| -> Arrival {
+            Box::new(move |frontend| apply(&instance, value, frontend))
+        }))
     })
     .boxed_local()
 }
 
 pub(super) fn start_one<F: Surface>(
-    live: bool,
     settings: Option<toml::Value>,
     arrivals: &mut Arrivals,
 ) -> Rc<dyn AnyFeature> {
@@ -346,12 +406,16 @@ pub(super) fn start_one<F: Surface>(
     feed.events = Some(events);
     feed.moved = Some(moved);
     feed.settings = settings;
-    let levels = live.then(|| {
+    let levels = (!F::LIVE.is_empty()).then(|| {
         let (sender, levels) = unbounded();
         feed.live = Some(sender);
         levels
     });
-    let instance = Rc::new(Instance::new(F::start(feed)));
+    let live_wanted = feed.live_wanted().clone();
+    let instance = Rc::new(Instance {
+        live_wanted,
+        ..Instance::new(F::start(feed))
+    });
     if let Some(levels) = levels {
         arrivals.push(arriving(&instance, levels, Instance::set_live));
     }

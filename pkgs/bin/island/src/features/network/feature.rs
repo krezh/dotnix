@@ -58,6 +58,10 @@ impl Feature for Network {
         parse_settings::<Settings>(settings).map(drop)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn command(&self, state: &State, args: &[&str]) -> Report {
         match args.first().copied() {
             Some("wifi") => {

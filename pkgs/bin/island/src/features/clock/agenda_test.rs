@@ -3,7 +3,9 @@ use chrono::NaiveDate;
 use super::*;
 use crate::features::clock::{
     events::When,
+    people::Reply,
     state::{Setting, Source},
+    testing::plain,
 };
 
 fn calendar(name: &str) -> Calendar {
@@ -16,7 +18,8 @@ fn calendar(name: &str) -> Calendar {
                 fixed: false,
             },
             host: String::new(),
-            config: true,
+            about: None,
+            own: None,
             shown: Setting {
                 value: true,
                 fixed: false,
@@ -24,6 +27,7 @@ fn calendar(name: &str) -> Calendar {
             synced: None,
             error: None,
             events: 0,
+            reminders: Setting::default(),
         }],
         ..Calendar::default()
     }
@@ -31,25 +35,11 @@ fn calendar(name: &str) -> Calendar {
 
 fn event(when: When, tentative: bool, free: bool) -> Event {
     Event {
-        calendar: 0,
         key: "k".to_owned(),
-        title: "Event".to_owned(),
-        location: None,
-        description: None,
-        link: None,
-        when,
-        alarm: None,
         tentative,
         free,
+        ..plain("Event", when)
     }
-}
-
-#[test]
-fn maps_url_encodes_addresses() {
-    assert_eq!(
-        maps_url("Room 3, Main St & 5th Ave"),
-        "https://www.openstreetmap.org/search?query=Room%203%2C%20Main%20St%20%26%205th%20Ave"
-    );
 }
 
 #[test]
@@ -61,12 +51,43 @@ fn overline_includes_progress_and_flags() {
         overline(
             &event(When::Days(first, last), true, true),
             &cal,
-            first + chrono::Duration::days(1),
+            &Listing::new(Some(first + chrono::Duration::days(1)), 0),
         ),
-        "Day 2 of 4 · Mon 23 Nov – Thu 26 Nov · Work · Tentative · Free"
+        "Day 2 of 4 · All day · Work · Tentative · Free"
     );
     assert_eq!(
-        overline(&event(When::Days(first, first), false, false), &cal, first),
+        overline(
+            &event(When::Days(first, first), false, false),
+            &cal,
+            &Listing::new(Some(first), 0)
+        ),
         "All day · Work"
+    );
+}
+
+#[test]
+fn an_answer_shows_how_it_stands() {
+    let day = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+    let cal = calendar("Work");
+    let mut event = event(When::Days(day, day), false, false);
+    let mut said = |reply| {
+        event.reply = Some(reply);
+        (
+            overline(&event, &cal, &Listing::new(Some(day), 0)),
+            event.muted(0),
+            event.unanswered(0),
+        )
+    };
+    assert_eq!(
+        said(Reply::Declined),
+        ("All day · Work · Declined".to_owned(), true, false)
+    );
+    assert_eq!(
+        said(Reply::Tentative),
+        ("All day · Work · Tentative".to_owned(), true, false)
+    );
+    assert_eq!(
+        said(Reply::Waiting),
+        ("All day · Work".to_owned(), false, true)
     );
 }

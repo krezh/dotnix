@@ -2,31 +2,91 @@
 
 use std::rc::Rc;
 
-use molt_core::{home::present::Tone, units::Hue};
+use molt_core::{build::Target, home::present::Tone, units::Hue};
 
-use super::{runtime::Molt, view::View};
+use super::{
+    runtime::Molt,
+    view::{Screen, View},
+};
 use crate::{
     components::card::{Look, Motion},
     features::PanelCx,
-    panel::{FrameView, Handler, HeaderLead, Ui, Views},
+    panel::{
+        FrameView, Handler, HeaderLead, HeaderStatus, Mark, SharedString, Trail, TrailButton, Ui,
+        Views, on,
+    },
     theme::{
         BLUE, CRITICAL, GREEN, LAVENDER, MAROON, MAUVE, OVERLAY1, OVERLAY2, PEACH, PINK, RED,
         SAPPHIRE, SKY, TEAL, YELLOW,
     },
 };
 
+const LEAD: f32 = 36.0;
+
 pub(super) fn frame(id: String, min_height: Option<f32>) -> FrameView {
     FrameView {
-        id: id.into(),
-        look: Look::Raised { urgent: false },
-        on_click: None,
-        on_dismiss: None,
-        countdown: None,
-        selected: false,
         motion: Motion::Appear,
-        shown_height: None,
         min_height,
+        ..FrameView::new(id, Look::Raised { urgent: false })
     }
+}
+
+pub(super) const fn target_glyph(target: Target) -> &'static str {
+    match target {
+        Target::NixOs => "molt-nixos",
+        Target::HomeManager => "molt-home-manager",
+    }
+}
+
+/// What a screen's header starts with: its glyph, or `letter` without one, in `tint` beside its
+/// title.
+pub(super) fn lead(
+    p: &PanelCx<'_>,
+    (glyph, letter): (&str, &'static str),
+    tint: u32,
+    overline: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+) -> HeaderLead {
+    HeaderLead {
+        mark: p
+            .glyph(glyph)
+            .map_or(Mark::Letter(letter.into(), tint), |path| {
+                Mark::Glyph(path, tint)
+            }),
+        size: LEAD,
+        overline: overline.into(),
+        after: Vec::new(),
+        title: title.into(),
+        title_size: None,
+        title_color: None,
+        on_click: None,
+        on_point: None,
+    }
+}
+
+/// The header of a build opened from History, and a way back there.
+pub(super) fn read_only(lead: HeaderLead, p: &PanelCx<'_>) -> Views {
+    let back = p.on_local::<Molt>(|_, view: &mut View| view.open(Screen::History));
+    Views {
+        status: Some(HeaderStatus {
+            text: "Read-only".into(),
+            figure: None,
+            color: OVERLAY2,
+            busy: false,
+        }),
+        ..views(Some(lead), Some(back), p)
+    }
+}
+
+/// Copies what `text` gives once it is clicked.
+pub(super) fn copy(label: impl Into<SharedString>, text: impl Fn() -> String + 'static) -> Trail {
+    Trail::Button(TrailButton {
+        label: Some(label.into()),
+        glyph: None,
+        turned: false,
+        tint: None,
+        on_click: on(move |_| crate::copy::text(text())),
+    })
 }
 
 pub(super) fn tone(tone: Tone) -> u32 {

@@ -1,21 +1,28 @@
 //! The Calendar tab: the month beside the picked day's events, and a Calendars view to manage
 //! where they come from.
 
+use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+
 use chrono::{Days, NaiveDate};
 
 use super::{
-    agenda, calendars,
+    agenda::{self, Listing},
+    calendars, holidays, lines,
+    list::{self, List},
+    opened,
+    parts::field,
     runtime::{Clock, Request},
-    state::{Calendar, State},
-    view::{BODY_H, Page, View, WIDTH, first_of},
+    search::Found,
+    state::{Calendar, Event, State},
+    view::{Add, BODY_H, Field, Page, View, WIDTH, first_of},
     words,
 };
 use crate::{
     components::{calendar::Selection, card, item::TrailButton},
     features::PanelCx,
     panel::{
-        Block, Button, CalendarView, DayMarks, EmptyAction, EmptyView, Header, Item, Lead, Mark,
-        PanelView, Place, Placed, Split, TabLabel, Trail, Views,
+        Block, Button, CalendarView, DayMarks, EmptyAction, EmptyView, Grow, Header, InputView,
+        Item, Lead, Mark, Pages, PanelView, Passing, Place, Placed, Split, TabLabel, Trail, Views,
     },
     theme::{CRITICAL, OVERLAY1},
     time,
@@ -26,22 +33,23 @@ pub const MONTH_W: f32 = 330.0;
 /// The day's name over its events.
 const HEADING_H: f32 = 30.0;
 /// A line saying how the calendars stand, over the events.
-const NOTE_H: f32 = 28.0;
+pub const NOTE_H: f32 = 28.0;
 const NOTE_GLYPH: f32 = 16.0;
 
-/// Between the two views as they slide past each other.
-const PAGE_GAP: f32 = 24.0;
 /// How far the day's events move as they cross over.
 const CROSS: f32 = 40.0;
 pub const INNER_W: f32 = WIDTH - 2.0 * INSET;
 pub const AGENDA_W: f32 = INNER_W - MONTH_W - card::GAP;
 
-fn month(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
+fn month(calendar: &Arc<Calendar>, view: &View, p: &PanelCx<'_>) -> Block {
     let mut month = CalendarView::new(
         view.offset,
         p.on_local::<Clock>(|_, view: &mut View| view.step(-1)),
         p.on_local::<Clock>(|_, view: &mut View| view.step(1)),
-        p.on_local::<Clock>(|_, view: &mut View| view.back_to_today()),
+        {
+            let calendar = calendar.clone();
+            p.on_local::<Clock>(move |_, view: &mut View| view.back_to_today(&calendar))
+        },
     );
     month.week_start = calendar.week_start;
     month.position = view.motion.month.value();
@@ -52,37 +60,72 @@ fn month(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
             row: view.motion.row.value(),
             opacity: view.motion.picked.value(),
         });
-        month.on_pick =
-            Some(p.on_local_with::<Clock, NaiveDate>(|_, view: &mut View, day| view.pick(day)));
+        let events = calendar.clone();
+        month.on_pick = Some(p.on_local_with::<Clock, NaiveDate>(
+            move |_, view: &mut View, day| {
+                view.choose(day, &events);
+            },
+        ));
         month.marks = marks(calendar, view);
+        month.tints = days_near(view)
+            .filter_map(|day| Some((day, calendar.holidays.day_off(day)?)))
+            .collect();
     }
     Block::Calendar(month)
 }
 
-/// Each day the months on show have, with the colors of what falls on it.
-fn marks(calendar: &Calendar, view: &View) -> Vec<DayMarks> {
+/// Each day the months on show have, and those just around them.
+fn days_near(view: &View) -> impl Iterator<Item = NaiveDate> {
     let below = view.motion.month.value().floor() as i32;
-    let Some(start) = first_of(below.min(view.offset)).checked_sub_days(Days::new(7)) else {
-        return Vec::new();
-    };
-    let Some(end) = first_of(below.max(view.offset) + 2).checked_add_days(Days::new(7)) else {
-        return Vec::new();
-    };
+    let start = first_of(below.min(view.offset)).checked_sub_days(Days::new(7));
+    let end = first_of(below.max(view.offset) + 2).checked_add_days(Days::new(14));
     start
-        .iter_days()
-        .take_while(|day| *day < end)
-        .filter_map(|day| {
-            let colors: Vec<u32> = calendar
-                .on(day)
-                .map(|event| calendar.color(event))
-                .collect();
-            (!colors.is_empty()).then(|| DayMarks {
+        .zip(end)
+        .into_iter()
+        .flat_map(|(start, end)| start.iter_days().take_while(move |day| *day < end))
+}
+
+/// The days with something on them, or with something found, with the colors of what that is.
+fn marks(calendar: &Calendar, view: &View) -> Vec<DayMarks> {
+    let mut near = days_near(view);
+    let Some(from) = near.next() else {
+        return Vec::new();
+    };
+    let to = near.last().unwrap_or(from);
+    // Every event is looked at once, not once a day: this runs for each frame that moves.
+    let mut days: BTreeMap<NaiveDate, Vec<&Event>> = BTreeMap::new();
+    for event in &calendar.events {
+        let (first, last) = event.days();
+        let last = last.min(to);
+        for day in first.max(from).iter_days().take_while(|day| *day <= last) {
+            days.entry(day).or_default().push(event);
+        }
+    }
+    days.into_iter()
+        .filter_map(|(day, mut events)| {
+            // Those a day is left without shrink away in the colors they had.
+            if let Some(found) = view.found.as_ref().filter(|_| !view.motion.fading(day)) {
+                events.retain(|event| found.events.contains(&event.key));
+            }
+            if events.is_empty() {
+                return None;
+            }
+            events.sort_by_key(|event| event.order());
+            Some(DayMarks {
                 day,
-                colors,
+                colors: events
+                    .into_iter()
+                    .map(|event| calendar.color(event))
+                    .collect(),
                 grow: view.motion.grow(day),
             })
         })
         .collect()
+}
+
+/// For words that count minutes.
+pub fn redraw_next_minute(now: i64, p: &PanelCx<'_>) {
+    p.redraw_in(Duration::from_secs(60 - (now % 60).unsigned_abs()));
 }
 
 /// `blocks` moving as one, `shift` across, `drop` down, and this visible.
@@ -95,23 +138,35 @@ fn place(shift: f32, drop: f32, height: f32, opacity: f32) -> Place {
         opacity,
         from_bottom: false,
         drawn: None,
+        leaving: false,
     }
 }
 
-fn placed(width: f32, height: f32, blocks: Vec<(Place, Block)>) -> Block {
+pub fn placed(width: f32, height: f32, blocks: Vec<(Place, Block)>) -> Block {
     Block::Placed(Placed {
         width,
         height,
         visible: None,
         still: height,
         rewind: None,
+        list: None,
         blocks,
     })
 }
 
-fn views(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
+fn views(calendar: &Arc<Calendar>, view: &View, p: &PanelCx<'_>) -> Views {
     let count = calendar.calendars.len();
-    Block::Views(Views {
+    let events = calendar.clone();
+    let search = InputView {
+        glyph: p.glyph("calendar-search"),
+        clear: p.glyph("calendar-clear").map(|glyph| {
+            let clear = p.on_local::<Clock>(move |_, view: &mut View| view.clear_search(&events));
+            (glyph, clear)
+        }),
+        away: view.page == Page::Calendars,
+        ..field(&view.query, "Search events", Field::Search, view, p)
+    };
+    Views {
         lead: None,
         tabs: vec![
             TabLabel {
@@ -123,7 +178,7 @@ fn views(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
             TabLabel {
                 label: "Calendars".into(),
                 glyph: None,
-                count: Some(count.to_string().into()),
+                count: (count > 0).then(|| count.to_string().into()),
                 dot: None,
             },
         ],
@@ -137,7 +192,7 @@ fn views(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
         }),
         picks: Vec::new(),
         segments: None,
-        field: None,
+        field: Some(search),
         buttons: vec![Button {
             busy: calendar.first_sync > 0,
             ..Button::new(
@@ -152,7 +207,7 @@ fn views(calendar: &Calendar, view: &View, p: &PanelCx<'_>) -> Block {
         passing: None,
         back: None,
         status: None,
-    })
+    }
 }
 
 /// A line over the events saying how the calendars stand, if anything is wrong.
@@ -222,7 +277,7 @@ fn note(
 }
 
 /// What the day's space shows with no events in it, centred down `height`.
-fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> Block {
+pub fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> Block {
     let (glyph, title, text, action) = if calendar.calendars.is_empty() {
         if calendar.allow_adding {
             (
@@ -234,7 +289,7 @@ fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> B
                     glyph: p.glyph("calendar-add"),
                     on_click: p.on_local::<Clock>(|_, view: &mut View| {
                         view.show_page(Page::Calendars);
-                        view.field = super::view::Field::Link;
+                        view.open_add(Add::Calendar);
                     }),
                 }),
             )
@@ -271,8 +326,9 @@ fn empty(calendar: &Calendar, day: NaiveDate, height: f32, p: &PanelCx<'_>) -> B
     })
 }
 
-/// The day's name over its events.
-fn heading(calendar: &Calendar, day: NaiveDate) -> Block {
+/// The day's name over its events, or how many are found. `turn` is which day crossed over to it
+/// is, so its words change in place as a search starts and ends.
+fn heading(calendar: &Calendar, day: NaiveDate, turn: u64, found: Option<&Found>) -> Block {
     let count = calendar.on(day).count();
     let detail = [
         words::near(day, View::today()).map(str::to_owned),
@@ -282,10 +338,14 @@ fn heading(calendar: &Calendar, day: NaiveDate) -> Block {
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
+    let (title, detail) = match found {
+        Some(found) => ("Results".to_owned(), words::events(found.count())),
+        None => (words::long_day(day), detail),
+    };
     Block::Item(
         Item {
-            id: format!("calendar-day-{day}").into(),
-            title: words::long_day(day).into(),
+            id: format!("calendar-heading-{turn}").into(),
+            title: title.into(),
             title_size: Some(HEADING_SIZE),
             detail: detail.into(),
             ..Default::default()
@@ -294,8 +354,18 @@ fn heading(calendar: &Calendar, day: NaiveDate) -> Block {
     )
 }
 
+/// What holiday the day is, if any, over its events, `room` tall in all.
+fn day_list(state: &State, day: NaiveDate, room: f32, p: &PanelCx<'_>) -> Block {
+    let Some(line) = holidays::line(&state.calendar.holidays, day, p) else {
+        return events(state, day, room, p);
+    };
+    let left = (room - NOTE_H - BLOCK_GAP).max(NOTE_H);
+    let line = placed(AGENDA_W, NOTE_H, vec![(place(0.0, 0.0, NOTE_H, 1.0), line)]);
+    staggered(vec![line, events(state, day, left, p)])
+}
+
 /// The day's events, or what shows without any, `room` tall.
-fn events(state: &State, view: &View, day: NaiveDate, room: f32, p: &PanelCx<'_>) -> Block {
+fn events(state: &State, day: NaiveDate, room: f32, p: &PanelCx<'_>) -> Block {
     let calendar = &state.calendar;
     let now = time::now();
     let today = View::today();
@@ -304,29 +374,30 @@ fn events(state: &State, view: &View, day: NaiveDate, room: f32, p: &PanelCx<'_>
         return empty(calendar, day, room, p);
     }
     if day == today {
-        p.redraw_in(std::time::Duration::from_secs(
-            60 - (now % 60).unsigned_abs(),
-        ));
+        redraw_next_minute(now, p);
     }
+    let listing = Listing::new(Some(day), now);
     let rows = events
         .iter()
         .map(|event| {
+            let key = event.key.clone();
             agenda::row(
                 event,
                 calendar,
-                day,
-                now,
-                day == today,
-                view.unfolding(&event.key),
+                &listing,
+                p.on_local::<Clock>(move |_, view: &mut View| view.open_event(&key)),
                 None,
                 p,
             )
         })
         .collect();
     Block::Scrolled(
-        format!("calendar-agenda-{day}").into(),
+        list::scroll(day).into(),
         room,
-        vec![Block::Staggered(rows)],
+        vec![Block::Staggered {
+            glides: true,
+            blocks: rows,
+        }],
     )
 }
 
@@ -345,23 +416,31 @@ fn agenda(state: &State, view: &View, p: &PanelCx<'_>) -> Block {
     } else {
         1.0
     };
-    let dir = view.motion.agenda_dir;
+    let motion = &view.motion;
+    let dir = motion.agenda_dir;
+    let listed = |list: Option<&List>, live: bool, day: NaiveDate| match list {
+        Some(list) => lines::list(state, list, live, view, room, p),
+        None => day_list(state, day, room, p),
+    };
     let mut headings = vec![(
         place(0.0, dir * HEADING_H * (1.0 - at), HEADING_H, at),
-        self::heading(calendar, day),
+        self::heading(calendar, day, motion.turn, view.found.as_ref()),
     )];
     let mut lists = vec![(
         place(dir * CROSS * (1.0 - at), 0.0, room, at),
-        events(state, view, day, room, p),
+        listed(motion.list.as_ref(), true, day),
     )];
     if let Some(from) = crossing {
         headings.push((
             place(0.0, -dir * HEADING_H * at, HEADING_H, 1.0 - at),
-            self::heading(calendar, from),
+            self::heading(calendar, from, motion.turn.wrapping_sub(1), None),
         ));
         lists.push((
-            place(-dir * CROSS * at, 0.0, room, (1.0 - 1.6 * at).max(0.0)),
-            events(state, view, from, room, p),
+            Place {
+                leaving: true,
+                ..place(-dir * CROSS * at, 0.0, room, (1.0 - 1.6 * at).max(0.0))
+            },
+            listed(motion.passed.as_ref(), false, from),
         ));
     }
     let heading = placed(AGENDA_W, HEADING_H, headings);
@@ -369,7 +448,14 @@ fn agenda(state: &State, view: &View, p: &PanelCx<'_>) -> Block {
     let mut column = vec![heading];
     column.extend(notes);
     column.push(list);
-    Block::Staggered(column)
+    staggered(column)
+}
+
+fn staggered(blocks: Vec<Block>) -> Block {
+    Block::Staggered {
+        glides: false,
+        blocks,
+    }
 }
 
 fn events_page(state: &State, view: &View, p: &PanelCx<'_>) -> Block {
@@ -382,52 +468,87 @@ fn events_page(state: &State, view: &View, p: &PanelCx<'_>) -> Block {
     )
 }
 
-fn calendars_page(state: &State, view: &View, p: &PanelCx<'_>) -> Block {
-    Block::Scrolled(
-        "calendar-sources".into(),
-        BODY_H,
-        calendars::blocks(&state.calendar, view, p),
-    )
+/// The views the tab turns between, and the one it shows.
+fn day_page(state: &State, view: &View, p: &PanelCx<'_>) -> (Views, Vec<Block>) {
+    let across = view.motion.page.value().clamp(0.0, 1.0);
+    let shown = usize::from(view.page == Page::Calendars);
+    let events = if across < 1.0 || shown == 0 {
+        vec![events_page(state, view, p)]
+    } else {
+        Vec::new()
+    };
+    let sources = if across > 0.0 || shown == 1 {
+        calendars::blocks(&state.calendar, view, p)
+    } else {
+        Vec::new()
+    };
+    let pages = Block::Pages(Pages {
+        width: INNER_W,
+        shown,
+        at: across,
+        pages: vec![events, sources],
+    });
+    (views(&state.calendar, view, p), vec![pages])
+}
+
+/// The event opened, or on its way back into its row.
+fn event_page(state: &State, view: &View, p: &PanelCx<'_>) -> Option<(Views, Vec<Block>)> {
+    let calendar = &state.calendar;
+    let key = view.event_shown()?;
+    let event = calendar.events.iter().find(|event| event.key == *key)?;
+    let now = time::now();
+    if event.on(View::today()) {
+        redraw_next_minute(now, p);
+    }
+    Some(opened::page(event, calendar, view.day(), now, p))
 }
 
 pub fn panel(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
     let view = p.local::<View>()?;
     let calendar = &state.calendar;
-    let mut blocks = Vec::new();
     if !calendar.enabled {
-        blocks.push(month(calendar, view, p));
         return Some(PanelView {
             scroll: false,
             header: Header::Tabs,
-            blocks,
+            blocks: vec![month(calendar, view, p)],
         });
     }
-    blocks.push(views(calendar, view, p));
-    let across = view.motion.page.value().clamp(0.0, 1.0);
-    let travel = INNER_W + PAGE_GAP;
-    // Each page keeps its own place whether the pages are sliding or not, the one out of view
-    // left empty, so neither is taken for new and drawn in again as a slide ends.
-    let events = if across < 1.0 {
-        events_page(state, view, p)
-    } else {
-        Block::Staggered(Vec::new())
+    let back = view.opened.is_none();
+    let (views, blocks) = match event_page(state, view, p) {
+        Some(event) if view.motion.open.is_settled() && !back => event,
+        Some(event) => {
+            let day = day_page(state, view, p);
+            let open = view.motion.open.value().clamp(0.0, 1.0);
+            let key = view.event_shown()?;
+            let (at, (mut coming, blocks), (leaving, left)) = if back {
+                (1.0 - open, day, event)
+            } else {
+                (open, event, day)
+            };
+            // With no row on the day shown to grow out of, it is simply there.
+            if view.lists(key, calendar) {
+                coming.passing = Some(Passing {
+                    blocks: left,
+                    at,
+                    rightwards: !back,
+                    width: Rc::new(Cell::new(Some(INNER_W))),
+                    grow: Some(Grow {
+                        anchor: agenda::row_id(key).into(),
+                        back,
+                        tint: None,
+                    }),
+                    views: Some(Box::new(leaving)),
+                });
+            }
+            (coming, blocks)
+        }
+        None => day_page(state, view, p),
     };
-    let sources = if across > 0.0 {
-        calendars_page(state, view, p)
-    } else {
-        Block::Staggered(Vec::new())
-    };
-    blocks.push(placed(
-        INNER_W,
-        BODY_H,
-        vec![
-            (place(-travel * across, 0.0, BODY_H, 1.0), events),
-            (place(travel * (1.0 - across), 0.0, BODY_H, 1.0), sources),
-        ],
-    ));
+    let mut all = vec![Block::Views(views)];
+    all.extend(blocks);
     Some(PanelView {
-        scroll: false,
+        scroll: view.page == Page::Calendars,
         header: Header::Tabs,
-        blocks,
+        blocks: all,
     })
 }

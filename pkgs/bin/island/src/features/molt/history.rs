@@ -1,18 +1,23 @@
 //! Every finished build's report, kept so an old build's changes can be looked at again: the
-//! newest `KEEP` of each target, a rebuild of the same output replacing its earlier report.
+//! newest `KEEP` of each target, a rebuild of the same output replacing its earlier report. Failed
+//! builds are kept apart, the newest `KEEP_FAILED` of each target, so they never push those out.
 
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
-use molt_core::{build::Target, protocol::ActivationMode, report::Report};
+use molt_core::{
+    build::{Target, failure::Failure},
+    protocol::ActivationMode, report::Report};
 use rusqlite::{Connection, params};
 use tracing::warn;
 
 use crate::{db, time};
 
 pub(super) const KEEP: i64 = 50;
+const KEEP_FAILED: i64 = 20;
 
 /// Only ever append.
 const MIGRATIONS: &[&str] = &[
@@ -28,6 +33,15 @@ CREATE TABLE builds (
 CREATE INDEX builds_by_target ON builds (target, built_at);
 ",
     "ALTER TABLE builds ADD COLUMN fate TEXT;",
+    "
+CREATE TABLE failures (
+    id INTEGER PRIMARY KEY,
+    target TEXT NOT NULL,
+    failed_at INTEGER NOT NULL,
+    failure TEXT NOT NULL
+);
+CREATE INDEX failures_by_target ON failures (target, failed_at);
+",
 ];
 
 static DB: db::Owner = db::Owner::new("molt", MIGRATIONS);
@@ -119,6 +133,32 @@ pub(super) fn activated(report: &Report, mode: ActivationMode) {
     }
 }
 
+fn write_failure(db: &Connection, failure: &Failure, now: i64, keep: i64) -> Result<(), String> {
+    let json = serde_json::to_string(failure).map_err(|error| error.to_string())?;
+    let target = target_key(failure.target);
+    db.execute(
+        "INSERT INTO failures (target, failed_at, failure) VALUES (?1, ?2, ?3)",
+        params![target, now, json],
+    )
+    .map_err(|error| error.to_string())?;
+    db.execute(
+        "DELETE FROM failures WHERE target = ?1 AND id NOT IN
+         (SELECT id FROM failures WHERE target = ?1 ORDER BY failed_at DESC, id DESC LIMIT ?2)",
+        params![target, keep],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Call it off the UI thread, as it may wait on the keyring.
+pub(super) fn save_failure(failure: &Failure, failed_at: i64) {
+    if let Err(error) = DB.with("save a failed build to molt's history", |db| {
+        write_failure(db, failure, failed_at, KEEP_FAILED)
+    }) {
+        warn!("{error}");
+    }
+}
+
 /// Call it off the UI thread, as it may wait on the keyring.
 pub(super) fn save(report: &Report) {
     if let Err(error) = DB.with("save a build to molt's history", |db| {
@@ -140,6 +180,39 @@ pub struct Saved {
     pub in_store: bool,
     /// The generation it was compared with, while a profile link still points at it.
     pub generation: Option<u64>,
+}
+
+/// A build that failed, read back from history.
+#[derive(Clone)]
+pub struct Failed {
+    /// Its row's.
+    pub id: i64,
+    /// Unix seconds.
+    pub failed_at: i64,
+    pub failure: Arc<Failure>,
+}
+
+#[derive(Clone)]
+pub enum Entry {
+    Built(Saved),
+    Failed(Failed),
+}
+
+impl Entry {
+    pub fn target(&self) -> Target {
+        match self {
+            Self::Built(saved) => saved.report.target,
+            Self::Failed(failed) => failed.failure.target,
+        }
+    }
+
+    /// When it was built or failed, in Unix seconds.
+    pub const fn at(&self) -> i64 {
+        match self {
+            Self::Built(saved) => saved.built_at,
+            Self::Failed(failed) => failed.failed_at,
+        }
+    }
 }
 
 /// Where the target's generation links are, and what their names start with.
@@ -206,26 +279,59 @@ fn list(db: &Connection) -> Result<Vec<(i64, Report, Option<Fate>)>, rusqlite::E
     Ok(saved)
 }
 
-/// Call it off the UI thread, as it may wait on the keyring.
-pub(super) fn read() -> Result<Vec<Saved>, Unread> {
-    let saved = DB.with("read molt's history", list).map_err(|error| {
+/// Newest first; a failure that no longer reads is left out.
+fn list_failures(db: &Connection) -> Result<Vec<Failed>, rusqlite::Error> {
+    let mut statement =
+        db.prepare("SELECT id, failed_at, failure FROM failures ORDER BY failed_at DESC, id DESC")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut failures = Vec::new();
+    for row in rows {
+        let (id, failed_at, json) = row?;
+        match serde_json::from_str(&json) {
+            Ok(failure) => failures.push(Failed {
+                id,
+                failed_at,
+                failure: Arc::new(failure),
+            }),
+            Err(error) => warn!("cannot read a failed build back: {error}"),
+        }
+    }
+    Ok(failures)
+}
+
+/// Finished and failed builds, newest first. Call it off the UI thread, as it may wait on the
+/// keyring.
+pub(super) fn read() -> Result<Vec<Entry>, Unread> {
+    let both = |db: &Connection| Ok::<_, rusqlite::Error>((list(db)?, list_failures(db)?));
+    let (saved, failures) = DB.with("read molt's history", both).map_err(|error| {
         if db::refused() {
             Unread::Locked
         } else {
             Unread::Failed(error)
         }
     })?;
-    Ok(saved
+    let mut entries: Vec<Entry> = saved
         .into_iter()
-        .map(|(built_at, report, fate)| Saved {
-            built_at,
-            fate,
-            in_store: report.output.exists(),
-            generation: profiles(report.target)
-                .and_then(|(dir, prefix)| generation(&dir, prefix, &report.baseline)),
-            report,
+        .map(|(built_at, report, fate)| {
+            Entry::Built(Saved {
+                built_at,
+                fate,
+                in_store: report.output.exists(),
+                generation: profiles(report.target)
+                    .and_then(|(dir, prefix)| generation(&dir, prefix, &report.baseline)),
+                report,
+            })
         })
-        .collect())
+        .chain(failures.into_iter().map(Entry::Failed))
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.at()));
+    Ok(entries)
 }
 
 #[cfg(test)]

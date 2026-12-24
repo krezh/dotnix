@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     features::{
-        Feature, Feed,
+        Current, Feature, Feed,
         notice::{self, Post, Reply, Trouble},
     },
     launch,
@@ -36,34 +36,40 @@ enum WorkerEvent {
     Connected(u64, Agent),
     Arrived(u64, RawMessage),
     StreamEnded(u64, String),
+    /// The settings changed.
+    Reloaded,
 }
 
 #[derive(Clone)]
 pub struct Gotify {
     sender: Sender<WorkerEvent>,
+    settings: Current<Settings>,
 }
 
 impl Gotify {
+    pub(super) fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        let _ = self.sender.send(WorkerEvent::Reloaded);
+    }
+
     pub(super) fn request(&self, request: Request) {
         let _ = self.sender.send(WorkerEvent::Request(request));
     }
 }
 
 pub(super) fn start(feed: Feed<State>) -> Gotify {
-    let settings: Settings = feed.settings();
+    let settings: Current<Settings> = feed.current();
     let (sender, receiver) = mpsc::channel();
-    if settings.is_enabled() {
-        let replies = notice::listen(Gotify::NAME);
-        supervisor::forward(
-            "island-gotify-replies",
-            replies,
-            sender.clone(),
-            WorkerEvent::Reply,
-        );
-        let worker_tx = sender.clone();
-        feed.supervise(move |feed| run(feed, &settings, &worker_tx, &receiver));
-    }
-    Gotify { sender }
+    supervisor::forward(
+        "island-gotify-replies",
+        notice::listen(Gotify::NAME),
+        sender.clone(),
+        WorkerEvent::Reply,
+    );
+    let worker_tx = sender.clone();
+    let latest = settings.clone();
+    feed.supervise(move |feed| run(feed, &latest, &worker_tx, &receiver));
+    Gotify { sender, settings }
 }
 
 fn spawn_stream(generation: u64, endpoint: Endpoint, token: String, sender: Sender<WorkerEvent>) {
@@ -322,33 +328,90 @@ impl Server {
     }
 }
 
+/// The server to follow, if the settings name one.
+fn wanted(settings: &Settings) -> Option<Endpoint> {
+    if !settings.is_enabled() {
+        return None;
+    }
+    Endpoint::parse(&settings.url)
+        .inspect_err(|error| warn!(cause = error, "Gotify is misconfigured"))
+        .ok()
+}
+
+/// Waits until the settings change; `false` once nobody can change them any more.
+fn reloaded(receiver: &Receiver<WorkerEvent>) -> bool {
+    loop {
+        match receiver.recv() {
+            Ok(WorkerEvent::Reloaded) => return true,
+            Ok(WorkerEvent::Connected(_, agent)) => agent.shutdown(),
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
 fn run(
     feed: &Feed<State>,
-    settings: &Settings,
+    settings: &Current<Settings>,
     sender: &Sender<WorkerEvent>,
     receiver: &Receiver<WorkerEvent>,
 ) -> Ended {
-    let endpoint = match Endpoint::parse(&settings.url) {
-        Ok(endpoint) => endpoint,
-        Err(error) => {
-            warn!(cause = error, "Gotify is misconfigured");
-            return Ended::Unwanted;
+    let mut stream = Stream::default();
+    let mut left: Option<Server> = None;
+    loop {
+        let now = settings.get();
+        let endpoint = wanted(&now);
+        if let Some(server) = &left
+            && endpoint.as_ref() != Some(&server.endpoint)
+        {
+            left = None;
+            trouble(None);
+            notice::post(Post::Keep {
+                feature: Gotify::NAME.to_owned(),
+                keys: Vec::new(),
+            });
         }
-    };
-    let token = match settings.read_token() {
-        Ok(token) => token,
-        Err(error) => return Ended::Failed(error),
-    };
+        let Some(endpoint) = endpoint else {
+            if !feed.publish(State::default()) || !reloaded(receiver) {
+                return Ended::Unwanted;
+            }
+            continue;
+        };
+        let token = match now.read_token() {
+            Ok(token) => token,
+            Err(error) => return Ended::Failed(error),
+        };
+        let (apps, messages) = left
+            .take()
+            .map(|server| (server.apps, server.messages))
+            .unwrap_or_default();
+        let mut server = Server {
+            api: client::api_agent(),
+            endpoint,
+            settings: Settings::clone(&now),
+            token,
+            apps,
+            messages,
+            synced: None,
+        };
+        let ended = follow(feed, &mut server, &mut stream, sender, receiver);
+        stream.stop();
+        if let Some(ended) = ended {
+            return ended;
+        }
+        left = Some(server);
+    }
+}
 
-    let mut server = Server {
-        api: client::api_agent(),
-        endpoint: endpoint.clone(),
-        settings: settings.clone(),
-        token,
-        apps: HashMap::new(),
-        messages: HashMap::new(),
-        synced: None,
-    };
+/// Follows `server` until the settings change, which gives `None`, or nobody listens.
+fn follow(
+    feed: &Feed<State>,
+    server: &mut Server,
+    stream: &mut Stream,
+    sender: &Sender<WorkerEvent>,
+    receiver: &Receiver<WorkerEvent>,
+) -> Option<Ended> {
+    let endpoint = server.endpoint.clone();
     let mut state = State {
         server: Some(endpoint.display_url()),
         ..State::default()
@@ -356,13 +419,12 @@ fn run(
     server.sync(&mut state, true);
 
     let mut pace = Reconnect::default();
-    let mut stream = Stream::default();
     stream.start(&endpoint, server.token(), sender);
     if !feed.publish(state.clone()) {
-        return Ended::Unwanted;
+        return Some(Ended::Unwanted);
     }
 
-    let every = settings.sync_interval();
+    let every = server.settings.sync_interval();
     // Deadlines, so a steady stream of events cannot keep pushing either back.
     let mut next_sync = every.map(|every| Instant::now() + every);
     let mut reconnect_at: Option<Instant> = None;
@@ -388,14 +450,14 @@ fn run(
                     server.sync(&mut state, false);
                 }
                 if state != before && !feed.publish(state.clone()) {
-                    stream.stop();
-                    return Ended::Unwanted;
+                    return Some(Ended::Unwanted);
                 }
                 continue;
             }
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => return Some(Ended::Unwanted),
         };
         match event {
+            WorkerEvent::Reloaded => return None,
             WorkerEvent::Request(Request::Refresh) => {
                 server.sync(&mut state, true);
                 if !state.connected && !stream.connecting {
@@ -433,14 +495,17 @@ fn run(
                 state.error = Some(reason);
                 reconnect_at = Some(Instant::now() + pace.delay(stream.started));
             }
+            // One given up on while it was still connecting.
+            WorkerEvent::Connected(_, agent) => {
+                agent.shutdown();
+                continue;
+            }
             _ => continue,
         }
         if !feed.publish(state.clone()) {
-            stream.stop();
-            return Ended::Unwanted;
+            return Some(Ended::Unwanted);
         }
     }
-    Ended::Unwanted
 }
 
 #[cfg(test)]

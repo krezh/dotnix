@@ -24,6 +24,14 @@ let
     url = "https://registry.npmjs.org/lucide-static/-/lucide-static-1.64.0.tgz";
     hash = "sha256-ObvLERXG5YwBzFHwdvJ+fKtch18n0pn8EZBQiX7YOV8=";
   };
+  holidays =
+    pkgs.runCommand "island-holidays"
+      {
+        nativeBuildInputs = [ (pkgs.python3.withPackages (python: [ python.holidays ])) ];
+      }
+      ''
+        python3 -I ${./holidays/generate.py} ${pkgs.isocodes}/share/iso-codes/json $out 2024 2036
+      '';
   args = rec {
     inherit src postUnpack;
     cargoToml = ./Cargo.toml;
@@ -32,6 +40,7 @@ let
 
     ISLAND_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
     ISLAND_GLYPHS = "${lucide}/icons";
+    ISLAND_HOLIDAYS = holidays;
     MOLT_GIT = lib.getExe pkgs.git;
     MOLT_JJ = lib.getExe pkgs.jujutsu;
 

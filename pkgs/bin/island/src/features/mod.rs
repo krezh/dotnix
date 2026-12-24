@@ -29,6 +29,7 @@ pub mod which_key;
 pub mod workspaces;
 pub mod zowie;
 
+mod current;
 mod feature;
 mod feed;
 mod instance;
@@ -39,6 +40,7 @@ mod suggestion;
 mod widget_cx;
 
 pub use battery::Battery;
+pub use current::{Current, settings_of};
 pub use feature::{AnyLocal, Dashboard, Feature, GlyphSpec, IslandInfo, Local, Outcome, Surface};
 pub use feed::{Feed, Refreshed, Wake, parse_settings};
 pub use instance::{Arrivals, Features};

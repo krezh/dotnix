@@ -9,6 +9,7 @@ fn two_lists_pass_whole_without_overlapping() {
             visible: Some(height),
             still: height,
             rewind: None,
+            list: None,
             blocks: vec![(place(0.0, 60.0, 1.0), Block::note("Card"))],
         })
     };
@@ -36,6 +37,7 @@ fn passing_lists_show_the_edges_of_the_one_coming_in_from_the_start() {
             visible: Some(200.0),
             still: still.max(200.0),
             rewind: None,
+            list: None,
             blocks: vec![(place(0.0, 60.0, 1.0), Block::note("Card"))],
         })
     };
@@ -67,6 +69,7 @@ fn the_list_left_behind_scrolls_back_to_the_top_on_the_way_across() {
             visible: Some(200.0),
             still,
             rewind: None,
+            list: None,
             blocks: vec![(place(0.0, 60.0, 1.0), Block::note("Card"))],
         })
     };

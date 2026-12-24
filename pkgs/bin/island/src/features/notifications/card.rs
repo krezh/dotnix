@@ -324,7 +324,7 @@ fn message(
         (None, None, None) => Mark::Letter(notification.app.clone().into(), tint),
     };
     let mark = match look.corner {
-        Some(glyph) => Mark::Marked(Box::new(mark), glyph, SAPPHIRE),
+        Some(glyph) => Mark::Marked(Box::new(mark), glyph, SAPPHIRE, 0.5),
         None => mark,
     };
     let item = Item {
@@ -386,6 +386,7 @@ fn message(
             urgent: notification.critical,
         },
         on_click: Some(look.activate),
+        on_hover: None,
         on_dismiss: Some(look.dismiss),
         countdown: look.countdown,
         selected: false,

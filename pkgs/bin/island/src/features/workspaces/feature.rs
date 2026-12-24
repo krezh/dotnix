@@ -4,7 +4,7 @@ use super::{settings, track::Track};
 use crate::{
     bar_widget::{BarWidget, Emphasis, Frame, Part, notches},
     compositor,
-    features::{Feature, Feed, IslandInfo, Surface, WidgetCx},
+    features::{Feature, Feed, IslandInfo, Surface, WidgetCx, settings_of},
     rim::Rim,
     supervisor,
 };
@@ -12,6 +12,7 @@ use crate::{
 pub struct Workspaces {
     /// Scrolled over the bar so far, short of a whole notch.
     scrolled: Cell<f32>,
+    feed: Feed<BTreeMap<String, u32>>,
 }
 
 impl Feature for Workspaces {
@@ -27,7 +28,13 @@ impl Feature for Workspaces {
         feed.publish(settings.colors());
         Self {
             scrolled: Cell::new(0.0),
+            feed,
         }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        let settings: settings::Settings = settings_of(settings);
+        self.feed.publish(settings.colors());
     }
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {
