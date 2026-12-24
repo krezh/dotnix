@@ -23,11 +23,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798035042,
-        "narHash": "sha256-xf8nuURTjkAqa5saCXpya4WJrcuHgVEljCCV1Epke0k=",
+        "lastModified": 1798109798,
+        "narHash": "sha256-nTRhUe7Oo1RZ4CCDMlNCtH6UncaU+3K9dm9MRhMPYJk=",
         "owner": "ardia-browser",
         "repo": "ardia",
-        "rev": "7299780e04f6f825c080e4c9cbeb9e46e90ae9d4",
+        "rev": "b633dcf82c8aab26dbcae6fc360c001ec29188f2",
         "type": "github"
       },
       "original": {
@@ -752,11 +752,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1798037819,
-        "narHash": "sha256-xCe25T98smMBQhrS2e+jSNQ/Gc3S1y1EB0D7YCTSgto=",
+        "lastModified": 1798096802,
+        "narHash": "sha256-6CPpuytMqxOgDSROOiDoHm2HhSt8v4YQv8Yis4Z/lik=",
         "owner": "Tokor0",
         "repo": "ladybird-flake",
-        "rev": "61a84f4edfc37fb1160c7fea455afd5b398643ca",
+        "rev": "8244d25c759c36534754be7335f8de32114d54ff",
         "type": "github"
       },
       "original": {
@@ -816,11 +816,11 @@
         "systems": "systems_2"
       },
       "locked": {
-        "lastModified": 1798086822,
-        "narHash": "sha256-GbVe1L+kBYQgGomXvZ2tgt9i3SZsPpVt1Yzh1A1Vtxk=",
+        "lastModified": 1798100756,
+        "narHash": "sha256-S1WoJhG8Y4eAFGJJiWSXHxQ/5l46vlKNprg/gEvGAxY=",
         "owner": "numtide",
         "repo": "llm-agents.nix",
-        "rev": "28f2804242f1398d03584562510cc6874f93b188",
+        "rev": "c65f6be5dc7addc84d89c3309396a8f73f51b056",
         "type": "github"
       },
       "original": {
@@ -975,11 +975,11 @@
         "systems": "systems_3"
       },
       "locked": {
-        "lastModified": 1798088836,
-        "narHash": "sha256-xMTh4HZwjjYSNantyuHGD+vMKmMv6VO73eLTcY/I0VQ=",
+        "lastModified": 1798091931,
+        "narHash": "sha256-yyfSAujcjUB7VnOxP5NKDBoRjRBiN6MSQaL/NdiW3/Y=",
         "owner": "nix-community",
         "repo": "nix4vscode",
-        "rev": "c9b575e423b173cbc4f8ff11352e152d217df57e",
+        "rev": "0bb7a28e72df918b05e917b49a2d5fefd8fe43f0",
         "type": "github"
       },
       "original": {
@@ -1000,11 +1000,11 @@
         "treefmt-nix": "treefmt-nix_2"
       },
       "locked": {
-        "lastModified": 1798088438,
-        "narHash": "sha256-Gw0oxh7StAUhZ+HOP+Xo3DFPMNYaMT8/SX0V1x8WAIw=",
+        "lastModified": 1798106239,
+        "narHash": "sha256-zspJFtdOl+VIMZuz4dfwGQt+0AQW0sOmxvNqMY/DvCY=",
         "owner": "4evy",
         "repo": "nixcord",
-        "rev": "1ab991a0b35c99ac292f047da3da466c11db047f",
+        "rev": "b12bdde6f9222ae42d02ca2dff62775d406e0837",
         "type": "github"
       },
       "original": {
@@ -1281,11 +1281,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798014919,
-        "narHash": "sha256-4m/NAlL71jUFV8QtEXgkGdoc/516M5gFCFRbtz29cYs=",
+        "lastModified": 1798101307,
+        "narHash": "sha256-haDRG2CRLc/xHMMx4mXyP+V4gugRZKQ7KT8Dy5EJBPM=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
+        "rev": "1d4d0e1bdcafcbabe88c47b106d403765008b47e",
         "type": "github"
       },
       "original": {
@@ -1500,11 +1500,11 @@
         "xdg-desktop-portal-umbriel": "xdg-desktop-portal-umbriel"
       },
       "locked": {
-        "lastModified": 1798082760,
-        "narHash": "sha256-zCORgCPySQjqXXvBvyrwnU6R5+yhkesDBSl27J/gHrc=",
+        "lastModified": 1798109701,
+        "narHash": "sha256-CyWCJlcW84PcWrUucxGfu42C7jL3lBmsDVNhupLHt3k=",
         "owner": "noctalia-dev",
         "repo": "umbriel",
-        "rev": "e78179c96b0b0568d473abc6535d860fd915c090",
+        "rev": "61ecea07c795a75870e536cbb715995258ac5ca7",
         "type": "github"
       },
       "original": {
@@ -1543,11 +1543,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798060526,
-        "narHash": "sha256-JDS133FPPy+Zw8BFGKwaNVRo4R1v4hcVfiDk3AmExGs=",
+        "lastModified": 1798095567,
+        "narHash": "sha256-fcw+xGL+Q6LqQ6BNOkwfai+AJPWFPxt8b24gB2DauzY=",
         "owner": "stubbedev",
         "repo": "xilo",
-        "rev": "010dec079a3783356c29327c10149d6879607442",
+        "rev": "6689b1622ee4c06c35bf853248a0c8608ea26b4c",
         "type": "github"
       },
       "original": {
