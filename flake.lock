@@ -758,11 +758,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798045020,
-        "narHash": "sha256-3oSGbTHNp2ZePboxTP9813ymYxeYoCvJukoAVRSZpLY=",
+        "lastModified": 1798067195,
+        "narHash": "sha256-2xlWwzNGMJlpNbSJlh1EVNi1hCF+Ppd+mLS6Ih8otF0=",
         "owner": "noctalia-dev",
         "repo": "luciole",
-        "rev": "ee58daf733e873ee9af2271386de17d9db1873d6",
+        "rev": "4166078ef2d2053b29b4994a2b3a6aaf72327cff",
         "type": "github"
       },
       "original": {
@@ -922,11 +922,11 @@
         "treefmt-nix": "treefmt-nix_2"
       },
       "locked": {
-        "lastModified": 1798046551,
-        "narHash": "sha256-qxjalHV51anME3QYD07XuqVQOkW/mHrF7dbknJaMSZ8=",
+        "lastModified": 1798067281,
+        "narHash": "sha256-/0scost/V5R/ss2EezYS0I/2EoDHFI6WFM8ipJE3C8k=",
         "owner": "4evy",
         "repo": "nixcord",
-        "rev": "41160843edecb54e26a8b289987e12b01e42f83b",
+        "rev": "cc825d8a311091ce89219cbb34929ad3addf6bf6",
         "type": "github"
       },
       "original": {
