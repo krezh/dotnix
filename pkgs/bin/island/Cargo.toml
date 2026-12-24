@@ -7,6 +7,7 @@ edition = "2024"
 members = [".", "molt-core"]
 
 [dependencies]
+base64 = "0.23"
 bytemuck = { version = "1.25.2", features = ["derive", "must_cast"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }

@@ -13,9 +13,10 @@ use std::{
 use smol_str::SmolStr as SharedString;
 
 use super::{
-    Actions, CalendarView, Chip, Code, Dropdown, EmptyView, FrameView, GalleryView, InputView,
-    Item, Lead, Mark, Meter, MeterShape, Piece, PlayerView, PromptView, SearchView, Series, Slider,
-    Stop, TabLabel, Text, Tone, Transcript, Turn, Ui,
+    Accordion, Actions, CalendarView, Chip, Code, Dropdown, EmptyView, FrameView, GalleryView,
+    Heading, InputView, Item, Lead, Mark, Meter, MeterShape, Picks, Piece, PlayerView, PromptView,
+    RowKind, SearchView, Series, Share, Slider, Stop, Swatches, TabLabel, Text, Tone, Transcript,
+    Turn, Ui, Unfolding,
 };
 use crate::components::{
     card,
@@ -39,6 +40,8 @@ pub type Point = Rc<dyn Fn(Option<(f32, f32)>, &mut dyn Ui)>;
 pub struct Button {
     pub label: SharedString,
     pub glyph: Option<PathBuf>,
+    /// Shows its label beside its glyph, rather than as its tooltip.
+    pub labelled: bool,
     pub bare: bool,
     pub active: bool,
     pub toggle: bool,
@@ -56,6 +59,7 @@ impl Button {
         Self {
             label: label.into(),
             glyph: None,
+            labelled: false,
             bare: false,
             active: false,
             toggle: false,
@@ -68,6 +72,13 @@ impl Button {
 
     pub fn glyph(self, glyph: Option<PathBuf>) -> Self {
         Self { glyph, ..self }
+    }
+
+    pub fn labelled(self) -> Self {
+        Self {
+            labelled: true,
+            ..self
+        }
     }
 
     pub fn bare(self) -> Self {
@@ -97,7 +108,11 @@ pub struct HeaderLead {
     pub mark: Mark,
     pub size: f32,
     pub overline: SharedString,
+    /// After the faint line, each part in its color, such as an answer still missing.
+    pub after: Vec<(SharedString, u32)>,
     pub title: SharedString,
+    /// Larger than the text around it, from `ui`'s sizes.
+    pub title_size: Option<f32>,
     /// The title in this color, such as what it says going well or wrong.
     pub title_color: Option<u32>,
     pub on_click: Option<Handler>,
@@ -121,7 +136,8 @@ pub struct Views {
     /// After the buttons in a page's row, in a strip of their own, each group parted from the next
     /// by a line and each button named by its tooltip.
     pub icons: Vec<Vec<IconButton>>,
-    /// The view being left, while the picked one slides in over it.
+    /// The view being left, while the picked one slides in over it. For a page's row, the view
+    /// grows out of it or back into it under the panel's tabs, which stay.
     pub passing: Option<Passing>,
     /// A way back before the lead, for a view opened from another.
     pub back: Option<Handler>,
@@ -253,6 +269,18 @@ pub struct Place {
     /// Drawn this tall, its bottom at the place's, and cut to the place, such as the edge of a
     /// card showing below another.
     pub drawn: Option<f32>,
+    /// On its way out, so the pointer goes through it to what takes its place.
+    pub leaving: bool,
+}
+
+/// Views side by side, such as those a panel's tabs turn between, as tall as the one shown.
+pub struct Pages {
+    pub width: f32,
+    pub shown: usize,
+    /// How far along them it is while they slide, 1 a page.
+    pub at: f32,
+    /// Each keeps its place, one out of view left empty, so none is taken for new as a slide ends.
+    pub pages: Vec<Vec<Block>>,
 }
 
 /// Blocks each at its own place, such as cards sliding and fading as a list changes.
@@ -267,8 +295,35 @@ pub struct Placed {
     /// While set, it scrolls no further than this, so as this comes down to nothing it eases back
     /// to the top.
     pub rewind: Option<f32>,
+    /// Set for the rows of one list, the hover then gliding from one to the next.
+    pub list: Option<Listed>,
     /// Back to front.
     pub blocks: Vec<(Place, Block)>,
+}
+
+/// What the rows of one list share while they are each placed.
+#[derive(Default)]
+pub struct Listed {
+    /// Names how far down it is scrolled, wherever it is drawn.
+    pub scroll: SharedString,
+    pub glass: Option<Glass>,
+    pub seek: Option<Seek>,
+}
+
+/// Lit glass under the row the keys are on.
+pub struct Glass {
+    pub y: f32,
+    pub height: f32,
+    pub opacity: f32,
+}
+
+/// The list scrolling on its own to bring something into view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seek {
+    /// How far down it is to end.
+    pub to: f32,
+    /// How much of what is left of the way it goes this frame, from 0 to 1.
+    pub share: f32,
 }
 
 /// A name over fainter lines, optionally beside a lead, such as a host on a tile or what is under
@@ -319,14 +374,15 @@ pub enum Block {
     Card(Option<card::Title>, card::Size, Vec<Block>),
     /// Side by side, this far apart.
     Row(f32, Vec<Block>),
-    /// This many equal columns, filled a row at a time; cells line up at the top.
-    Grid(usize, Vec<Block>),
+    /// This many equal columns, this far apart across and down, filled a row at a time; cells line
+    /// up at the top.
+    Grid(usize, [f32; 2], Vec<Block>),
     /// Equal columns side by side, parted by hairlines, such as figures in a strip.
     Divided(Vec<Block>),
     /// A hairline across, parting what is over it from what is under it.
     Rule,
-    /// A chip on a line of its own.
-    Chip(Chip),
+    /// Chips on a line of their own, wrapping onto more.
+    Chips(Vec<Chip>),
     /// A bar across of tinted parts laid end to end, each a share of the whole, such as how far
     /// something has come.
     Bar(Vec<(f32, u32)>),
@@ -336,10 +392,26 @@ pub enum Block {
     /// One under another, close together, such as a list's rows.
     Rows(Vec<Block>),
     /// One under another, a block's gap apart, each rising in after the one before the first time
-    /// they show, such as a card's parts as its panel opens.
-    Staggered(Vec<Block>),
+    /// they show, such as a card's parts as its panel opens. With `glides` they are a list's rows,
+    /// the hover gliding from one to the next.
+    Staggered {
+        glides: bool,
+        blocks: Vec<Block>,
+    },
+    /// Views side by side, one shown at a time.
+    Pages(Pages),
     /// The blocks go under its title.
     Item(Item, Vec<Block>),
+    /// Rows in one card, each opening in place.
+    Accordion(Accordion),
+    /// Blocks opening in place on their own.
+    Unfolding(Unfolding),
+    /// A section's name, with what acts on all of it.
+    Heading(Heading),
+    /// Choices side by side, picked in place.
+    Picks(Picks),
+    /// Colors to pick one from.
+    Swatches(Swatches),
     /// Blocks on a surface of their own, such as one of many in a grid, or a message.
     Frame(FrameView, Vec<Block>),
     Placed(Placed),
@@ -440,6 +512,11 @@ impl Block {
         })
     }
 
+    /// A grid with the usual gaps.
+    pub fn grid(columns: usize, blocks: Vec<Block>) -> Self {
+        Block::Grid(columns, [GRID_GAP; 2], blocks)
+    }
+
     pub fn heading(text: impl Into<SharedString>) -> Self {
         Block::Text(Text::new(Tone::Heading, text))
     }
@@ -455,7 +532,7 @@ impl Block {
             Block::Card(_, _, blocks)
             | Block::Row(_, blocks)
             | Block::Columns(_, blocks)
-            | Block::Grid(_, blocks)
+            | Block::Grid(_, _, blocks)
             | Block::Divided(blocks)
             | Block::Frame(_, blocks)
             | Block::Item(_, blocks) => blocks.iter().any(Block::follows_end),
@@ -478,14 +555,51 @@ impl Block {
             | Block::Slider(_)
             | Block::Segments(..)
             | Block::Rule
-            | Block::Chip(_)
+            | Block::Heading(_)
+            | Block::Swatches(_)
             | Block::Bar(_) => {}
+            // They wrap, so what they say decides how many lines they take.
+            Block::Chips(chips) => {
+                for chip in chips {
+                    chip.label.hash(hasher);
+                }
+            }
             // Words that wrap decide how many lines they take.
             Block::Text(text) => {
                 text.lines.hash(hasher);
                 let wraps = matches!(text.tone, Tone::Body | Tone::Reading | Tone::Caption(_));
                 if wraps && text.lines != Some(1) {
                     text.text.hash(hasher);
+                }
+            }
+            // Opening changes its height, so the panel is measured again as it opens.
+            Block::Accordion(view) => {
+                for row in &view.rows {
+                    row.shown.to_bits().hash(hasher);
+                    match &row.kind {
+                        RowKind::Opens(opens) => {
+                            opens.open.to_bits().hash(hasher);
+                            for block in &opens.held {
+                                block.hash_shape(hasher);
+                            }
+                        }
+                        RowKind::Line(item) => item.trail.len().hash(hasher),
+                    }
+                }
+            }
+            Block::Unfolding(view) => {
+                view.open.to_bits().hash(hasher);
+                for block in view.over.iter().chain(&view.blocks) {
+                    block.hash_shape(hasher);
+                }
+            }
+            // Those as wide as their words wrap, so what they say decides how many lines they take.
+            Block::Picks(view) => {
+                view.share.hash(hasher);
+                if view.share == Share::Words {
+                    for pick in &view.picks {
+                        pick.label.hash(hasher);
+                    }
                 }
             }
             // What it shows decides its size, not where its blocks are in their motion.
@@ -502,14 +616,15 @@ impl Block {
                     item.lead.is_some(),
                     item.trail.len(),
                     item.title_size.map(f32::to_bits),
+                    item.min_height.map(f32::to_bits),
                 )
                     .hash(hasher);
                 if let Some(lead) = &item.lead {
                     (lead.size.map(f32::to_bits), lead.top).hash(hasher);
                 }
-                item.overline.is_some().hash(hasher);
+                (item.overline.is_some(), item.note.is_empty()).hash(hasher);
                 if item.wrap {
-                    item.title.hash(hasher);
+                    (&item.title, &item.note).hash(hasher);
                 }
                 for block in blocks {
                     block.hash_shape(hasher);
@@ -533,7 +648,13 @@ impl Block {
                 }
             }
             Block::Scrolled(_, height, _) => height.to_bits().hash(hasher),
-            Block::Rows(blocks) | Block::Staggered(blocks) => {
+            Block::Pages(pages) => {
+                pages.shown.hash(hasher);
+                for block in pages.pages.get(pages.shown).into_iter().flatten() {
+                    block.hash_shape(hasher);
+                }
+            }
+            Block::Rows(blocks) | Block::Staggered { blocks, .. } => {
                 for block in blocks {
                     block.hash_shape(hasher);
                 }
@@ -545,8 +666,8 @@ impl Block {
                     block.hash_shape(hasher);
                 }
             }
-            Block::Grid(columns, blocks) => {
-                columns.hash(hasher);
+            Block::Grid(columns, gaps, blocks) => {
+                (columns, gaps.map(f32::to_bits)).hash(hasher);
                 for block in blocks {
                     block.hash_shape(hasher);
                 }
@@ -618,6 +739,7 @@ impl Block {
                 views.buttons.len(),
                 views.icons.iter().map(Vec::len).collect::<Vec<_>>(),
                 views.picks.len(),
+                views.lead.is_some(),
             )
                 .hash(hasher),
             // Text that wraps decides the height, so the panel grows as it is typed or arrives.
@@ -742,6 +864,8 @@ impl PanelView {
         hasher.finish()
     }
 }
+
+const GRID_GAP: f32 = 10.0;
 
 /// How far past what a scrolling [`Block::Placed`] shows its blocks are still drawn, so ones
 /// scrolling in are ready.

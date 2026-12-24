@@ -290,7 +290,7 @@ impl Default for Widget {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Alerts {
     pub(super) notifications: bool,

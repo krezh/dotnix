@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use tracing::debug;
+
 use crate::{cli::Client, control::Command};
 
 use super::{
@@ -171,23 +173,33 @@ macro_rules! features {
             all
         }
 
-        /// Features with a panel or commands start even without a wanted widget, since they can be
-        /// reached without one; the others never run.
-        pub fn start(wanted: impl Fn(&'static str) -> bool, glow: bool, settings: &toml::Table) -> (Features, Arrivals) {
-            let mut started = Vec::new();
+        /// The features `wanted` needs, those among `running` as they are and the missing ones
+        /// started, with what the new ones send; `None` when they are the ones running. One left
+        /// out stops once nothing holds it. Features with a panel or commands run even without a
+        /// wanted widget, since they can be reached without one.
+        pub fn fit(running: &Features, wanted: impl Fn(&'static str) -> bool, settings: &toml::Table) -> Option<(Features, Arrivals)> {
+            let mut all = Vec::new();
+            let mut changed = false;
             let mut arrivals = Arrivals::new();
             $(
-                if <$feature as Surface>::PANEL.is_some()
+                let name = <$feature as Feature>::NAME;
+                let needed = <$feature as Surface>::PANEL.is_some()
                     || !<$feature as Feature>::CONTROLS.is_empty()
-                    || widgets_of::<$feature>().any(&wanted)
-                {
-                    let live = <$feature as Surface>::LIVE.iter().any(|widget| wanted(widget))
-                        || (glow && !<$feature as Surface>::LIVE.is_empty());
-                    let section = settings.get(<$feature as Feature>::NAME).cloned();
-                    started.push(start_one::<$feature>(live, section, &mut arrivals));
+                    || widgets_of::<$feature>().any(&wanted);
+                match running.shared(name) {
+                    Some(feature) if needed => all.push(feature),
+                    Some(_) => {
+                        debug!(feature = name, "feature stopped");
+                        changed = true;
+                    }
+                    None if needed => {
+                        all.push(start_one::<$feature>(settings.get(name).cloned(), &mut arrivals));
+                        changed = true;
+                    }
+                    None => {}
                 }
             )*
-            (Features::new(started), arrivals)
+            changed.then(|| (running.replaced_by(all), arrivals))
         }
     };
 }

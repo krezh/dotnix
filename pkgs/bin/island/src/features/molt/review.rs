@@ -1,21 +1,18 @@
 //! Molt's review, as molt-core words it: what the build changes, grouped and filtered, beside the
 //! closure and the services a switch touches, and switching or applying it on reboot.
 
-use molt_core::{
-    build::Target,
-    report::{
-        flow::{Msg, Review},
-        present::{self, ActivateButton, ActivationCard, CapsuleState, Ink, Opens, ReviewView},
-    },
+use molt_core::report::{
+    flow::{Msg, Review},
+    present::{self, ActivateButton, ActivationCard, CapsuleState, Ink, Opens, ReviewView},
 };
 
 use super::{
     build::{header, route, status, warnings},
     format::IslandUnits,
     inputs::{FOOTER_H as BUTTONS_H, body_h, row},
-    parts::{frame, hue, views},
+    parts::{frame, hue, lead, read_only, target_glyph},
     runtime::Molt,
-    saved::{self, Opened},
+    saved::{self, Fact, OpenedBuild},
     view::{Focus, Reviewed, Screen, View},
 };
 use crate::{
@@ -27,16 +24,14 @@ use crate::{
     features::PanelCx,
     panel::{
         Block, Cell, Chip, Code, CodeLine, CodeMotion, Column, EmptyView, Field, Filters,
-        HeaderLead, HeaderStatus, IconButton, Item, Mark, Split, TabLabel, Table, TableRow, Trail,
-        TrailButton, Views, Width, on,
+        IconButton, Item, Split, TabLabel, Table, TableRow, Trail, TrailButton, Views, Width, on,
     },
     theme::{ACCENT, CRITICAL, GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
     time,
     ui::{BLOCK_GAP, DISPLAY_SIZE, INSET, SMALL_SIZE, TITLE_SIZE},
 };
 
-const LEAD: f32 = 36.0;
-const SIDE_W: f32 = 380.0;
+pub(super) const SIDE_W: f32 = 380.0;
 const TOOLBAR_H: f32 = 36.0;
 const FILTER_W: f32 = 220.0;
 const FOOTER_H: f32 = 20.0;
@@ -44,7 +39,7 @@ const FILES_H: f32 = 170.0;
 /// The saved build's store chip, at the end of its line of facts.
 const STORE_W: f32 = 200.0;
 /// Between the saved build's facts.
-const FACT_GAP: f32 = 22.0;
+pub(super) const FACT_GAP: f32 = 22.0;
 
 pub(super) const fn ink(ink: Ink) -> u32 {
     match ink {
@@ -411,7 +406,7 @@ fn activation(card: &ActivationCard) -> Block {
         }
         (None, _) => trail.push(Trail::Faint(card.elapsed.clone().into())),
     }
-    let mut blocks = vec![Block::Chip(capsule)];
+    let mut blocks = vec![Block::Chips(vec![capsule])];
     if let Some(note) = &card.note {
         blocks.push(Block::caption(note.clone(), SUBTEXT1));
     }
@@ -529,51 +524,14 @@ pub(super) fn review(
     )
 }
 
-/// A saved build's review: its facts where the steps would be, and nothing to activate.
-pub(super) fn saved(
-    opened: &Opened,
-    screen: Screen,
-    view: &View,
-    p: &PanelCx<'_>,
-) -> (Views, Vec<Block>) {
-    let review = &opened.review;
-    let shown = present::view(review, &IslandUnits);
-    let words = saved::opened(opened, time::now());
-    let target = review.report.target;
-    let glyph = match target {
-        Target::NixOs => "molt-nixos",
-        Target::HomeManager => "molt-home-manager",
-    };
-    let mut head = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph(glyph)
-                .map_or(Mark::Letter("S".into(), LAVENDER), |path| {
-                    Mark::Glyph(path, LAVENDER)
-                }),
-            size: LEAD,
-            overline: words.overline.into(),
-            title: words.title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
-        Some(p.on_local::<Molt>(|_, view: &mut View| view.open(Screen::History))),
-        p,
-    );
-    head.status = Some(HeaderStatus {
-        text: words.status.into(),
-        figure: None,
-        color: OVERLAY2,
-        busy: false,
-    });
-    let facts: Vec<Block> = words
-        .facts
+/// Facts side by side, each under its name.
+pub(super) fn facts(id: &str, facts: &[Fact]) -> Vec<Block> {
+    facts
         .iter()
         .map(|(name, value, mono)| {
             Block::Item(
                 Item {
-                    id: format!("molt-saved-{name}").into(),
+                    id: format!("{id}-{name}").into(),
                     overline: Some((*name).into()),
                     title: value.clone().into(),
                     title_mono: *mono,
@@ -584,7 +542,23 @@ pub(super) fn saved(
                 Vec::new(),
             )
         })
-        .collect();
+        .collect()
+}
+
+/// A saved build's review: its facts where the steps would be, and nothing to activate.
+pub(super) fn saved(
+    opened: &OpenedBuild,
+    screen: Screen,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> (Views, Vec<Block>) {
+    let review = &opened.review;
+    let shown = present::view(review, &IslandUnits);
+    let words = saved::opened(opened, time::now());
+    let target = review.report.target;
+    let mark = (target_glyph(target), "S");
+    let head = read_only(lead(p, mark, LAVENDER, words.overline, words.title), p);
+    let facts = facts("molt-saved", &words.facts);
     let (kept, said) = words.store;
     let store = Block::Item(
         Item {

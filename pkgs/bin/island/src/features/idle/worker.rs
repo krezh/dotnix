@@ -1,13 +1,18 @@
 //! Runs the plan: hears what happens, and does what it says.
 
-use std::{io, process::Child, sync::mpsc, time::Duration};
+use std::{
+    io,
+    process::Child,
+    sync::mpsc::{self, Sender},
+    time::Duration,
+};
 
 use tracing::{info, warn};
-use zbus::Connection;
 
 use super::{
-    bus, held,
-    plan::{Do, Plan},
+    bus::{self, Served},
+    held,
+    plan::{Do, Heard, Plan},
     settings::Settings,
     state::State,
     step::Step,
@@ -59,39 +64,50 @@ fn act(done: Do, watcher: &Watcher, grace: Duration) {
     }
 }
 
-/// Starts minding the session going idle; what it gives back answers apps for as long as it is kept.
-pub fn start(feed: Feed<State>, settings: &Settings) -> Result<Connection, String> {
+fn state(plan: &Plan, settings: &Settings, served: &Served) -> State {
+    if !settings.enable {
+        return State::default();
+    }
+    State {
+        minding: true,
+        steps: settings.steps(),
+        grace: settings.grace(),
+        awake: plan.awake(),
+        unheard: served.unheard.clone(),
+    }
+}
+
+/// Starts minding the session going idle; what it gives back tells it of new settings.
+pub fn start(feed: Feed<State>, mut settings: Settings) -> Result<Sender<Heard>, String> {
     let (heard, hearing) = mpsc::channel();
     let watcher = watch::start(heard.clone())?;
-    let served = bus::serve(heard.clone())?;
+    let mut served = bus::serve(heard.clone())?;
     system::listen(&heard);
     held::listen(heard.clone());
-    let steps = settings.steps();
-    let grace = settings.grace();
-    let unheard = served.unheard;
     supervisor::spawn("island-idle", move || {
-        let mut plan = Plan::new(steps.clone());
-        let state = |plan: &Plan| State {
-            minding: true,
-            steps: steps.clone(),
-            grace,
-            awake: plan.awake(),
-            unheard: unheard.clone(),
-        };
-        let mut shown = state(&plan);
+        let mut plan = Plan::new(settings.steps());
+        let mut shown = state(&plan, &settings, &served);
         if !feed.publish(shown.clone()) {
             return;
         }
         for done in plan.start() {
-            act(done, &watcher, grace);
+            act(done, &watcher, settings.grace());
         }
         for heard in hearing {
-            for done in plan.hear(heard) {
-                act(done, &watcher, grace);
+            if let Heard::Settings(new) = &heard {
+                match (settings.enable, new.enable) {
+                    (false, true) => served.answer(),
+                    (true, false) => served.stop_answering(),
+                    _ => {}
+                }
+                settings = new.clone();
             }
-            let now = state(&plan);
+            for done in plan.hear(heard) {
+                act(done, &watcher, settings.grace());
+            }
+            let now = state(&plan, &settings, &served);
             if now != shown {
-                if now.awake.is_empty() {
+                if now.awake.is_empty() && !shown.awake.is_empty() {
                     info!("nothing keeps the screen awake any more");
                 }
                 for awake in now
@@ -108,5 +124,5 @@ pub fn start(feed: Feed<State>, settings: &Settings) -> Result<Connection, Strin
             }
         }
     });
-    Ok(served.connection)
+    Ok(heard)
 }

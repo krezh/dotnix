@@ -10,12 +10,18 @@ use futures::channel::mpsc::UnboundedSender;
 use serde::de::DeserializeOwned;
 use tracing::error;
 
-use crate::supervisor::{self, Ended};
+use super::{Current, settings_of};
+use crate::{
+    supervisor::{self, Ended},
+    sync::Watchers,
+};
 
 pub struct Feed<S, E = ()> {
     pub(super) name: &'static str,
     pub(super) sender: UnboundedSender<S>,
     pub(super) live: Option<UnboundedSender<Vec<f32>>>,
+    /// Held while something shows its live levels.
+    pub(super) live_wanted: Watchers,
     pub(super) events: Option<UnboundedSender<E>>,
     pub(super) moved: Option<UnboundedSender<()>>,
     pub(super) settings: Option<toml::Value>,
@@ -27,6 +33,7 @@ impl<S, E> Clone for Feed<S, E> {
             name: self.name,
             sender: self.sender.clone(),
             live: self.live.clone(),
+            live_wanted: self.live_wanted.clone(),
             events: self.events.clone(),
             moved: self.moved.clone(),
             settings: self.settings.clone(),
@@ -62,6 +69,7 @@ impl<S: Send + 'static, E: Send + 'static> Feed<S, E> {
             name,
             sender,
             live: None,
+            live_wanted: Watchers::default(),
             events: None,
             moved: None,
             settings: None,
@@ -78,15 +86,23 @@ impl<S: Send + 'static, E: Send + 'static> Feed<S, E> {
             .is_some_and(|events| events.unbounded_send(event).is_ok())
     }
 
+    /// Its settings as it starts; [`Feature::reload`](super::Feature::reload) hears of later ones.
     pub fn settings<T: DeserializeOwned + Default>(&self) -> T {
-        self.settings
-            .as_ref()
-            .and_then(|settings| parse_settings(settings).ok())
-            .unwrap_or_default()
+        settings_of(self.settings.as_ref())
+    }
+
+    /// [`Feed::settings`], to change as the config is read again.
+    pub fn current<T: DeserializeOwned + Default>(&self) -> Current<T> {
+        Current::new(self.settings())
+    }
+
+    /// What wants its live levels, which can change as island runs.
+    pub fn live_wanted(&self) -> &Watchers {
+        &self.live_wanted
     }
 
     pub fn wants_live(&self) -> bool {
-        self.live.is_some()
+        self.live_wanted.watching()
     }
 
     pub fn publish_live(&self, levels: Vec<f32>) -> bool {

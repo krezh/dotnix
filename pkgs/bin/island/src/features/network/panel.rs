@@ -930,6 +930,7 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
             },
             placeholder: "Password".into(),
             max_lines: 1,
+            slim: false,
             send_glyph: p.glyph("network-join"),
             on_send: ready
                 .then(|| p.on_local::<Network>(|network, view: &mut View| view.submit(network))),
@@ -937,6 +938,7 @@ fn prompt(state: &State, prompt: &Prompt, p: &PanelCx<'_>) -> PromptView {
             on_stop: None,
             focused: true,
             on_focus: None,
+            ..Default::default()
         }),
         reveal: Some(Reveal {
             glyph: p.glyph(if prompt.shown {

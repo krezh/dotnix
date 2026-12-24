@@ -239,6 +239,7 @@ fn app_item(
         id: format!("{id}-frame").into(),
         look: Look::Inset,
         on_click: None,
+        on_hover: None,
         on_dismiss: None,
         countdown: None,
         selected: false,
@@ -327,7 +328,7 @@ pub fn panel<'a>(audio: &Audio, state: &AudioState, p: &PanelCx<'a>) -> PanelVie
         blocks.push(Block::Card(
             Some("Apps".into()),
             card::Size::Wide,
-            vec![Block::Grid(2, apps)],
+            vec![Block::grid(2, apps)],
         ));
     }
     PanelView {

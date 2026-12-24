@@ -59,7 +59,7 @@ pub fn headset_card(battery: &Battery, p: &PanelCx<'_>) -> Block {
     let mut cells = vec![Block::Item(name, vec![Block::caption(line, color)])];
     if let Some(value) = battery.chatmix {
         let (game, chat) = headset::chatmix(value);
-        cells.push(Block::Grid(
+        cells.push(Block::grid(
             2,
             vec![
                 reading("chatmix-game", "Game", game, BLUE),
@@ -67,5 +67,5 @@ pub fn headset_card(battery: &Battery, p: &PanelCx<'_>) -> Block {
             ],
         ));
     }
-    Block::Card(None, card::Size::Wide, vec![Block::Grid(2, cells)])
+    Block::Card(None, card::Size::Wide, vec![Block::grid(2, cells)])
 }

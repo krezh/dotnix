@@ -125,3 +125,64 @@ fn caffeine_keeps_it_awake_and_is_shown_first() {
     assert_eq!(plan.hear(Heard::Apps(Vec::new())), vec![]);
     assert_eq!(plan.hear(Heard::Island(Vec::new())), vec![Do::Arm(steps())]);
 }
+
+fn minutes(lock: u32) -> Settings {
+    Settings {
+        screensaver: 0,
+        lock: lock * 60,
+        screens_off: 0,
+        suspend: 0,
+        ..Settings::default()
+    }
+}
+
+fn off() -> Settings {
+    Settings {
+        enable: false,
+        ..Settings::default()
+    }
+}
+
+#[test]
+fn new_waits_start_at_once_and_the_same_ones_go_on() {
+    let mut plan = Plan::new(minutes(5).steps());
+    assert_eq!(plan.hear(Heard::Settings(minutes(5))), vec![]);
+    assert_eq!(
+        plan.hear(Heard::Settings(minutes(9))),
+        vec![Do::Arm(minutes(9).steps())]
+    );
+}
+
+#[test]
+fn new_waits_start_only_once_nothing_keeps_it_awake() {
+    let mut plan = Plan::new(minutes(5).steps());
+    plan.hear(Heard::Apps(vec![app("zen")]));
+    assert_eq!(plan.hear(Heard::Settings(minutes(9))), vec![]);
+    assert_eq!(
+        plan.hear(Heard::Apps(vec![])),
+        vec![Do::Arm(minutes(9).steps())]
+    );
+}
+
+#[test]
+fn turned_off_it_does_nothing_until_turned_on_again() {
+    let mut plan = Plan::new(steps());
+    assert_eq!(plan.hear(Heard::Settings(off())), vec![Do::Disarm]);
+    assert_eq!(plan.hear(Heard::Idled(Step::Lock)), vec![]);
+    assert_eq!(plan.hear(Heard::LockAsked), vec![]);
+    assert_eq!(plan.hear(Heard::Woke), vec![]);
+    assert_eq!(plan.hear(Heard::Apps(vec![app("zen")])), vec![]);
+    assert_eq!(plan.hear(Heard::Apps(vec![])), vec![]);
+    assert_eq!(
+        plan.hear(Heard::Settings(Settings::default())),
+        vec![Do::Arm(steps())]
+    );
+}
+
+#[test]
+fn screens_off_as_it_is_turned_off_still_come_back() {
+    let mut plan = Plan::new(steps());
+    plan.hear(Heard::Idled(Step::ScreensOff));
+    plan.hear(Heard::Settings(off()));
+    assert_eq!(plan.hear(Heard::Touched), vec![Do::ScreensOn]);
+}

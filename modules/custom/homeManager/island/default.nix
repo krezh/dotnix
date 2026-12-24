@@ -33,6 +33,32 @@
         "--config"
         "${home.xdg.configFile."island/config.toml".source}"
       ];
+      greeter = config.services.greetd.settings.default_session.user;
+      handoff = "/run/island-login";
+      vt = "7";
+      login = "${lib.getExe config.programs.umbriel.package} -c ${umbrielConfig} -s ${lib.escapeShellArg greet}";
+      systemctl = lib.getExe' config.systemd.package "systemctl";
+      onOwnTerminal = pkgs.writeShellScript "island-login" ''
+        GREETD_SOCK=$(<${handoff}/sock)
+        export GREETD_SOCK ISLAND_GREET_HANDOFF=${handoff}
+        exec ${login}
+      '';
+      relay = pkgs.writeShellScript "island-login-relay" ''
+        PATH=${lib.makeBinPath [ pkgs.coreutils ]}:$PATH
+        terminal=$(stty -g)
+        stty -isig -echo
+        rm -f ${handoff}/want
+        printf '%s' "$GREETD_SOCK" > ${handoff}/sock
+        mkfifo -m 600 ${handoff}/want
+        read -r word < ${handoff}/want
+        rm -f ${handoff}/want
+        stty "$terminal"
+        [ "$word" = started ] || exec ${login}
+      '';
+      giveUp = pkgs.writeShellScript "island-login-give-up" ''
+        [ -p ${handoff}/want ] || exit 0
+        exec ${lib.getExe' pkgs.coreutils "timeout"} 2 ${pkgs.runtimeShell} -c 'echo failed > ${handoff}/want'
+      '';
     in
     {
       config = lib.mkMerge [
@@ -52,13 +78,79 @@
 
           services.greetd = {
             enable = true;
-            settings.default_session.command = "${lib.getExe config.programs.umbriel.package} -c ${umbrielConfig} -s ${lib.escapeShellArg greet}";
+            settings.default_session.command = "${relay}";
           };
 
-          systemd.tmpfiles.rules = [
-            "d ${state} 0755 greeter greeter - -"
-            "d ${state}/${user} 0750 ${user} greeter - -"
-          ];
+          security.pam.services.island-login = {
+            unixAuth = false;
+            startSession = true;
+          };
+
+          systemd = {
+            paths.island-login = {
+              description = "Watch for greetd wanting a login";
+              wantedBy = [ "multi-user.target" ];
+              pathConfig.PathExists = "${handoff}/want";
+            };
+
+            services = {
+              island-login = {
+                description = "island's login screen";
+                restartIfChanged = false;
+                unitConfig = {
+                  StartLimitBurst = 3;
+                  StartLimitIntervalSec = 60;
+                  OnSuccess = [ "island-login-reset.service" ];
+                  OnFailure = [ "island-login-fallback.service" ];
+                };
+                environment = {
+                  XDG_SEAT = "seat0";
+                  XDG_SESSION_CLASS = "greeter";
+                  XDG_VTNR = vt;
+                };
+                serviceConfig = {
+                  User = greeter;
+                  PAMName = "island-login";
+                  UnsetEnvironment = [ "SYSTEMD_EXEC_PID" ];
+                  TTYPath = "/dev/tty${vt}";
+                  StandardInput = "tty";
+                  StandardOutput = "journal";
+                  ExecStartPre = "+${lib.getExe' pkgs.kbd "chvt"} ${vt}";
+                  ExecStart = onOwnTerminal;
+                  Restart = "on-failure";
+                  RestartMode = "direct";
+                };
+              };
+
+              island-login-reset = {
+                description = "Forget the failed starts of island's login screen";
+                serviceConfig = {
+                  Type = "oneshot";
+                  ExecStart = "${systemctl} reset-failed island-login.service";
+                };
+              };
+
+              island-login-fallback = {
+                description = "Show island's login screen on greetd's own terminal";
+                serviceConfig = {
+                  Type = "oneshot";
+                  User = greeter;
+                  ExecStartPre = "+${lib.getExe' pkgs.kbd "chvt"} ${toString config.services.greetd.settings.terminal.vt}";
+                  ExecStart = "-${giveUp}";
+                  ExecStartPost = [
+                    "+${systemctl} reset-failed island-login.service"
+                    "+${systemctl} restart island-login.path"
+                  ];
+                };
+              };
+            };
+
+            tmpfiles.rules = [
+              "d ${handoff} 0750 ${greeter} ${greeter} - -"
+              "d ${state} 0755 ${greeter} ${greeter} - -"
+              "d ${state}/${user} 0750 ${user} ${greeter} - -"
+            ];
+          };
         })
       ];
     };
@@ -157,6 +249,46 @@
         "sky"
         "maroon"
       ];
+      reminderOptions =
+        otherwise:
+        let
+          option =
+            type: description:
+            lib.mkOption {
+              type = lib.types.nullOr type;
+              default = null;
+              description = "${description} ${otherwise}";
+            };
+        in
+        {
+          enable = option lib.types.bool "Whether events are reminded of.";
+          before = option (lib.types.nonEmptyListOf (lib.types.strMatching "[0-9]+[mhdw]")) "How long before an event its reminders come, such as [ \"10m\" \"1h\" \"1d\" ].";
+          allDay = option (lib.types.listOf (
+            lib.types.submodule {
+              options = {
+                daysBefore = lib.mkOption {
+                  type = lib.types.ints.unsigned;
+                  default = 0;
+                  description = "How many days before the event's first day; 0 is that day itself.";
+                };
+                at = lib.mkOption {
+                  type = lib.types.strMatching "([01][0-9]|2[0-3]):[0-5][0-9]";
+                  example = "09:00";
+                  description = "The time of day the reminder comes.";
+                };
+              };
+            }
+          )) "When whole-day events are reminded of; [ ] leaves only their own alarms.";
+          useEventAlarms = option lib.types.bool "Whether an event's own alarms win over before and allDay.";
+        };
+      remindersToml = reminders: {
+        inherit (reminders) enable before;
+        all_day = lib.mapNullable (map (each: {
+          inherit (each) at;
+          days_before = each.daysBefore;
+        })) reminders.allDay;
+        use_event_alarms = reminders.useEventAlarms;
+      };
       calendarEntry = lib.types.submodule {
         options = {
           name = lib.mkOption {
@@ -164,17 +296,56 @@
             description = "What the calendar is called in the panel.";
           };
           urlFile = lib.mkOption {
-            type = lib.types.path;
+            type = lib.types.nullOr lib.types.path;
+            default = null;
             example = "/run/secrets/calendar/work";
-            description = "Path to a file holding the calendar's ICS link, such as a sops-nix secret.";
+            description = "Path to a file holding the calendar's ICS link, such as a sops-nix secret. A calendar has this or path.";
+          };
+          path = lib.mkOption {
+            type = lib.types.nullOr (lib.types.strMatching "(/|~/).*");
+            default = null;
+            example = "~/.local/share/calendars/work";
+            description = "An .ics file, or a folder of them such as vdirsyncer keeps, read again whenever it changes.";
+          };
+          username = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The name the calendar's server asks for, with passwordFile.";
+          };
+          passwordFile = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            example = "/run/secrets/calendar/password";
+            description = "Path to a file holding the password that goes with username.";
+          };
+          tokenFile = lib.mkOption {
+            type = lib.types.nullOr lib.types.path;
+            default = null;
+            example = "/run/secrets/calendar/token";
+            description = "Path to a file holding the bearer token the calendar's server asks for.";
           };
           color = unset namedColor "The calendar's color.";
           show = unset lib.types.bool "Whether the calendar's events show.";
           syncSeconds = lib.mkOption {
             type = lib.types.nullOr (lib.types.ints.between 60 86400);
             default = null;
-            description = "How often, in seconds, this calendar is fetched; unset, syncSeconds applies.";
+            description = "How often, in seconds, this calendar is fetched. Unset, syncSeconds applies, or without it what the calendar asks for, from every 15 minutes to once a day.";
           };
+          reminders = reminderOptions "Unset, as calendar.reminders.";
+        };
+      };
+      holidayCountry = lib.types.submodule {
+        options = {
+          country = lib.mkOption {
+            type = lib.types.strMatching "[A-Z]{2}";
+            example = "SE";
+            description = "The country's two-letter code.";
+          };
+          region = unset lib.types.str "The region whose holidays show, by its code, such as BY for Bavaria.";
+          categories = unset (lib.types.listOf lib.types.str) "Which kinds of holidays show, such as public, de_facto, optional or bank; each country has its own.";
+          color = unset (lib.types.either namedColor (
+            lib.types.enum [ "red" ]
+          )) "The color of the country's holidays.";
         };
       };
       withoutNulls = lib.filterAttrsRecursive (_: value: value != null);
@@ -318,19 +489,32 @@
             sync_seconds = calendar.syncSeconds;
             allow_adding = calendar.allowAdding;
             week_start = calendar.weekStart;
+            inherit (calendar) addresses maps;
             calendars = map (
               entry:
               withoutNulls {
-                inherit (entry) name color show;
-                url_file = toString entry.urlFile;
+                inherit (entry)
+                  name
+                  color
+                  show
+                  path
+                  username
+                  ;
+                url_file = lib.mapNullable toString entry.urlFile;
+                password_file = lib.mapNullable toString entry.passwordFile;
+                token_file = lib.mapNullable toString entry.tokenFile;
                 sync_seconds = entry.syncSeconds;
+                reminders = remindersToml entry.reminders;
               }
             ) calendar.calendars;
-            reminders = {
-              inherit (calendar.reminders) enable;
-              minutes_before = calendar.reminders.minutesBefore;
-              use_event_alarms = calendar.reminders.useEventAlarms;
+            holidays = {
+              inherit (calendar.holidays) enable language;
+              color_date = calendar.holidays.colorDate;
+              allow_adding = calendar.holidays.allowAdding;
+              countries = map withoutNulls calendar.holidays.countries;
             };
+            reminders = remindersToml calendar.reminders;
+            inherit (calendar) snooze;
             tooltip.next_event = calendar.tooltip.nextEvent;
             dashboard = {
               inherit (calendar.dashboard) enable days;
@@ -1124,9 +1308,25 @@
             syncSeconds = lib.mkOption {
               type = lib.types.nullOr (lib.types.ints.between 60 86400);
               default = null;
-              description = "How often, in seconds, calendars are fetched. Unset, every 15 minutes.";
+              description = "How often, in seconds, calendars are fetched. Unset, every 15 minutes, or less often for one that asks for it, down to once a day.";
             };
             allowAdding = unset lib.types.bool "Whether calendars can be added in the panel; false takes them from calendars only.";
+            addresses = lib.mkOption {
+              type = lib.types.listOf lib.types.str;
+              default = [ ];
+              example = [ "alex@example.com" ];
+              description = "Your own email addresses, to find your reply among an event's guests.";
+            };
+            maps = lib.mkOption {
+              type = lib.types.nullOr (
+                lib.types.enum [
+                  "openstreetmap"
+                  "google"
+                ]
+              );
+              default = null;
+              description = "Where an event's Maps button opens its place. Unset, OpenStreetMap.";
+            };
             weekStart = unset (lib.types.enum [
               "monday"
               "tuesday"
@@ -1139,12 +1339,43 @@
             calendars = lib.mkOption {
               type = lib.types.listOf calendarEntry;
               default = [ ];
-              description = "Calendars read from ICS links, each link kept in a file.";
+              description = "Calendars read from ICS links, each link kept in a file, or from files on this machine.";
             };
-            reminders = {
-              enable = unset lib.types.bool "Whether events are reminded of.";
-              minutesBefore = unset lib.types.ints.positive "How many minutes before an event its reminder comes.";
-              useEventAlarms = unset lib.types.bool "Whether an event's own alarm wins over minutesBefore.";
+            holidays = {
+              enable = unset lib.types.bool "Whether holidays show.";
+              language = unset (lib.types.enum [
+                "native"
+                "english"
+              ]) "What holidays are called in: the country's own language or English.";
+              colorDate = unset lib.types.bool "Whether the date in the bar takes the holiday color on a day off.";
+              allowAdding = lib.mkOption {
+                type = lib.types.nullOr lib.types.bool;
+                default = null;
+                description = "Whether countries can be added in the panel; false takes them from countries only. Unset, as calendar.allowAdding.";
+              };
+              countries = lib.mkOption {
+                type = lib.types.listOf holidayCountry;
+                default = [ ];
+                example = [
+                  { country = "SE"; }
+                  {
+                    country = "DE";
+                    region = "BY";
+                    color = "sapphire";
+                  }
+                ];
+                description = "Countries whose holidays show. The first one's days off are colored in the month.";
+              };
+            };
+            reminders = reminderOptions "Unset, island's default applies, and the panel can change it where it offers a control for it.";
+            snooze = lib.mkOption {
+              type = lib.types.nullOr (lib.types.listOf (lib.types.strMatching "[1-9][0-9]*[mhdw]"));
+              default = null;
+              example = [
+                "10m"
+                "1h"
+              ];
+              description = "How long a reminder can be snoozed for, each a button on it; [ ] for none. Unset, 5 minutes.";
             };
             tooltip.nextEvent = unset lib.types.bool "Whether the clock's tooltip names the event under way or the next one.";
             dashboard = {
@@ -1191,7 +1422,25 @@
             assertion = cfg.features.battery.critical < cfg.features.battery.low;
             message = "homeModules.island.features.battery.critical must be below low.";
           }
-        ];
+        ]
+        ++ lib.concatMap (entry: [
+          {
+            assertion = (entry.urlFile == null) != (entry.path == null);
+            message = "The island calendar ${entry.name} needs either urlFile or path.";
+          }
+          {
+            assertion = (entry.username == null) == (entry.passwordFile == null);
+            message = "The island calendar ${entry.name} needs both username and passwordFile, or neither.";
+          }
+          {
+            assertion = entry.passwordFile == null || entry.tokenFile == null;
+            message = "The island calendar ${entry.name} can have passwordFile or tokenFile, not both.";
+          }
+          {
+            assertion = entry.path == null || (entry.passwordFile == null && entry.tokenFile == null);
+            message = "The island calendar ${entry.name} is on this machine, so it takes no passwordFile or tokenFile.";
+          }
+        ]) calendar.calendars;
         programs.claude-code = lib.mkIf cfg.features.ai.claude.hooks.enable {
           plugins.island = "${cfg.package}/share/island/claude-code";
           settings = {
@@ -1226,11 +1475,12 @@
               "|HYPRLAND_INSTANCE_SIGNATURE"
               "|UMBRIEL_SOCKET"
             ];
-            X-Restart-Triggers = [ "${configFile}" ];
+            X-Reload-Triggers = [ "${configFile}" ];
             StartLimitIntervalSec = 0;
           };
           Service = {
             ExecStart = "${lib.getExe cfg.package} --config ${config.xdg.configHome}/island/config.toml";
+            ExecReload = "${lib.getExe cfg.package} ctl reload";
             Restart = "on-failure";
             RestartSec = 1;
             RestartSteps = 5;

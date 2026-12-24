@@ -27,6 +27,7 @@ fn frame(id: String, look: Look, on_click: Option<crate::panel::Handler>) -> Fra
         id: id.into(),
         look,
         on_click,
+        on_hover: None,
         on_dismiss: None,
         countdown: None,
         selected: false,
@@ -451,7 +452,7 @@ pub fn panel(state: &State, p: &PanelCx<'_>) -> PanelView {
                 )],
             )
         } else {
-            Block::Grid(columns, cards)
+            Block::grid(columns, cards)
         });
         blocks.push(Block::Row(
             card::GAP,

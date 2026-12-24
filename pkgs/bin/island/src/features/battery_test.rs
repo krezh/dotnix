@@ -213,3 +213,60 @@ fn disabled_notifications_skips_alerts() {
     monitor.update_batteries(&[device("mouse", "Zowie Mouse", 5, false)]);
     assert!(monitor.devices.is_empty(), "a battery at 5% is not alerted");
 }
+
+fn settings(notify: bool, low: u8) -> BatterySettings {
+    BatterySettings {
+        notify,
+        low,
+        ..BatterySettings::default()
+    }
+}
+
+#[test]
+fn a_new_idea_of_low_applies_to_batteries_already_known() {
+    let (mut monitor, _) = monitor();
+    let mouse = [device("mouse", "Zowie Mouse", 25, false)];
+    monitor.update_batteries(&mouse);
+    assert_eq!(monitor.devices.get("mouse").unwrap().alerted, None);
+    monitor.configure(settings(true, 30));
+    monitor.update_batteries(&mouse);
+    assert_eq!(
+        monitor.devices.get("mouse").unwrap().alerted,
+        Some(AlertTier::Low)
+    );
+}
+
+#[test]
+fn new_settings_keep_what_was_dismissed() {
+    let (mut monitor, tx) = monitor();
+    let mouse = [device("mouse", "Zowie Mouse", 18, false)];
+    monitor.update_batteries(&mouse);
+    tx.send(Reply::Dismissed("mouse".into())).unwrap();
+    monitor.configure(settings(true, 30));
+    monitor.update_batteries(&mouse);
+    assert_eq!(
+        monitor.devices.get("mouse").unwrap().dismissed,
+        Some(AlertTier::Low)
+    );
+}
+
+#[test]
+fn alerts_turned_off_and_on_come_back_unless_dismissed() {
+    let (mut monitor, tx) = monitor();
+    let both = [
+        device("mouse", "Zowie Mouse", 18, false),
+        device("headset", "Headset", 18, false),
+    ];
+    monitor.update_batteries(&both);
+    tx.send(Reply::Dismissed("mouse".into())).unwrap();
+    monitor.configure(settings(false, 20));
+    monitor.update_batteries(&both);
+    assert_eq!(monitor.devices.get("headset").unwrap().alerted, None);
+    monitor.configure(settings(true, 20));
+    monitor.update_batteries(&both);
+    assert_eq!(
+        monitor.devices.get("headset").unwrap().alerted,
+        Some(AlertTier::Low)
+    );
+    assert_eq!(monitor.devices.get("mouse").unwrap().alerted, None);
+}

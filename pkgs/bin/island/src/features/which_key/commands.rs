@@ -39,7 +39,8 @@ impl WhichKey {
         let Some(typed) = list::typed(key) else {
             return Outcome::Open;
         };
-        let Some(level) = menu::level(&self.settings, local.menu(), &local.keys) else {
+        let settings = self.settings.get();
+        let Some(level) = menu::level(&settings, local.menu(), &local.keys) else {
             return Outcome::Open;
         };
         let Some(entry) = level.entries.iter().find(|entry| entry.key == typed) else {

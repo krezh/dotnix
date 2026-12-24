@@ -43,6 +43,8 @@ pub struct CalendarView {
     /// Drawn in place of the picked day's own fill, so it can glide.
     pub selection: Option<Selection>,
     pub marks: Vec<DayMarks>,
+    /// Days whose number takes a color, such as holidays; today keeps its own.
+    pub tints: Vec<(NaiveDate, u32)>,
     /// Days can be clicked to pick them.
     pub on_pick: Option<Pick>,
     pub on_previous: Handler,
@@ -60,6 +62,7 @@ impl CalendarView {
             picked: None,
             selection: None,
             marks: Vec::new(),
+            tints: Vec::new(),
             on_pick: None,
             on_previous,
             on_next,

@@ -28,10 +28,10 @@ pub const DEFAULT_ACTION: &str = "default";
 /// bring back an alert that was dismissed.
 const FORGET: Duration = Duration::from_secs(3600);
 
-/// What counts as low everywhere a battery is drawn, set once from the config.
+/// What counts as low everywhere a battery is drawn, as the config says.
 static LOW_AT: AtomicU8 = AtomicU8::new(LOW);
 
-pub fn set_low(low: u8) {
+pub(super) fn set_low(low: u8) {
     LOW_AT.store(low, Ordering::Relaxed);
 }
 
@@ -126,6 +126,22 @@ impl Monitor {
             replies,
             last: None,
         }
+    }
+
+    /// Alerts as `settings` say from now on, still knowing what was alerted and dismissed.
+    pub fn configure(&mut self, settings: BatterySettings) {
+        self.drain_replies();
+        if self.settings.notify && !settings.notify {
+            for device in self.devices.values_mut() {
+                device.alerted = None;
+            }
+            notice::post(Post::Keep {
+                feature: "battery".into(),
+                keys: Vec::new(),
+            });
+        }
+        self.settings = settings;
+        self.last = None;
     }
 
     pub fn update(&mut self, features: &Features) {

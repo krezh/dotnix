@@ -1,22 +1,36 @@
-//! Each island's own part of the calendar panel: the month shown, the day picked, the event
-//! opened, which view shows, and the calendar being added.
+//! Each island's own part of the calendar panel: the month shown, the day picked, what is searched
+//! for, the event opened, which view shows, and the calendar being added or changed.
 
 use std::{collections::HashSet, time::Instant};
 
 use chrono::{Datelike, Days, Local, Months, NaiveDate, Weekday};
 
-use super::{agenda, motion::Motion, state::State};
-use crate::palette;
+use super::{
+    editor::{EDIT, SIGN_IN, USERNAME},
+    form::{Form, How},
+    holidays::{self, Country, Holidays, country_key},
+    list::{self, List},
+    motion::Motion,
+    search::{self, Found},
+    soon,
+    state::{Calendar, Own, Source, State},
+};
 use crate::{
-    components::measure::Measure,
-    features,
+    features, palette, time,
     ui::{BLOCK_GAP, HEADER_GAP, HEADER_H, INSET},
 };
+
+/// What `island ctl open` calls the panel.
+pub const PANEL: &str = "calendar";
+/// Starts the name of the view that is one event.
+const EVENT: &str = "event:";
 
 pub const WIDTH: f32 = 760.0;
 /// What the month and the day's events stand in.
 pub const BODY_H: f32 = 340.0;
-const STRIP_H: f32 = crate::components::tabs::STRIP_H;
+/// How much of what is over the event the keys are on shows.
+const OVER_CHOSEN: f32 = 120.0;
+pub const STRIP_H: f32 = crate::components::tabs::STRIP_H;
 pub const HEIGHT: f32 = 2.0 * INSET + HEADER_H + HEADER_GAP + STRIP_H + BLOCK_GAP + BODY_H;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,20 +40,49 @@ pub enum Page {
     Calendars,
 }
 
-/// Which dropdown is open: a calendar's color by its key, the new calendar's, or the reminder.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Open {
-    Color(String),
-    NewColor,
-    Reminder,
+impl Page {
+    /// Where it is among the pages.
+    fn at(self) -> f32 {
+        match self {
+            Self::Events => 0.0,
+            Self::Calendars => 1.0,
+        }
+    }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What a card opened by a heading's + adds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Add {
+    Calendar,
+    Country,
+}
+
+impl Add {
+    /// Tells its card from the rows that open.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Calendar => "add-calendar",
+            Self::Country => "add-country",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Field {
     #[default]
     None,
     Link,
     Name,
+    /// The search for a country whose holidays to add.
+    Country,
+    /// The search for events.
+    Search,
+    /// Those of the form that changes a calendar.
+    EditName,
+    EditLink,
+    Username,
+    /// A password or a token.
+    Secret,
 }
 
 pub struct View {
@@ -50,19 +93,32 @@ pub struct View {
     pub picked: Option<NaiveDate>,
     /// An event's key.
     pub opened: Option<String>,
-    pub open: Option<Open>,
+    /// What events are searched for.
+    pub query: String,
+    /// What it finds, while it says anything.
+    pub found: Option<Found>,
+    /// The event found that the keys or the pointer came to last, by its key.
+    pub chosen: Option<String>,
+    /// The calendar or country opened in place, by its key.
+    pub expanded: Option<String>,
+    pub adding: Option<Add>,
+    /// The country whose regions are listed, by its code.
+    pub region: Option<String>,
     pub link: String,
     pub name: String,
+    pub country: String,
     pub color: Option<&'static str>,
     pub field: Field,
+    /// What is typed to change a calendar, kept until its form has folded away.
+    pub form: Option<Form>,
+    pub editing: bool,
     /// The last pasted text taken, by its number.
     pub pasted: u64,
     /// Calendars added, as the state last said, so the fields clear once one more is.
     pub added: u64,
+    /// Calendars changed, likewise.
+    pub edited: u64,
     pub week_start: Weekday,
-    /// What the opened and closing events hold under their titles, for measuring: the
-    /// description and whether there are buttons.
-    pub details: Vec<(String, Option<String>, bool)>,
     pub motion: Motion,
 }
 
@@ -73,18 +129,36 @@ impl Default for View {
             offset: 0,
             picked: None,
             opened: None,
-            open: None,
+            query: String::new(),
+            found: None,
+            chosen: None,
+            expanded: None,
+            adding: None,
+            region: None,
             link: String::new(),
             name: String::new(),
+            country: String::new(),
             color: None,
             field: Field::None,
+            form: None,
+            editing: false,
             pasted: 0,
             added: 0,
+            edited: 0,
             week_start: Weekday::Mon,
-            details: Vec::new(),
             motion: Motion::default(),
         }
     }
+}
+
+/// The view of the event `key` opened on `day`, for opening the panel on it.
+pub fn event_view(day: NaiveDate, key: &str) -> String {
+    format!("{EVENT}{day}:{key}")
+}
+
+fn event_in(view: &str) -> Option<(NaiveDate, &str)> {
+    let (day, key) = view.strip_prefix(EVENT)?.split_once(':')?;
+    Some((day.parse().ok()?, key))
 }
 
 /// The first day of the month `offset` months away from this one.
@@ -122,8 +196,26 @@ impl View {
     /// The day picked: the month slides to show it when it is in another, the square glides to
     /// it within the same, and the day's events cross over.
     pub fn pick(&mut self, day: NaiveDate) {
-        let today = Self::today();
         let before = self.day();
+        self.turn_to(day);
+        self.drop_event();
+        // What was found has the day's events glide into place instead.
+        if self.found.is_none() {
+            self.motion.cross(before, day);
+        }
+    }
+
+    /// The day picked by a click, which ends a search.
+    pub fn choose(&mut self, day: NaiveDate, calendar: &Calendar) {
+        self.pick(day);
+        if self.found.is_some() {
+            self.clear_search(calendar);
+        }
+    }
+
+    /// The month and the square to `day`, what is listed beside them staying.
+    fn turn_to(&mut self, day: NaiveDate) {
+        let today = Self::today();
         let offset = months_between(today, day);
         let moved = offset != self.offset;
         self.picked = (day != today).then_some(day);
@@ -132,12 +224,134 @@ impl View {
         if let Some(at) = cell(day, offset, self.week_start) {
             self.motion.select(at, day != today, moved);
         }
-        self.close();
-        self.motion.cross(before, day);
     }
 
-    pub fn back_to_today(&mut self) {
-        self.pick(Self::today());
+    pub fn back_to_today(&mut self, calendar: &Calendar) {
+        self.choose(Self::today(), calendar);
+    }
+
+    /// Whether the keys go into a field on show.
+    pub fn typing(&self) -> bool {
+        match self.page {
+            Page::Events => self.field == Field::Search && self.opened.is_none(),
+            Page::Calendars => !matches!(self.field, Field::None | Field::Search),
+        }
+    }
+
+    /// The search changed: what it now finds comes in from its top.
+    pub fn typed(&mut self, calendar: &Calendar) {
+        self.chosen = None;
+        self.motion.glass.out();
+        self.motion.seek(0.0);
+        self.find(calendar, true);
+    }
+
+    pub fn clear_search(&mut self, calendar: &Calendar) {
+        self.query.clear();
+        self.typed(calendar);
+    }
+
+    /// Lists what the search finds, or the day's events without one, and marks its days.
+    fn find(&mut self, calendar: &Calendar, animate: bool) {
+        self.found = search::find(calendar, &self.query, time::now());
+        if self.found.is_some() && self.motion.list.is_none() {
+            let day = self.day();
+            self.motion.list = Some(List::resting(list::day(calendar, day), list::scroll(day)));
+        }
+        let day = self.day();
+        if let Some(list) = &mut self.motion.list {
+            let spots = match &self.found {
+                Some(found) => list::found(found),
+                None => list::day(calendar, day),
+            };
+            if animate {
+                list.aim(spots);
+            } else {
+                *list = List::resting(spots, std::mem::take(&mut list.scroll));
+            }
+        }
+        self.chosen.take_if(|key| {
+            !self
+                .found
+                .as_ref()
+                .is_some_and(|found| found.events.contains(key))
+        });
+        if self.motion.glass.shown.target() > 0.0 {
+            let place = self
+                .chosen
+                .as_ref()
+                .and_then(|key| self.motion.list.as_ref()?.place(key));
+            match place {
+                Some(y) => self.motion.glass.aim(y),
+                None => self.motion.glass.out(),
+            }
+        }
+        let days: HashSet<NaiveDate> = calendar
+            .events
+            .iter()
+            .filter(|event| {
+                self.found
+                    .as_ref()
+                    .is_none_or(|found| found.events.contains(&event.key))
+            })
+            .flat_map(|event| {
+                let (first, last) = event.days();
+                first
+                    .iter_days()
+                    .take_while(move |day| *day <= last)
+                    .take(62)
+            })
+            .collect();
+        self.motion.marks(days, animate);
+    }
+
+    /// Moves along what is found, from the event come to last.
+    pub fn step_chosen(&mut self, by: isize) {
+        let Some(found) = &self.found else {
+            return;
+        };
+        let at = found
+            .listed()
+            .position(|key| Some(key) == self.chosen.as_ref());
+        let last = found.count().saturating_sub(1);
+        let to = at.map_or(0, |at| at.saturating_add_signed(by).min(last));
+        let Some(key) = found.listed().nth(to).cloned() else {
+            return;
+        };
+        if let Some(y) = self.motion.list.as_ref().and_then(|list| list.place(&key)) {
+            self.motion.glass.aim(y);
+            self.motion.seek(if to == 0 {
+                0.0
+            } else {
+                (y - OVER_CHOSEN).max(0.0)
+            });
+        }
+        self.chosen = Some(key);
+    }
+
+    /// The pointer came to the event, so the keys go on from there.
+    pub fn point(&mut self, key: &str) {
+        self.chosen = Some(key.to_owned());
+        self.motion.glass.out();
+    }
+
+    /// Opens the event come to last, or the first found.
+    pub fn open_chosen(&mut self, calendar: &Calendar) {
+        let Some(found) = &self.found else {
+            return;
+        };
+        let key = self.chosen.as_ref().or_else(|| found.listed().next());
+        if let Some(event) = calendar.events.iter().find(|event| Some(&event.key) == key) {
+            self.open_event_on(event.days().0, &event.key);
+        }
+    }
+
+    /// Whether the event has a row in what is listed, for its view to grow out of.
+    pub fn lists(&self, key: &str, calendar: &Calendar) -> bool {
+        match &self.found {
+            Some(found) => found.listed().any(|each| each == key),
+            None => calendar.on(self.day()).any(|event| event.key == key),
+        }
     }
 
     /// Steps months, the day picked staying as it is.
@@ -155,103 +369,251 @@ impl View {
 
     pub fn show_page(&mut self, page: Page) {
         self.page = page;
-        self.open = None;
-        self.motion.show_page(match page {
-            Page::Events => 0.0,
-            Page::Calendars => 1.0,
-        });
+        self.region = None;
+        self.motion.show_page(page.at());
     }
 
-    /// Opens the event, or closes it when it is the one open. Keeps `details` ready for
-    /// `measure()` right away, since `local_changed()` does not run `sync()`.
-    pub fn toggle(&mut self, key: &str, description: Option<String>, buttons: bool) {
-        let before = self.opened.take();
-        let next = (before.as_deref() != Some(key)).then(|| key.to_owned());
-        self.motion.open(before, next.as_deref());
-        let mut details = Vec::new();
-        if let Some(closing) = self.motion.closing.as_ref().map(|(key, _)| key.as_str())
-            && let Some(entry) = self.details.iter().find(|(entry, _, _)| entry == closing)
-        {
-            details.push(entry.clone());
-        }
-        if let Some(opened) = &next {
-            details.push((opened.clone(), description, buttons));
-        }
-        self.details = details;
-        self.opened = next;
-    }
-
-    fn close(&mut self) {
-        let before = self.opened.take();
-        self.motion.open(before, None);
-    }
-
-    /// The opened event's details, `(how far open, full height)`, or the closing one's.
-    pub fn unfolding(&self, key: &str) -> Option<(f32, f32)> {
-        let height = self.motion.heights.get(key).copied()?;
+    /// Opens the event in place of the day, growing out of its row.
+    pub fn open_event(&mut self, key: &str) {
         if self.opened.as_deref() == Some(key) {
-            return Some((self.motion.open.value(), height));
+            return;
         }
-        match &self.motion.closing {
-            Some((closing, fold)) if closing == key => Some((fold.value(), height)),
-            _ => None,
+        self.chosen = None;
+        self.motion.glass.out();
+        self.motion.grow_event(key);
+        self.opened = Some(key.to_owned());
+    }
+
+    /// As [`Self::open_event`], the month turning to its day under it.
+    pub fn open_event_on(&mut self, day: NaiveDate, key: &str) {
+        if day != self.day() {
+            self.turn_to(day);
+        }
+        self.open_event(key);
+    }
+
+    /// Back to the day, the event shrinking into its row.
+    pub fn back(&mut self) {
+        if let Some(key) = self.opened.take() {
+            self.motion.shrink_event(key);
         }
     }
 
-    pub fn new_color(&self, count: usize) -> &'static str {
-        self.color.unwrap_or_else(|| palette::nth(count))
+    /// The key of the event opened, or on its way back into its row.
+    pub fn event_shown(&self) -> Option<&String> {
+        self.opened.as_ref().or(self.motion.closing.as_ref())
+    }
+
+    /// The event `key` open on `day`, at once.
+    fn land(&mut self, day: NaiveDate, key: &str) {
+        self.query.clear();
+        self.found = None;
+        self.chosen = None;
+        self.pick(day);
+        self.motion.land(self.offset);
+        self.opened = Some(key.to_owned());
+    }
+
+    fn drop_event(&mut self) {
+        self.opened = None;
+        self.motion.drop_event();
+    }
+
+    /// Closes the row that is open, saying which.
+    fn collapse(&mut self) -> Option<String> {
+        self.stop_editing();
+        let open = self.expanded.take();
+        if let Some(open) = &open {
+            self.motion.unfold(open, false);
+        }
+        open
+    }
+
+    /// Opens the row in place, closing the one open, or closes it if it was that one.
+    pub fn toggle_row(&mut self, key: &str) {
+        self.region = None;
+        let before = self.collapse();
+        if before.as_deref() != Some(key) {
+            self.motion.unfold(key, true);
+            self.expanded = Some(key.to_owned());
+        }
+    }
+
+    /// The form for changing the calendar opens in place of what is set for it.
+    pub fn edit(&mut self, source: &Source, own: &Own) {
+        for fold in [SIGN_IN, USERNAME] {
+            self.motion.unfolding.remove(fold);
+        }
+        self.form = Some(Form::of(source, own));
+        self.editing = true;
+        self.field = Field::EditName;
+        self.motion.unfold(EDIT, true);
+    }
+
+    pub fn stop_editing(&mut self) {
+        if !self.editing {
+            return;
+        }
+        self.editing = false;
+        self.field = Field::None;
+        self.motion.unfold(EDIT, false);
+    }
+
+    /// Signs in as picked, the fields it needs opening under the choice.
+    pub fn sign_in(&mut self, how: How) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        let (before, asked) = (form.how, form.asks);
+        form.sign_in(how);
+        if before == how {
+            return;
+        }
+        if before == How::None {
+            self.motion.unfolding.remove(USERNAME);
+        } else if form.asks != asked {
+            self.motion.unfold(USERNAME, form.asks == How::Password);
+        }
+        if (before == How::None) != (how == How::None) {
+            self.motion.unfold(SIGN_IN, how != How::None);
+        }
+        self.field = match how {
+            How::None => Field::None,
+            How::Password => Field::Username,
+            How::Token => Field::Secret,
+        };
+    }
+
+    /// The typing to the form's next field, or the one before.
+    pub fn next_field(&mut self, back: bool) {
+        let Some(form) = &self.form else {
+            return;
+        };
+        let fields = form.fields();
+        let at = fields
+            .iter()
+            .position(|field| *field == self.field)
+            .unwrap_or(0);
+        let step = if back { fields.len() - 1 } else { 1 };
+        self.field = fields[(at + step) % fields.len()];
+    }
+
+    /// A row just added comes in open.
+    fn expand_new(&mut self, key: String) {
+        self.collapse();
+        self.expanded = Some(key);
+    }
+
+    pub fn open_add(&mut self, add: Add) {
+        if self.adding == Some(add) {
+            return;
+        }
+        self.close_add();
+        self.collapse();
+        self.region = None;
+        self.adding = Some(add);
+        self.field = match add {
+            Add::Calendar => Field::Link,
+            Add::Country => Field::Country,
+        };
+        self.motion.unfold(add.key(), true);
+    }
+
+    pub fn close_add(&mut self) {
+        self.field = Field::None;
+        if let Some(add) = self.adding.take() {
+            self.motion.unfold(add.key(), false);
+        }
+    }
+
+    pub fn country_added(&mut self, code: &str) {
+        self.country.clear();
+        self.close_add();
+        self.expand_new(country_key(code));
+    }
+
+    /// The one picked, or the first no calendar has.
+    pub fn new_color(&self, calendars: &[Source]) -> &'static str {
+        let free = |name: &&str| !calendars.iter().any(|each| each.color.value == *name);
+        self.color
+            .or_else(|| palette::NAMES.into_iter().find(free))
+            .unwrap_or_else(|| palette::nth(calendars.len()))
+    }
+
+    /// The countries the search finds that are not followed yet.
+    pub fn countries_found(&self, holidays: &Holidays) -> Vec<&'static holidays::Known> {
+        let taken: Vec<&str> = holidays
+            .countries
+            .iter()
+            .map(|country| country.code.as_str())
+            .collect();
+        holidays::matches(&self.country, &taken)
+    }
+
+    /// Text just read from the clipboard goes into the field being typed in, once.
+    fn paste(&mut self, calendar: &Calendar) {
+        let Some((number, text)) = &calendar.pasted else {
+            return;
+        };
+        if *number == self.pasted {
+            return;
+        }
+        self.pasted = *number;
+        let text = text.trim();
+        let line = text.replace('\n', " ");
+        match self.field {
+            Field::Link => self.link.push_str(text),
+            Field::Name => self.name.push_str(&line),
+            Field::Country => self.country.push_str(&line),
+            Field::Search => {
+                self.query.push_str(&line);
+                self.typed(calendar);
+            }
+            Field::None => {}
+            field => {
+                if let Some(form) = &mut self.form {
+                    form.paste(field, text);
+                }
+            }
+        }
     }
 
     pub fn sync(&mut self, state: &State, animate: bool) {
         let calendar = &state.calendar;
         self.week_start = calendar.week_start;
-        let days: HashSet<NaiveDate> = calendar
-            .events
-            .iter()
-            .flat_map(|event| {
-                let (first, last) = event.days();
-                first
-                    .iter_days()
-                    .take_while(move |day| *day <= last)
-                    .take(62)
-            })
-            .collect();
-        self.motion.marks(days, animate);
+        self.paste(calendar);
+        self.find(calendar, animate);
+        self.motion
+            .soon(soon::at(calendar, state.minute * 60), animate);
         self.motion.sources(
             calendar
                 .calendars
                 .iter()
                 .map(|source| source.key.clone())
+                .chain(calendar.holidays.countries.iter().map(Country::key))
                 .collect(),
             animate,
         );
-        let closing = self.motion.closing.as_ref().map(|(key, _)| key.clone());
-        self.details = [self.opened.clone(), closing]
-            .into_iter()
-            .flatten()
-            .filter_map(|key| {
-                let event = calendar.events.iter().find(|event| event.key == key)?;
-                let buttons = event.link.is_some() || event.location.is_some();
-                Some((key, event.description.clone(), buttons))
-            })
-            .collect();
-        if let Some((number, text)) = &calendar.pasted
-            && *number != self.pasted
-        {
-            self.pasted = *number;
-            let text = text.trim();
-            match self.field {
-                Field::Link => self.link.push_str(text),
-                Field::Name => self.name.push_str(&text.replace('\n', " ")),
-                Field::None => {}
-            }
+        // Moved or gone, so there is nothing left to show or to go back into.
+        let shown = self.event_shown();
+        if shown.is_some_and(|key| !calendar.events.iter().any(|event| event.key == *key)) {
+            self.drop_event();
         }
-        if calendar.adding.added != self.added {
+        if calendar.editing.done != self.edited {
+            self.edited = calendar.editing.done;
+            self.stop_editing();
+        }
+        if calendar.adding.done != self.added {
             self.link.clear();
             self.name.clear();
             self.color = None;
-            self.field = Field::None;
-            self.added = calendar.adding.added;
+            if self.adding == Some(Add::Calendar) {
+                self.close_add();
+                if let Some(new) = calendar.calendars.last() {
+                    self.expand_new(new.key.clone());
+                }
+            }
+            self.added = calendar.adding.done;
         }
         if !calendar.enabled {
             self.page = Page::Events;
@@ -267,48 +629,42 @@ fn months_between(from: NaiveDate, to: NaiveDate) -> i32 {
 impl features::Local for View {
     fn advance(&mut self, dt: f32, now: Instant) {
         self.motion.advance(dt, now);
+        if !self.editing && !self.motion.unfolding.contains_key(EDIT) {
+            self.form = None;
+        }
     }
 
     fn is_settled(&self) -> bool {
         self.motion.is_settled()
     }
 
-    fn measure(&mut self, measure: &Measure<'_>) -> bool {
-        let mut changed = false;
-        for (key, description, buttons) in &self.details {
-            let lines = description.as_deref().map_or(0, |text| {
-                measure
-                    .wrapped_lines(text, agenda::DETAILS_SIZE, agenda::DETAILS_W)
-                    .min(agenda::DETAILS_LINES)
-            });
-            let height = agenda::details_height(lines, *buttons);
-            if self.motion.heights.insert(key.clone(), height) != Some(height) {
-                changed = true;
-            }
-        }
-        changed
-    }
-
     fn panel_closed(&mut self) {
         self.offset = 0;
         self.picked = None;
         self.opened = None;
-        self.open = None;
+        self.query.clear();
+        self.found = None;
+        self.chosen = None;
+        self.expanded = None;
+        self.form = None;
+        self.editing = false;
+        self.adding = None;
+        self.region = None;
         self.field = Field::None;
-        self.details.clear();
-        let page = match self.page {
-            Page::Events => 0.0,
-            Page::Calendars => 1.0,
-        };
-        self.motion.settle(0, page);
+        self.country.clear();
+        self.motion.settle(0, self.page.at());
     }
 
     fn panel_size(&self) -> Option<(f32, f32)> {
-        Some((WIDTH, HEIGHT))
+        match self.page {
+            Page::Events => Some((WIDTH, HEIGHT)),
+            // As tall as what it holds.
+            Page::Calendars => None,
+        }
     }
 
     fn keyboard(&self) -> bool {
-        self.page == Page::Calendars && self.field != Field::None
+        self.typing()
     }
 
     fn let_go(&mut self) {
@@ -316,14 +672,15 @@ impl features::Local for View {
     }
 
     fn show(&mut self, view: &str) {
+        self.drop_event();
         self.page = match view {
             "calendars" => Page::Calendars,
             _ => Page::Events,
         };
-        self.motion.page.reset(match self.page {
-            Page::Events => 0.0,
-            Page::Calendars => 1.0,
-        });
+        self.motion.page.reset(self.page.at());
+        if let Some((day, key)) = event_in(view) {
+            self.land(day, key);
+        }
     }
 }
 

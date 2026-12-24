@@ -14,4 +14,7 @@ pub struct Greeting {
     pub chosen: Arc<AtomicUsize>,
     /// awww's notes as kept for the login screen.
     pub notes: Option<PathBuf>,
+    /// Called with the last picture still up, instead of unlocking: what holds it until something
+    /// else has the screen.
+    pub holds: Option<Box<dyn FnOnce()>>,
 }

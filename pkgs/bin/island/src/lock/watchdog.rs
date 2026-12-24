@@ -82,6 +82,11 @@ impl Watchdog {
         apply_with(self.active_action(now), run)
     }
 
+    /// Stops counting, for what takes as long as it takes.
+    pub fn rest(&self) -> Result<(), String> {
+        apply_with(Action::Disarm, run_action)
+    }
+
     pub fn confirm(&mut self) -> Result<(), String> {
         self.confirm_with(run_action)
     }

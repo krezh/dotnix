@@ -1,6 +1,6 @@
 //! Molt's History: the builds island saved, newest first under the day each was built, narrowed
 //! to a target and to a package they changed, the picked one's closure and services beside them,
-//! and one opened read-only in the review.
+//! and one opened read-only in the review. Failed builds are listed among them by when they failed.
 
 use std::{
     path::{Path, PathBuf},
@@ -9,7 +9,8 @@ use std::{
 
 use chrono::{Local, NaiveDate, TimeZone};
 use molt_core::{
-    build::Target,
+    build::{Target, present::failed_title},
+    home::repository::Revision,
     report::{
         ChangeStatus, Report,
         flow::{self as review, Review},
@@ -19,7 +20,10 @@ use molt_core::{
     units::Hue,
 };
 
-use super::history::{Fate, KEEP, Saved, Unread};
+use super::{
+    failed::{self, FailedSide},
+    history::{Entry, Failed, Fate, KEEP, Saved, Unread},
+};
 use crate::units::{self, plural};
 
 /// Each target's tab, after All.
@@ -37,12 +41,48 @@ const COUNTED: [(ChangeStatus, &str, Hue); 4] = [
 pub enum Shelf {
     Reading,
     Unread(Unread),
-    Read(Arc<[Saved]>),
+    Read(Arc<[Entry]>),
+}
+
+/// A fact's name and value, and whether the value is mono, such as a store path or a commit.
+pub type Fact = (&'static str, String, bool);
+
+#[derive(Clone)]
+pub enum Opened {
+    Built(Box<OpenedBuild>),
+    Failed(Failed),
+}
+
+/// What tells a build from the others across reads.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Key {
+    Built(Target, PathBuf),
+    /// By its row.
+    Failed(i64),
+}
+
+impl Key {
+    fn of(entry: &Entry) -> Self {
+        match entry {
+            Entry::Built(saved) => Self::Built(saved.report.target, saved.report.output.clone()),
+            Entry::Failed(failed) => Self::Failed(failed.id),
+        }
+    }
+
+    fn is(&self, entry: &Entry) -> bool {
+        match (self, entry) {
+            (Self::Built(target, output), Entry::Built(saved)) => {
+                saved.report.target == *target && saved.report.output == *output
+            }
+            (Self::Failed(id), Entry::Failed(failed)) => failed.id == *id,
+            _ => false,
+        }
+    }
 }
 
 /// A saved build open in the review.
 #[derive(Clone)]
-pub struct Opened {
+pub struct OpenedBuild {
     pub review: Review,
     pub built_at: i64,
     pub fate: Option<Fate>,
@@ -58,9 +98,8 @@ pub struct History {
     /// `None` for all.
     pub tab: Option<Target>,
     pub query: String,
-    /// The picked build by its target and output; the first listed when none is, or it is not
-    /// listed.
-    pub picked: Option<(Target, PathBuf)>,
+    /// The first listed when none is, or it is not listed.
+    pub picked: Option<Key>,
     pub opened: Option<Opened>,
     version: u64,
 }
@@ -81,7 +120,7 @@ impl std::fmt::Debug for History {
 }
 
 pub enum Msg {
-    Read(Result<Vec<Saved>, Unread>),
+    Read(Result<Vec<Entry>, Unread>),
     /// Asked to read again, such as after the keyring is unlocked.
     Reading,
     Tab(Option<Target>),
@@ -107,7 +146,15 @@ impl History {
         }
     }
 
-    pub fn builds(&self) -> &[Saved] {
+    /// The opened build's review; a failed one has none.
+    pub fn review(&self) -> Option<&Review> {
+        match &self.opened {
+            Some(Opened::Built(opened)) => Some(&opened.review),
+            _ => None,
+        }
+    }
+
+    pub fn builds(&self) -> &[Entry] {
         match &self.shelf {
             Shelf::Read(builds) => builds,
             _ => &[],
@@ -120,8 +167,11 @@ impl History {
         self.builds()
             .iter()
             .enumerate()
-            .filter(|(_, saved)| self.tab.is_none_or(|tab| saved.report.target == tab))
-            .filter(|(_, saved)| names(&saved.report, &query))
+            .filter(|(_, entry)| self.tab.is_none_or(|tab| entry.target() == tab))
+            .filter(|(_, entry)| match entry {
+                Entry::Built(saved) => names(&saved.report, &query),
+                Entry::Failed(failed) => failed::names(&failed.failure, &query),
+            })
             .map(|(index, _)| index)
             .collect()
     }
@@ -132,12 +182,7 @@ impl History {
         let builds = self.builds();
         self.picked
             .as_ref()
-            .and_then(|(target, output)| {
-                listed.iter().copied().find(|index| {
-                    let report = &builds[*index].report;
-                    report.target == *target && report.output == *output
-                })
-            })
+            .and_then(|key| listed.iter().copied().find(|index| key.is(&builds[*index])))
             .or_else(|| listed.first().copied())
     }
 
@@ -151,26 +196,23 @@ impl History {
             Msg::Query(query) => self.query = query,
             Msg::Pick(index) => {
                 self.opened = None;
-                self.picked = self
-                    .builds()
-                    .get(index)
-                    .map(|saved| (saved.report.target, saved.report.output.clone()));
+                self.picked = self.builds().get(index).map(Key::of);
             }
             Msg::Open => {
-                self.opened = self.picked().map(|index| {
-                    let saved = &self.builds()[index];
-                    Opened {
+                self.opened = self.picked().map(|index| match &self.builds()[index] {
+                    Entry::Built(saved) => Opened::Built(Box::new(OpenedBuild {
                         review: Review::open(saved.report.clone(), Vec::new()),
                         built_at: saved.built_at,
                         fate: saved.fate,
                         in_store: saved.in_store,
                         generation: saved.generation,
-                    }
+                    })),
+                    Entry::Failed(failed) => Opened::Failed(failed.clone()),
                 });
             }
             Msg::Review(review::Msg::Activate(_)) => {}
             Msg::Review(msg) => {
-                if let Some(opened) = &mut self.opened {
+                if let Some(Opened::Built(opened)) = &mut self.opened {
                     opened.review.update(msg);
                 }
             }
@@ -289,8 +331,8 @@ pub fn outcome(fate: Option<Fate>) -> String {
 }
 
 /// `0b09bd1d`, or `0b09bd1d · changed` when files differed from the commit.
-pub fn revision(report: &Report) -> String {
-    report.revision.as_ref().map_or_else(
+pub fn revision(revision: Option<&Revision>) -> String {
+    revision.map_or_else(
         || "—".to_owned(),
         |revision| {
             let id: String = revision.id.chars().take(8).collect();
@@ -336,6 +378,8 @@ pub struct Row {
     pub at: String,
     pub target: &'static str,
     pub changes: Vec<(String, Hue)>,
+    /// The package that broke, after what failed.
+    pub package: Option<String>,
     pub delta: (String, Ink),
     pub picked: bool,
 }
@@ -351,11 +395,16 @@ pub struct ServiceLine {
     pub units: String,
 }
 
-pub struct Side {
+/// The picked build, beside the list.
+pub enum Side {
+    Built(BuiltSide),
+    Failed(FailedSide),
+}
+
+pub struct BuiltSide {
     pub delta: (String, Ink),
     pub range: Option<String>,
-    /// Each fact's name and value, and whether the value is a store path.
-    pub facts: Vec<(&'static str, String, bool)>,
+    pub facts: Vec<Fact>,
     /// Said when its output is gone from the store.
     pub gone: Option<&'static str>,
     pub services: Vec<ServiceLine>,
@@ -381,7 +430,30 @@ pub struct HistoryView {
     pub open: &'static str,
 }
 
-fn side(saved: &Saved) -> Side {
+/// The warnings card's title and words, `None` for no warnings.
+pub fn warned(count: usize) -> Option<(String, &'static str)> {
+    (count > 0).then(|| {
+        (
+            plural(count, "warning", "warnings"),
+            if count == 1 {
+                "nix printed this while evaluating. Open the build to read it."
+            } else {
+                "nix printed these while evaluating. Open the build to read them."
+            },
+        )
+    })
+}
+
+/// How many of `builds` finished, and how many failed.
+fn tally(builds: &[Entry]) -> (usize, usize) {
+    let failed = builds
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Failed(_)))
+        .count();
+    (builds.len() - failed, failed)
+}
+
+fn side(saved: &Saved) -> BuiltSide {
     let report = &saved.report;
     let (services, no_services) = match &report.operational_impact {
         Ok(lines) => {
@@ -409,8 +481,7 @@ fn side(saved: &Saved) -> Side {
             Some(format!("Impact analysis unavailable: {error}")),
         ),
     };
-    let warned = report.warnings.len();
-    Side {
+    BuiltSide {
         delta: delta(report),
         range: range(report),
         facts: vec![
@@ -418,7 +489,7 @@ fn side(saved: &Saved) -> Side {
             ("Built", when(saved.built_at), false),
             ("Took", took(report), false),
             ("Outcome", outcome(saved.fate), false),
-            ("Revision", revision(report), true),
+            ("Revision", revision(report.revision.as_ref()), true),
             ("Compared with", compared(report, saved.generation), false),
             ("Output", output(report), true),
         ],
@@ -426,16 +497,7 @@ fn side(saved: &Saved) -> Side {
             .then_some("No longer in the Nix store. Its changes stay readable here."),
         services,
         no_services,
-        warnings: (warned > 0).then(|| {
-            (
-                plural(warned, "warning", "warnings"),
-                if warned == 1 {
-                    "nix printed this while evaluating. Open the build to read it."
-                } else {
-                    "nix printed these while evaluating. Open the build to read them."
-                },
-            )
-        }),
+        warnings: warned(report.warnings.len()),
     }
 }
 
@@ -446,7 +508,7 @@ pub fn view(history: &History, now: i64) -> HistoryView {
     tabs.extend(TARGETS.iter().map(|target| {
         let count = builds
             .iter()
-            .filter(|saved| saved.report.target == *target)
+            .filter(|entry| entry.target() == *target)
             .count();
         (Some(*target), target.name(), count)
     }));
@@ -458,8 +520,8 @@ pub fn view(history: &History, now: i64) -> HistoryView {
     let picked = history.picked();
     let mut groups: Vec<Group> = Vec::new();
     for index in history.listed() {
-        let saved = &builds[index];
-        let heading = match (local(saved.built_at), today) {
+        let entry = &builds[index];
+        let heading = match (local(entry.at()), today) {
             (Some(built), Some(today)) => day(built.date_naive(), today),
             _ => "Earlier",
         };
@@ -470,13 +532,22 @@ pub fn view(history: &History, now: i64) -> HistoryView {
             });
         }
         if let Some(group) = groups.last_mut() {
+            let (changes, package, delta) = match entry {
+                Entry::Built(saved) => (counts(&saved.report), None, delta(&saved.report)),
+                Entry::Failed(failed) => (
+                    vec![(failed_title(failed.failure.phase).to_owned(), Hue::Red)],
+                    failed::package(&failed.failure),
+                    ("—".to_owned(), Ink::Muted),
+                ),
+            };
             group.rows.push(Row {
                 index,
-                ago: units::ago(now - saved.built_at),
-                at: when(saved.built_at),
-                target: saved.report.target.name(),
-                changes: counts(&saved.report),
-                delta: delta(&saved.report),
+                ago: units::ago(now - entry.at()),
+                at: when(entry.at()),
+                target: entry.target().name(),
+                changes,
+                package,
+                delta,
                 picked: picked == Some(index),
             });
         }
@@ -484,11 +555,13 @@ pub fn view(history: &History, now: i64) -> HistoryView {
     let overline = if builds.is_empty() {
         history.host.clone()
     } else {
-        format!(
-            "{} · {}",
-            history.host,
-            plural(builds.len(), "saved build", "saved builds")
-        )
+        let (saved, failed) = tally(builds);
+        let saved = plural(saved, "saved build", "saved builds");
+        if failed > 0 {
+            format!("{} · {saved} · {failed} failed", history.host)
+        } else {
+            format!("{} · {saved}", history.host)
+        }
     };
     HistoryView {
         overline,
@@ -500,26 +573,37 @@ pub fn view(history: &History, now: i64) -> HistoryView {
         columns: ["Built", "Target", "Changes", "Closure"],
         nothing: groups.is_empty().then_some("Nothing matches the filter"),
         groups,
-        side: picked.map(|index| side(&builds[index])),
+        side: picked.map(|index| match &builds[index] {
+            Entry::Built(saved) => Side::Built(side(saved)),
+            Entry::Failed(failed) => Side::Failed(failed::side(failed)),
+        }),
         open: "Open build",
     }
 }
 
-/// Home's History card: how many builds are saved, and how long since the last.
+/// Home's History card: how many builds are saved and failed, and how long since the last.
 pub fn card(history: Option<&History>, now: i64) -> (String, Option<String>) {
     const TARGETS_SAVED: &str = "NixOS and Home Manager";
     match history.map(|history| &history.shelf) {
-        Some(Shelf::Read(builds)) => (
-            format!(
-                "{} · {TARGETS_SAVED}",
-                plural(builds.len(), "saved build", "saved builds")
-            ),
-            builds
-                .iter()
-                .map(|saved| saved.built_at)
-                .max()
-                .map(|newest| format!("Last saved {}", units::ago(now - newest))),
-        ),
+        Some(Shelf::Read(builds)) => {
+            let (saved, failed) = tally(builds);
+            let saved = plural(saved, "saved build", "saved builds");
+            let newest = builds.iter().max_by_key(|entry| entry.at());
+            (
+                if failed > 0 {
+                    format!("{saved} · {failed} failed")
+                } else {
+                    format!("{saved} · {TARGETS_SAVED}")
+                },
+                newest.map(|entry| {
+                    let ago = units::ago(now - entry.at());
+                    match entry {
+                        Entry::Built(_) => format!("Last saved {ago}"),
+                        Entry::Failed(_) => format!("Last build failed {ago}"),
+                    }
+                }),
+            )
+        }
         Some(Shelf::Unread(Unread::Locked)) => {
             (TARGETS_SAVED.to_owned(), Some("Keyring locked".to_owned()))
         }
@@ -531,13 +615,12 @@ pub fn card(history: Option<&History>, now: i64) -> (String, Option<String>) {
 pub struct OpenedView {
     pub overline: String,
     pub title: String,
-    pub status: &'static str,
-    pub facts: Vec<(&'static str, String, bool)>,
+    pub facts: Vec<Fact>,
     /// Whether its output is still in the store, and saying so.
     pub store: (bool, &'static str),
 }
 
-pub fn opened(opened: &Opened, now: i64) -> OpenedView {
+pub fn opened(opened: &OpenedBuild, now: i64) -> OpenedView {
     let report = &opened.review.report;
     OpenedView {
         overline: format!("Saved build · {}", when(opened.built_at)),
@@ -546,12 +629,11 @@ pub fn opened(opened: &Opened, now: i64) -> OpenedView {
             report.target.name(),
             units::ago(now - opened.built_at)
         ),
-        status: "Read-only",
         facts: vec![
             ("Built", when(opened.built_at), false),
             ("Took", took(report), false),
             ("Outcome", outcome(opened.fate), false),
-            ("Revision", revision(report), true),
+            ("Revision", revision(report.revision.as_ref()), true),
             ("Compared with", compared(report, opened.generation), false),
             ("Output", output(report), true),
         ],

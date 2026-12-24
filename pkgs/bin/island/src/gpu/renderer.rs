@@ -124,6 +124,11 @@ struct Out {
     @location(7) @interpolate(flat) edges: vec4<f32>,
 }
 
+// An image between two places, which may lie between pixels.
+fn is_gliding(kind: f32) -> bool {
+    return kind > 1.125 && kind < 1.5;
+}
+
 // The bar, the menu hanging from it and the droplets splitting off it, drawn as one surface.
 fn is_merged(kind: f32) -> bool {
     return kind > 9.5 && kind < 14.5;
@@ -132,11 +137,16 @@ fn is_merged(kind: f32) -> bool {
 @vertex fn vs(v: In) -> Out {
     let at = vec2<f32>(f32(v.index & 1u), f32(v.index >> 1u));
     var rect = v.rect;
-    if (v.params.y > 0.5 && v.params.y < 1.5 && v.params.w == 0.0) {
+    if (v.params.y > 0.5 && v.params.y < 1.125 && v.params.w == 0.0) {
         let pixel = screen.pad.x;
         rect = vec4<f32>(ceil(v.rect.xy * pixel - 0.5) / pixel, v.rect.zw);
     }
     var quad = rect;
+    let glides = is_gliding(v.params.y);
+    if (glides) {
+        let one = 1.0 / screen.pad.x;
+        quad = vec4<f32>(rect.xy - one, rect.zw + 2.0 * one);
+    }
     if (is_merged(v.params.y)) {
         var reach = v.clip.y + 2.0;
         if (v.params.y > 12.5 && v.params.y < 13.5) {
@@ -159,6 +169,7 @@ fn is_merged(kind: f32) -> bool {
         quad = vec4<f32>(low, high - low);
     }
     var pos = quad.xy + at * quad.zw;
+    let share = select(at, (pos - rect.xy) / max(rect.zw, vec2<f32>(0.0001)), glides);
     if (v.params.w != 0.0 && !is_merged(v.params.y)) {
         let middle = v.rect.xy + v.rect.zw * 0.5;
         let arm = pos - middle;
@@ -170,7 +181,7 @@ fn is_merged(kind: f32) -> bool {
     let shown = pos + screen.shift;
     out.position = vec4<f32>(shown.x / screen.size.x * 2.0 - 1.0, 1.0 - shown.y / screen.size.y * 2.0, 0.0, 1.0);
     out.local = pos;
-    out.texel = v.uv.xy + at * v.uv.zw;
+    out.texel = v.uv.xy + share * v.uv.zw;
     out.rect = rect;
     out.uv = v.uv;
     out.color = v.color;
@@ -424,7 +435,20 @@ fn shade(v: Out) -> vec4<f32> {
         }
         return v.color * fade *clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
     } else if (kind < 1.5) {
-        let sampled = textureSampleLevel(atlas, nearest, v.texel, 0.0);
+        var sampled = vec4<f32>(0.0);
+        if (is_gliding(kind)) {
+            // Nothing past its own part of the atlas counts.
+            let size = vec2<f32>(textureDimensions(atlas));
+            let low = v.uv.xy * size;
+            let high = low + v.uv.zw * size;
+            let at = v.texel * size;
+            let held = clamp(at - low + 0.5, vec2<f32>(0.0), vec2<f32>(1.0))
+                * clamp(high - at + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+            let within = clamp(at, low + 0.5, high - 0.5) / size;
+            sampled = textureSampleLevel(atlas, blended, within, 0.0) * held.x * held.y;
+        } else {
+            sampled = textureSampleLevel(atlas, nearest, v.texel, 0.0);
+        }
         if (power < 0.5) {
             return v.color * ink(sampled.a, v.color);
         }
@@ -643,6 +667,8 @@ const FRAME_LATENCY: u32 = 3;
 
 pub const SHAPE: f32 = 0.0;
 pub const IMAGE: f32 = 1.0;
+/// An image on its way, drawn between pixels rather than on them.
+const GLIDING: f32 = 1.25;
 const SHADOW: f32 = 2.0;
 pub const RING: f32 = 3.0;
 const LINE: f32 = 4.0;
@@ -1048,6 +1074,34 @@ impl Sprite {
             self.uv[3] += x;
         }
         self
+    }
+
+    pub fn is_image(&self) -> bool {
+        self.params[1] == IMAGE || self.params[1] == GLIDING
+    }
+
+    /// An image drawn between pixels as it moves or grows.
+    pub fn gliding(mut self) -> Self {
+        if self.params[1] == IMAGE {
+            self.params[1] = GLIDING;
+        }
+        self
+    }
+
+    /// Moved to where it rests and `off` from there. An image rests on whole pixels, and glides
+    /// between them on its way, so it does not wait and hop as it slows down.
+    pub fn glided(self, rest: (f32, f32), off: (f32, f32), scale: f32) -> Self {
+        const STILL: f32 = 0.001;
+        let mut sprite = self.moved(rest.0, rest.1);
+        if off.0.abs() < STILL && off.1.abs() < STILL {
+            return sprite;
+        }
+        if sprite.params[1] == IMAGE && sprite.params[3] == 0.0 {
+            let whole = |value: f32| (value * scale - 0.5).ceil() / scale;
+            sprite.rect[0] = whole(sprite.rect[0]);
+            sprite.rect[1] = whole(sprite.rect[1]);
+        }
+        sprite.gliding().moved(off.0, off.1)
     }
 
     /// Fading out under `edges`, unless it already fades under those of something closer in.

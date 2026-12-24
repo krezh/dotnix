@@ -1,10 +1,16 @@
+use std::sync::Arc;
+
 use chrono::{Days, Local, NaiveTime};
 
 use super::*;
 use crate::{
     features::clock::{
+        about::About,
+        cadence::Cadence,
         events::When,
+        people::Reply,
         state::{Setting, Source},
+        testing::plain,
     },
     theme::{GREEN, PEACH},
 };
@@ -23,18 +29,7 @@ fn at(days: u64, hour: u32, minute: u32) -> i64 {
 }
 
 fn event(title: &str, from: i64, to: i64) -> Event {
-    Event {
-        calendar: 0,
-        key: title.to_owned(),
-        title: title.to_owned(),
-        location: None,
-        description: None,
-        link: None,
-        when: When::Span(from, to),
-        alarm: None,
-        tentative: false,
-        free: false,
-    }
+    plain(title, When::Span(from, to))
 }
 
 fn calendar() -> Calendar {
@@ -57,7 +52,8 @@ fn source(name: &str, color: &'static str) -> Source {
             fixed: false,
         },
         host: String::new(),
-        config: true,
+        about: None,
+        own: None,
         shown: Setting {
             value: true,
             fixed: false,
@@ -65,6 +61,7 @@ fn source(name: &str, color: &'static str) -> Source {
         synced: None,
         error: None,
         events: 0,
+        reminders: Setting::default(),
     }
 }
 
@@ -148,8 +145,7 @@ fn a_later_event_names_its_date() {
 fn whole_days_lead_and_rows_take_their_calendar_color() {
     let today = View::today();
     let mut review = event("Review", at(0, 14, 0), at(0, 15, 0));
-    review.location =
-        Some("\n  Room 3, Main Street 12, Springfield, Somewhere Far  \nFloor 2".to_owned());
+    review.location = Some("Room 3, Main Street 12, Springfield, Somewhere Far".to_owned());
     review.calendar = 1;
     let mut holiday = event("Holiday", 0, 0);
     holiday.when = When::Days(today, today);
@@ -166,9 +162,7 @@ fn whole_days_lead_and_rows_take_their_calendar_color() {
                 "14:00",
                 "Review",
                 None,
-                Some(
-                    "14:00 – 15:00 · Room 3, Main Street 12, Springfield, Somewhere Far · in 5h 0m"
-                )
+                Some("14:00 – 15:00 · Room 3 · in 5h 0m")
             ),
         ]
     );
@@ -177,6 +171,40 @@ fn whole_days_lead_and_rows_take_their_calendar_color() {
         .map(|row| row.color)
         .collect();
     assert_eq!(colors, [PEACH, GREEN]);
+}
+
+#[test]
+fn says_what_sets_events_apart_and_leaves_out_declined_ones() {
+    let today = View::today();
+    let mut review = event("Review", at(0, 14, 0), at(0, 15, 0));
+    review.reply = Some(Reply::Tentative);
+    review.about = Arc::new(About {
+        repeats: Some(Cadence::endless("Every week")),
+        ..About::default()
+    });
+    let mut gym = event("Gym", at(0, 13, 0), at(0, 13, 30));
+    gym.reply = Some(Reply::Declined);
+    let mut holiday = event("Holiday", 0, 0);
+    holiday.when = When::Days(today, today);
+    holiday.free = true;
+    let mut fair = holiday.clone();
+    fair.reply = Some(Reply::Declined);
+    let calendar = Calendar {
+        events: vec![gym, review, holiday, fair],
+        ..Calendar::default()
+    };
+    assert_eq!(
+        rows(&calendar, at(0, 9, 0)),
+        [
+            entry("All day", "Holiday", None, Some("Free")),
+            entry(
+                "14:00",
+                "Review",
+                None,
+                Some("14:00 – 15:00 · Tentative · Repeats · in 5h 0m")
+            ),
+        ]
+    );
 }
 
 #[test]

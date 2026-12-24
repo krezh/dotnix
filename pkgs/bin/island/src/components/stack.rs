@@ -79,6 +79,7 @@ fn place(y: f32, height: f32, opacity: f32) -> Place {
         opacity,
         from_bottom: false,
         drawn: None,
+        leaving: false,
     }
 }
 
@@ -101,12 +102,14 @@ fn peeks(peeks: &Peeks, bottom: f32) -> Vec<(Place, Block)> {
                 opacity: peeks.opacity * strength * peeks.out,
                 from_bottom: false,
                 drawn: Some(PEEK_DRAWN),
+                leaving: false,
             };
             y += height;
             let frame = FrameView {
                 id: format!("{}-peek-{index}", peeks.id).into(),
                 look: Look::Raised { urgent: false },
                 on_click: None,
+                on_hover: None,
                 on_dismiss: None,
                 countdown: None,
                 selected: false,
@@ -150,6 +153,7 @@ pub fn stack(stack: Stack) -> Block {
             opacity: footer.opacity,
             from_bottom: true,
             drawn: None,
+            leaving: false,
         };
         blocks.push((at, Block::note(footer.text)));
     }
@@ -169,6 +173,7 @@ pub fn stack(stack: Stack) -> Block {
         visible,
         still,
         rewind: None,
+        list: None,
         blocks,
     })
 }
@@ -216,6 +221,7 @@ pub fn across(left: Block, right: Block, at: f32, rightwards: bool) -> Block {
         // Its edges are the coming one's from the start, so they are there as it comes in.
         still: visible.unwrap_or(0.0) + coming_out_of_view,
         rewind,
+        list: None,
         blocks: left.blocks,
     })
 }
@@ -246,6 +252,7 @@ pub fn opening(list: Block, above: Vec<Block>, open: f32) -> Vec<Block> {
             opacity: open,
             from_bottom: false,
             drawn: Some(ABOVE_H),
+            leaving: false,
         };
         (at, block)
     });

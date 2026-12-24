@@ -61,7 +61,7 @@ use wayland_protocols::{
 
 use super::{
     cover::Cover,
-    island::{Cursor, Island, Look, PIXELS_PER_NOTCH},
+    island::{Cursor, Island, PIXELS_PER_NOTCH},
     laps::Laps,
     node::SEMIBOLD,
     paint::Painter,
@@ -71,14 +71,17 @@ use super::{
 use uuid::Uuid;
 
 use crate::{
-    bar, compositor,
-    config::Startup,
+    bar, before_sleep, compositor,
+    config::{Config, Startup},
     control::{Asked, Control, Reply, Report, Row},
     features::{self, AnyLocal, Arrivals, Features, Frontend},
     glyphs::Glyphs,
+    icons,
     key::{Key, Modifier},
+    logging,
     portrait::{self, Sitting},
     profile,
+    reload::Loaded,
     stage::{COLLAPSED_H, Grab, Panel, SURFACE_H, SURFACE_W, Stage, report},
     wm::Snapshot,
 };
@@ -139,8 +142,15 @@ struct App {
     /// The surface the compositor gave the keyboard, such as an island clicked into.
     keyboard_on: Option<wl_surface::WlSurface>,
     glyphs: Glyphs,
+    /// The glyphs being looked up, off the main thread.
+    resolving: Option<oneshot::Receiver<Glyphs>>,
     features: Rc<Features>,
+    /// What features started since the loop last looked send.
+    started: Arrivals,
     config: Startup,
+    loaded: Loaded,
+    /// Held while the screen locks before sleep.
+    before_sleep: Option<before_sleep::Guard>,
     workspaces: Option<Snapshot>,
     new_outputs: Vec<wl_output::WlOutput>,
     /// Names each feature that changed, while something follows what the bar shows.
@@ -170,22 +180,13 @@ impl App {
         layer.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.set_size(0, SURFACE_H as u32);
-        layer.set_exclusive_zone((self.config.top + COLLAPSED_H) as i32);
+        layer.set_exclusive_zone((self.config.look.top + COLLAPSED_H) as i32);
         let stage = Stage::new(
             self.config.layout.clone(),
             self.features.clone(),
             self.workspaces.clone(),
         );
-        let look = Look {
-            top: self.config.top,
-            corner: self.config.corner,
-            opacity: self.config.opacity,
-            shadow: self.config.shadow,
-            glow: self.config.glow,
-            border: self.config.border,
-            bubble: self.config.bubble,
-        };
-        let mut island = Island::new(stage, layer, output, scale as f32, look);
+        let mut island = Island::new(stage, layer, output, scale as f32, self.config.look);
         let surface = island.layer().wl_surface().clone();
         match (&self.viewporter, &self.fractional) {
             (Some(viewporter), Some(fractional)) => {
@@ -362,16 +363,20 @@ impl App {
     #[tracing::instrument(level = "trace", skip_all)]
     fn sync_screens(&mut self) {
         for island in &mut self.islands {
+            let height = self
+                .output_state
+                .info(&island.output)
+                .and_then(|info| info.logical_size)
+                .map(|(_, height)| height);
+            if let Some(height) = height {
+                island.set_screen_height(height as f32);
+            }
             let wanted = island.stand.wants_screen();
             if wanted == island.stand.asked {
                 continue;
             }
             if wanted {
-                let Some((_, height)) = self
-                    .output_state
-                    .info(&island.output)
-                    .and_then(|info| info.logical_size)
-                else {
+                let Some(height) = height else {
                     continue;
                 };
                 island.layer().set_size(0, height.max(1) as u32);
@@ -427,6 +432,97 @@ impl App {
         Ok(report::opened(name, view, island.stage.output(), open).into())
     }
 
+    /// Reads the config again and applies what can change while island runs; one that is wrong
+    /// changes nothing.
+    fn reload(&mut self) -> Result<Report, String> {
+        let config = self.loaded.source.load()?;
+        if let Some(level) = self.loaded.new_log_level(&config) {
+            logging::set(level).map_err(|error| format!("[log] level: {error}"))?;
+        }
+        self.apply(config);
+        info!("config reloaded");
+        Ok(report::reloaded())
+    }
+
+    /// Goes on with `config`, touching only what differs from the one in use.
+    fn apply(&mut self, config: Config) {
+        let changed = self.loaded.changed_features(&config);
+        let before = std::mem::replace(&mut self.loaded.config, config);
+        let config = &self.loaded.config;
+        let theme = &config.appearance.icon_theme;
+        let icons = *theme != before.appearance.icon_theme;
+        if icons {
+            icons::set_theme(theme);
+        }
+        if config.features.battery != before.features.battery {
+            self.features
+                .alert_batteries(config.features.battery.clone());
+        }
+        for name in &changed {
+            if let Some(feature) = self.features.get(name) {
+                feature.reload(config.features.settings.get(name));
+            }
+        }
+        let relaid = config.bar != before.bar;
+        self.config = Startup::new(config, self.config.look.top);
+        if icons {
+            self.resolve_glyphs();
+            for feature in self.features.iter() {
+                feature.icons_changed();
+            }
+        }
+        self.sync_before_sleep();
+        self.run_features();
+        for island in &mut self.islands {
+            if relaid {
+                island.set_layout(self.config.layout.clone());
+            }
+            island.set_look(self.config.look);
+        }
+    }
+
+    /// Starts the features the config needs that are not running yet and stops those it no longer
+    /// needs, and has live levels measured only while something shows them.
+    fn run_features(&mut self) {
+        let layout = &self.config.layout;
+        let fitted = features::fit(
+            &self.features,
+            |name| layout.shows(name),
+            &self.loaded.config.features.settings,
+        );
+        if let Some((features, sent)) = fitted {
+            self.features = Rc::new(features);
+            self.started.extend(sent);
+            for island in &mut self.islands {
+                island.stage.run_with(self.features.clone());
+            }
+            self.features.changed();
+        }
+        let glow = self.config.look.glow > 0.0;
+        for feature in self.features.iter() {
+            let live = feature.live_widgets();
+            let shown = live.iter().any(|widget| layout.shows(widget));
+            feature.want_live(shown || (glow && !live.is_empty()));
+        }
+    }
+
+    fn sync_before_sleep(&mut self) {
+        if !self.loaded.config.lock.before_sleep {
+            self.before_sleep = None;
+        } else if self.before_sleep.is_none() {
+            self.before_sleep = before_sleep::start();
+        }
+    }
+
+    fn resolve_glyphs(&mut self) {
+        let (sender, resolved) = oneshot::channel();
+        self.resolving = Some(resolved);
+        thread::spawn(move || {
+            let specs = [features::glyphs(), bar::GLYPHS.to_vec()].concat();
+            let _ = sender.send(Glyphs::resolve(&specs));
+        });
+    }
+
     #[tracing::instrument(level = "trace", skip_all)]
     fn answer(&mut self, asked: Asked) {
         let Asked { control, answer } = asked;
@@ -460,6 +556,7 @@ impl App {
                     feature.command(&args)
                 }),
             Control::Status => Ok(report::status(self.workspaces.as_ref(), &self.features).into()),
+            Control::Reload => self.reload().map(Reply::from),
             Control::Log(_) => Ok(Report::default().into()),
         };
         match reply {
@@ -980,7 +1077,8 @@ fn bind(
 
 /// Runs until the process ends.
 pub fn run(
-    config: Startup,
+    loaded: Loaded,
+    top: f32,
     mut controls: UnboundedReceiver<Asked>,
     mut workspaces: Option<UnboundedReceiver<Snapshot>>,
     (mut sittings, changes): (UnboundedReceiver<Sitting>, UnboundedSender<&'static str>),
@@ -1006,24 +1104,7 @@ pub fn run(
     let presentation: Option<WpPresentation> = globals.bind(&scale_handle, 1..=2, ()).ok();
     let mut scales = Scales::default();
 
-    let layout = config.layout.clone();
-    let (started, mut arrivals): (Features, Arrivals) = features::start(
-        |name| {
-            layout
-                .widgets()
-                .chain(layout.rim)
-                .any(|widget| widget.0 == name)
-        },
-        config.glow > 0.0,
-        &config.features,
-    );
-
-    let (sent_glyphs, mut resolved) = oneshot::channel();
-    thread::spawn(move || {
-        let specs = [features::glyphs(), bar::GLYPHS.to_vec()].concat();
-        let _ = sent_glyphs.send(Glyphs::resolve(&specs));
-    });
-
+    let config = Startup::new(&loaded.config, top);
     let mut app = App {
         registry_state: RegistryState::new(&globals),
         output_state: OutputState::new(&globals, &qh),
@@ -1054,21 +1135,29 @@ pub fn run(
         grabbed: None,
         keyboard_on: None,
         glyphs: Glyphs::default(),
-        features: Rc::new(started),
+        resolving: None,
+        features: Rc::default(),
+        started: Arrivals::new(),
         config,
+        loaded,
+        before_sleep: None,
         workspaces: None,
         new_outputs: Vec::new(),
         changes,
         followed: false,
     };
     bar::measure_labels(&mut |title, size| app.painter.line(title, size, SEMIBOLD, 1.0).width);
-    app.features.alert_batteries(app.config.battery.clone());
+    app.sync_before_sleep();
+    app.run_features();
+    app.resolve_glyphs();
+    app.features
+        .alert_batteries(app.loaded.config.features.battery.clone());
 
     let wake = Arc::new(Woken::new()?);
     let wake_fd = wake.fd()?;
     let waker = Waker::from(wake);
     let mut cx = Context::from_waker(&waker);
-    let mut glyphs_pending = true;
+    let mut arrivals = std::mem::take(&mut app.started);
 
     loop {
         let turn = tracing::trace_span!("turn").entered();
@@ -1088,7 +1177,7 @@ pub fn run(
         drain(&mut arrivals, &mut cx, |arrival| arrival(&mut app));
         if app.painter.receive(&mut cx) {
             for island in &mut app.islands {
-                island.pictures_arrived();
+                island.redraw();
             }
         }
         laps.lap("arrivals");
@@ -1104,12 +1193,18 @@ pub fn run(
         if let Some(snapshots) = &mut workspaces {
             drain(snapshots, &mut cx, |snapshot| app.set_workspaces(snapshot));
         }
-        if glyphs_pending && let Poll::Ready(glyphs) = Pin::new(&mut resolved).poll(&mut cx) {
-            glyphs_pending = false;
+        if !app.started.is_empty() {
+            arrivals.extend(std::mem::take(&mut app.started));
+            drain(&mut arrivals, &mut cx, |arrival| arrival(&mut app));
+        }
+        if let Some(resolving) = &mut app.resolving
+            && let Poll::Ready(glyphs) = Pin::new(resolving).poll(&mut cx)
+        {
+            app.resolving = None;
             if let Ok(glyphs) = glyphs {
                 app.glyphs = glyphs;
                 for island in &mut app.islands {
-                    island.forget_widgets();
+                    island.redraw();
                 }
             }
         }

@@ -361,6 +361,7 @@ fn offer_row(index: usize, offer: &Offer, worded: Option<&String>, p: &PanelCx<'
             id: format!("ai-chat-offer-{index}").into(),
             look: Look::Inset,
             on_click: Some(p.on_local::<Ai>(move |_, view| view.fill(question.clone()))),
+            on_hover: None,
             on_dismiss: None,
             countdown: None,
             selected: false,
@@ -398,7 +399,8 @@ fn backend_look(backend: Backend) -> (state::Source, u32, &'static str) {
 /// What an empty chat shows: the mark, what it is for, what is going on as questions to ask,
 /// ways to start, and the keys that are not obvious, rising in one after another.
 fn welcome(ai: &Ai, chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
-    let settings = &ai.settings.chat;
+    let settings = ai.settings.get();
+    let settings = &settings.chat;
     let windows = compositor::windows();
     let window = windows.first();
     let offers = context::offers(window, p.suggestions(), &settings.ignore_apps);
@@ -469,7 +471,10 @@ fn welcome(ai: &Ai, chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
             title: "Ask something quick".into(),
             ..Default::default()
         },
-        vec![Block::Staggered(parts)],
+        vec![Block::Staggered {
+            glides: false,
+            blocks: parts,
+        }],
     )]
 }
 
@@ -571,12 +576,14 @@ pub(in crate::features::ai) fn panel(
         text: typed(view, p).into(),
         placeholder: format!("Ask {name}…").into(),
         max_lines: INPUT_LINES,
+        slim: false,
         send_glyph: p.glyph("ai-send"),
         on_send: ready.then(|| p.on_local::<Ai>(keys::send)),
         busy: chat.busy,
         on_stop: chat.busy.then(|| p.call::<Ai>(Ai::chat_stop)),
         focused: true,
         on_focus: None,
+        ..Default::default()
     }));
     (buttons, blocks)
 }

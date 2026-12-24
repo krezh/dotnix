@@ -121,6 +121,43 @@ impl Stage {
         stage
     }
 
+    /// `features` run from now on: those started since get this island's own part, and the part
+    /// of any stopped goes.
+    pub fn run_with(&mut self, features: Rc<Features>) {
+        self.features = features.clone();
+        self.locals.retain(|(name, _)| features.get(name).is_some());
+        let monitor = monitor_of(self.workspaces.as_ref(), self.display);
+        for feature in features.iter() {
+            let name = feature.name();
+            if self.locals.iter().any(|(owner, _)| *owner == name) {
+                continue;
+            }
+            let here = IslandInfo {
+                monitor,
+                snapshot: self.workspaces.as_ref(),
+                panel_open: false,
+            };
+            self.locals.push((name, feature.new_local(&here)));
+        }
+    }
+
+    /// The bar holds what `layout` says from now on, and nothing is kept of the widgets it
+    /// leaves out, which are given back.
+    pub fn set_layout(&mut self, layout: Rc<config::Bar>) -> Vec<config::Widget> {
+        let before = std::mem::replace(&mut self.layout, layout);
+        let gone: Vec<config::Widget> = before
+            .widgets()
+            .filter(|widget| !self.layout.widgets.contains(widget))
+            .collect();
+        for config::Widget(name) in &gone {
+            self.droplets.remove(name);
+            self.perched.remove(name);
+            self.perches.forget(name);
+        }
+        self.sync_held();
+        gone
+    }
+
     pub fn hidden(&self) -> bool {
         self.mode == Mode::Collapsed
             && self.fullscreen

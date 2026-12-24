@@ -184,3 +184,15 @@ fn glazed_glass_always_shows_its_light_resting_in_the_middle() {
     assert_eq!(lit.uv[1], RECT[3] / 2.0);
     assert!(glass.is_settled());
 }
+
+#[test]
+fn on_a_row_that_moves_the_glass_moves_with_it() {
+    let mut glass = Glass::default();
+    rows(&mut glass, Some(1));
+    run(&mut glass, 1.0);
+    let moved = [ROW_A[0] + 12.0, ROW_A[1], ROW_A[2], ROW_A[3]];
+    glass.begin(Some((ROW_A[0] + 20.0, ROW_A[1] + 5.0)));
+    let lit = glass.lit(1, Some(LIST), row(moved), true, false);
+    glass.finish();
+    assert_eq!(lit.expect("still on the row").rect, moved);
+}

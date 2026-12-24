@@ -92,6 +92,8 @@ impl Earlier {
 pub enum Write {
     Record(Earlier),
     Forget(Vec<(i64, u32)>),
+    /// Drops those more than this many days old.
+    Age(u32),
 }
 
 /// Named by when it started; notification ids count afresh in each.
@@ -106,9 +108,13 @@ pub fn aged(received: SystemTime, days: u32) -> bool {
         .is_ok_and(|age| age > Duration::from_secs(u64::from(days) * 86_400))
 }
 
-fn read(db: &Connection, days: u32) -> rusqlite::Result<Vec<Earlier>> {
+fn drop_aged(db: &Connection, days: u32) -> rusqlite::Result<usize> {
     let cutoff = time::now() - i64::from(days) * 86_400;
-    db.execute("DELETE FROM history WHERE received < ?1", params![cutoff])?;
+    db.execute("DELETE FROM history WHERE received < ?1", params![cutoff])
+}
+
+fn read(db: &Connection, days: u32) -> rusqlite::Result<Vec<Earlier>> {
+    drop_aged(db, days)?;
     trim(db)?;
     let mut statement = db.prepare(
         "SELECT session, id, app, summary, body, critical, icon, received, lead, feature, origin, source, via, detail,
@@ -213,6 +219,9 @@ fn write(db: &mut Connection, write: Write) -> rusqlite::Result<()> {
             }
             transaction.commit()?;
         }
+        Write::Age(days) => {
+            drop_aged(db, days)?;
+        }
     }
     Ok(())
 }
@@ -253,7 +262,7 @@ impl Notifications {
                 ..notification.clone()
             },
         };
-        let days = self.history_days;
+        let days = self.settings.get().history_days;
         let _ = self.history.send(Write::Record(earlier.clone()));
         let origin = earlier.origin().cloned();
         self.change(|store| {

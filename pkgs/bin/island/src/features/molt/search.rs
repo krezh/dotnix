@@ -9,7 +9,7 @@ use molt_core::search::{
 
 use super::{
     inputs::{body_h, row},
-    parts::{frame, views},
+    parts::{frame, lead, views},
     runtime::Molt,
     state::Updates,
     view::{Focus, Screen, View},
@@ -23,14 +23,13 @@ use crate::{
     features::PanelCx,
     launch,
     panel::{
-        Block, Chip, EmptyView, Filters, HeaderLead, IconButton, Item, Mark, RowIcon, RowLead,
-        SearchRow, SearchView, TabLabel, Views, on,
+        Block, Chip, EmptyView, Filters, IconButton, Item, RowIcon, RowLead, SearchRow, SearchView,
+        TabLabel, Views, on,
     },
     theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY2, PEACH, SAPPHIRE, SUBTEXT1},
     ui::HEADING_SIZE,
 };
 
-const LEAD: f32 = 36.0;
 const LIST_W: f32 = 470.0;
 /// The field, the categories and the space under them, over the list.
 const OVER_LIST: f32 = 34.0 + 10.0 + 40.0 + 10.0;
@@ -189,19 +188,13 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
     };
     let shown = present::view(screen);
     let header = views(
-        Some(HeaderLead {
-            mark: p
-                .glyph("molt-search")
-                .map_or(Mark::Letter("S".into(), SAPPHIRE), |path| {
-                    Mark::Glyph(path, SAPPHIRE)
-                }),
-            size: LEAD,
-            overline: shown.subtitle.into(),
-            title: shown.title.into(),
-            title_color: None,
-            on_click: None,
-            on_point: None,
-        }),
+        Some(lead(
+            p,
+            ("molt-search", "S"),
+            SAPPHIRE,
+            shown.subtitle,
+            shown.title,
+        )),
         Some(back),
         p,
     );

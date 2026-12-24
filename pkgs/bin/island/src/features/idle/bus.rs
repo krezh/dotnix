@@ -96,9 +96,43 @@ impl ScreenSaver {
 
 /// Keeps the connection for as long as it answers.
 pub struct Served {
-    pub connection: Connection,
+    connection: Connection,
     /// Why apps asking are not heard yet, such as another program answering them.
     pub unheard: Option<String>,
+}
+
+impl Served {
+    /// Takes the name apps ask at.
+    pub fn answer(&mut self) {
+        let reply = block_on(
+            self.connection
+                .request_name_with_flags(NAME, RequestNameFlags::REPLACE_EXISTING),
+        );
+        self.unheard = match reply {
+            Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
+                info!(
+                    name = NAME,
+                    "answering apps that ask the screen to stay awake"
+                );
+                None
+            }
+            Ok(_) => Some(format!(
+                "another program answers {NAME}, so island takes over once that one stops"
+            )),
+            Err(error) => Some(format!("cannot request {NAME}: {error}")),
+        };
+        if let Some(unheard) = &self.unheard {
+            warn!("{unheard}");
+        }
+    }
+
+    /// Leaves the name to whichever program wants it.
+    pub fn stop_answering(&mut self) {
+        self.unheard = None;
+        if let Err(error) = block_on(self.connection.release_name(NAME)) {
+            warn!("cannot release {NAME}: {error}");
+        }
+    }
 }
 
 fn file() -> Option<PathBuf> {
@@ -174,26 +208,10 @@ pub fn serve(heard: Sender<Heard>) -> Result<Served, String> {
     if let Err(error) = follow_leaving(&connection, shared) {
         warn!("cannot hear apps leave, so what they asked may outlast them: {error}");
     }
-    let reply =
-        block_on(connection.request_name_with_flags(NAME, RequestNameFlags::REPLACE_EXISTING));
-    let unheard = match reply {
-        Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
-            info!(
-                name = NAME,
-                "answering apps that ask the screen to stay awake"
-            );
-            None
-        }
-        Ok(_) => Some(format!(
-            "another program answers {NAME}, so island takes over once that one stops"
-        )),
-        Err(error) => Some(format!("cannot request {NAME}: {error}")),
-    };
-    if let Some(unheard) = &unheard {
-        warn!("{unheard}");
-    }
-    Ok(Served {
+    let mut served = Served {
         connection,
-        unheard,
-    })
+        unheard: None,
+    };
+    served.answer();
+    Ok(served)
 }

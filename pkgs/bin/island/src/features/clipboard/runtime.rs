@@ -4,7 +4,7 @@ use tracing::error;
 
 use super::{settings::Settings, state::State, watch};
 use crate::{
-    features::Feed,
+    features::{Current, Feed},
     wake::{self, Waker},
 };
 
@@ -21,6 +21,8 @@ pub(super) enum Request {
     },
     /// Keeps what is pinned.
     Clear,
+    /// The settings changed, so fewer may be kept.
+    Reloaded,
 }
 
 #[derive(Clone)]
@@ -28,9 +30,15 @@ pub struct Clipboard {
     requests: Sender<Request>,
     /// The worker waits on Wayland, so requests must wake it.
     wake: Option<Waker>,
+    settings: Current<Settings>,
 }
 
 impl Clipboard {
+    pub(super) fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
+        self.request(Request::Reloaded);
+    }
+
     pub(super) fn request(&self, request: Request) {
         if self.requests.send(request).is_ok()
             && let Some(wake) = &self.wake
@@ -41,12 +49,13 @@ impl Clipboard {
 }
 
 pub(super) fn start(feed: Feed<State>) -> Clipboard {
-    let settings: Settings = feed.settings();
+    let settings: Current<Settings> = feed.current();
+    let latest = settings.clone();
     let (requests, incoming) = mpsc::channel();
     let wake = match wake::pair() {
         Ok((waker, woken)) => {
             let own = waker.clone();
-            feed.supervise(move |feed| watch::run(feed, &incoming, (&woken, &own), &settings));
+            feed.supervise(move |feed| watch::run(feed, &incoming, (&woken, &own), &latest));
             Some(waker)
         }
         Err(error) => {
@@ -54,5 +63,9 @@ pub(super) fn start(feed: Feed<State>) -> Clipboard {
             None
         }
     };
-    Clipboard { requests, wake }
+    Clipboard {
+        requests,
+        wake,
+        settings,
+    }
 }

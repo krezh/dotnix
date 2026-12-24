@@ -23,6 +23,18 @@ impl Feature for Tray {
     fn check_settings(settings: &toml::Value) -> Result<(), String> {
         settings::check(settings)
     }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        if let Some(client) = &self.client {
+            client.reload(settings);
+        }
+    }
+
+    fn icons_changed(&self) {
+        if let Some(client) = &self.client {
+            client.reload_icons();
+        }
+    }
 }
 
 impl Surface for Tray {

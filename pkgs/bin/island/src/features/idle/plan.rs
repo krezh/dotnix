@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::{state::Awake, step::Step};
+use super::{settings::Settings, state::Awake, step::Step};
 
 /// What happened.
 #[derive(Debug, PartialEq)]
@@ -24,6 +24,7 @@ pub enum Heard {
     LockAsked,
     /// The machine woke from sleep.
     Woke,
+    Settings(Settings),
 }
 
 /// What to do about it.
@@ -42,6 +43,8 @@ pub enum Do {
 }
 
 pub struct Plan {
+    /// Whether going idle is minded at all; what keeps it awake is known either way.
+    minding: bool,
     steps: Vec<(Step, Duration)>,
     apps: Vec<Awake>,
     system: Vec<Awake>,
@@ -52,6 +55,7 @@ pub struct Plan {
 impl Plan {
     pub fn new(steps: Vec<(Step, Duration)>) -> Self {
         Self {
+            minding: true,
             steps,
             apps: Vec::new(),
             system: Vec::new(),
@@ -61,11 +65,15 @@ impl Plan {
     }
 
     pub fn start(&self) -> Vec<Do> {
-        if self.kept_awake() {
-            Vec::new()
-        } else {
+        if self.waits() {
             vec![Do::Arm(self.steps.clone())]
+        } else {
+            Vec::new()
         }
+    }
+
+    fn waits(&self) -> bool {
+        self.minding && !self.kept_awake()
     }
 
     pub fn kept_awake(&self) -> bool {
@@ -83,7 +91,7 @@ impl Plan {
 
     pub fn hear(&mut self, heard: Heard) -> Vec<Do> {
         match heard {
-            Heard::Idled(_) if self.kept_awake() => Vec::new(),
+            Heard::Idled(_) if !self.waits() => Vec::new(),
             Heard::Idled(Step::ScreensOff) => {
                 self.screens_off = true;
                 vec![Do::Take(Step::ScreensOff), Do::WatchTouch]
@@ -91,21 +99,34 @@ impl Plan {
             Heard::Idled(step) => vec![Do::Take(step)],
             Heard::Resumed(_) | Heard::Touched => self.screens_on(),
             Heard::Apps(apps) => {
-                let was = self.kept_awake();
+                let was = self.waits();
                 self.apps = apps;
                 self.rearm(was)
             }
             Heard::System(system) => {
-                let was = self.kept_awake();
+                let was = self.waits();
                 self.system = system;
                 self.rearm(was)
             }
             Heard::Island(island) => {
-                let was = self.kept_awake();
+                let was = self.waits();
                 self.island = island;
                 self.rearm(was)
             }
-            Heard::LockAsked => vec![Do::Lock],
+            Heard::Settings(settings) => {
+                let was = self.waits();
+                self.minding = settings.enable;
+                let steps = settings.steps();
+                if was && self.minding && steps != self.steps {
+                    self.steps = steps;
+                    return self.start();
+                }
+                self.steps = steps;
+                self.rearm(was)
+            }
+            Heard::LockAsked if self.minding => vec![Do::Lock],
+            Heard::LockAsked => Vec::new(),
+            Heard::Woke if !self.minding => self.screens_on(),
             Heard::Woke => {
                 self.screens_off = false;
                 vec![Do::ScreensOn]
@@ -124,9 +145,9 @@ impl Plan {
     /// Waits afresh once nothing keeps the screen awake any more, so a video that just ended does
     /// not leave the screen to go dark at once; and waits for nothing while something does.
     fn rearm(&self, was: bool) -> Vec<Do> {
-        match (was, self.kept_awake()) {
-            (true, false) => vec![Do::Arm(self.steps.clone())],
-            (false, true) => vec![Do::Disarm],
+        match (was, self.waits()) {
+            (false, true) => vec![Do::Arm(self.steps.clone())],
+            (true, false) => vec![Do::Disarm],
             _ => Vec::new(),
         }
     }

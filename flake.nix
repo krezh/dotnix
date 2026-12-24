@@ -122,10 +122,17 @@
       flake = false;
     };
 
+    ardia = {
+      url = "github:ardia-browser/ardia";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     helium = {
       url = "github:cjavad/nixpille-helium";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    ladybird.url = "github:Tokor0/ladybird-flake";
 
     steam-config-nix = {
       url = "github:different-name/steam-config-nix";

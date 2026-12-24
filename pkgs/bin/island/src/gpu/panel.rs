@@ -9,7 +9,7 @@ use std::{
 
 use super::{
     depth::Depth,
-    renderer::{IMAGE, NO_CLIP, RING, SHAPE, Sprite, inside, overlap},
+    renderer::{NO_CLIP, RING, SHAPE, Sprite, inside, overlap},
     widget::tinted,
 };
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
         card,
         chart::{BASELINE_ALPHA, FILL_ALPHA, LINE, Phase, Series, history_points},
         energy,
+        figures::{self, Figures},
         marquee::{FADE as MARQUEE_FADE, GAP as MARQUEE_GAP, SPEED as MARQUEE_SPEED},
         motion::{MORPH, stagger},
         popover::{cover, opener_shown, rows_shown},
@@ -94,8 +95,13 @@ fn intersection(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
 
 /// `sprite` moved and scaled by `by` so what was at `from`'s top left is at `to`'s.
 fn carried(sprite: Sprite, from: [f32; 4], to: [f32; 4], by: f32) -> Sprite {
-    super::stand::folded(sprite.moved(-from[0], -from[1]), (0.0, 0.0), (by, by), 0.0)
-        .moved(to[0], to[1])
+    let sprite = super::stand::folded(sprite.moved(-from[0], -from[1]), (0.0, 0.0), (by, by), 0.0)
+        .moved(to[0], to[1]);
+    if (by - 1.0).abs() < 0.0001 {
+        sprite
+    } else {
+        sprite.gliding()
+    }
 }
 
 /// A view growing out of a part of the one it replaces, or shrinking back into it, as a camera
@@ -154,7 +160,13 @@ pub fn grow_sprites(built: &Built, shown: [f32; 4], own: &mut [Sprite]) {
         shown[3] - whole[1] - inset,
     ];
     let target = intersection(whole, room).unwrap_or(whole);
-    let room_clip = [shown[0], shown[1], shown[0] + shown[2], shown[1] + shown[3]];
+    // Under a page's tabs, which stay, nothing passes out over them.
+    let top = if whole[1] > inset + 0.5 {
+        shown[1] + whole[1]
+    } else {
+        shown[1]
+    };
+    let room_clip = [shown[0], top, shown[0] + shown[2], shown[1] + shown[3]];
     let full = (target[2] / part[2].max(1.0)).max(1.0);
     let even = if full > 1.001 {
         (full.powf(open) - 1.0) / (full - 1.0)
@@ -216,6 +228,18 @@ pub fn grow_sprites(built: &Built, shown: [f32; 4], own: &mut [Sprite]) {
     }
 }
 
+/// Whether what `rise` holds was already there before the growing, so it does not come in again: it
+/// is in the view left behind, or in the one gone back to.
+pub fn stays(built: &Built, rise: &Rise) -> bool {
+    built.grow.as_ref().is_some_and(|(grow, _)| {
+        grow.back
+            || built
+                .anchored
+                .get(GROW_LEAVING)
+                .is_some_and(|&(from, to)| from <= rise.from && rise.to <= to)
+    })
+}
+
 /// Takes down by `stretch` those of `sprites` in `rect`, a scrolling area pulled past its end.
 pub fn pulled_along(sprites: &mut [Sprite], rect: [f32; 4], stretch: f32) {
     for sprite in sprites {
@@ -262,8 +286,9 @@ pub struct Hit {
     pub to: usize,
     /// What its words turn to under the pointer, and which sprites they are.
     pub lit: Option<([f32; 4], Vec<(usize, usize)>)>,
-    /// The list its hover slides along, by the node holding it.
-    pub list: Option<u64>,
+    /// The list its hover slides along, by the node holding it, and its own node there, which it
+    /// keeps as it moves.
+    pub list: Option<(u64, u64)>,
 }
 
 /// Sprites that show only while the pointer is in `group`'s rect.
@@ -351,16 +376,48 @@ pub struct Slot {
     pub to_w: f32,
 }
 
-/// Text turning into its new value: what the two share stays and the rest turns in place, one
-/// character after another. Laid out once, at the left of the text.
-pub struct MorphText {
-    pub rect: [f32; 4],
-    /// Where in `rect` it sits as its width changes: 0 at the start, 1 at the end.
-    pub align: f32,
+/// What two texts share stays and the rest turns in place, one character after another. Laid out
+/// once, at the left of the text.
+pub struct Fading {
     pub since: Instant,
     pub start: (Vec<Sprite>, f32),
     pub slots: Vec<Slot>,
     pub end: Vec<Sprite>,
+}
+
+/// A text at rest, by its characters: what draws each, and how far along each starts.
+pub struct Laid {
+    pub text: SharedString,
+    pub sprites: Vec<Vec<Sprite>>,
+    pub starts: Vec<f32>,
+}
+
+impl Laid {
+    fn start(&self, at: usize) -> f32 {
+        self.starts[at.min(self.starts.len() - 1)]
+    }
+}
+
+pub struct Turning {
+    pub figures: Figures,
+    /// Each text it turns between, where it rests.
+    pub laid: Vec<Laid>,
+    /// The size of its words.
+    pub size: f32,
+    pub scale: f32,
+}
+
+pub enum Change {
+    Fading(Fading),
+    Turning(Turning),
+}
+
+/// Text turning into its new value.
+pub struct MorphText {
+    pub rect: [f32; 4],
+    /// Where in `rect` it sits as its width changes: 0 at the start, 1 at the end.
+    pub align: f32,
+    pub change: Change,
     /// As it is once done, in place.
     pub rest: Vec<Sprite>,
     pub clip: Option<[f32; 4]>,
@@ -369,29 +426,59 @@ pub struct MorphText {
 
 impl MorphText {
     pub fn is_running(&self) -> bool {
-        self.since.elapsed() < MORPH
+        match &self.change {
+            Change::Fading(fading) => fading.since.elapsed() < MORPH,
+            Change::Turning(turning) => turning.figures.turning(Instant::now()),
+        }
+    }
+}
+
+/// What a text is on its way from.
+#[derive(Clone)]
+pub enum Before {
+    Words(SharedString, Instant),
+    Figures(Figures),
+}
+
+impl Before {
+    fn running(&self, now: Instant) -> bool {
+        match self {
+            Self::Words(_, since) => now.duration_since(*since) < MORPH,
+            Self::Figures(figures) => figures.turning(now),
+        }
     }
 }
 
 /// What was last shown at a place in a panel, for morphing from.
 pub struct Shown {
     pub text: SharedString,
-    pub from: Option<(SharedString, Instant)>,
+    pub from: Option<Before>,
     pub changed: Option<Instant>,
 }
 
 /// What a place shows now that it shows `text`, having shown `prior`. A change while the last is
-/// still morphing shows at once, so text changing all the time keeps up.
+/// still morphing shows at once, so text changing all the time keeps up; figures carry on instead.
 pub fn noted(prior: Option<&Shown>, text: &SharedString) -> Shown {
     let now = Instant::now();
     let running = |since: &Instant| now.duration_since(*since) < MORPH;
     let (from, changed) = match prior {
+        Some(prior) if prior.text != *text && figures::turns(&prior.text, text) => {
+            let mut turned = match &prior.from {
+                Some(Before::Figures(figures)) => figures.clone(),
+                _ => Figures::new(prior.text.clone()),
+            };
+            turned.turn(text, figures::rises(&prior.text, text), now);
+            (Some(Before::Figures(turned)), Some(now))
+        }
         Some(prior) if prior.text != *text => {
             let busy = prior.changed.as_ref().is_some_and(running);
-            ((!busy).then(|| (prior.text.clone(), now)), Some(now))
+            (
+                (!busy).then(|| Before::Words(prior.text.clone(), now)),
+                Some(now),
+            )
         }
         Some(prior) => (
-            prior.from.clone().filter(|(_, since)| running(since)),
+            prior.from.clone().filter(|from| from.running(now)),
             prior.changed,
         ),
         None => (None, None),
@@ -403,6 +490,34 @@ pub fn noted(prior: Option<&Shown>, text: &SharedString) -> Shown {
     }
 }
 
+/// Figures on their way, `now`.
+pub fn turning_sprites(turning: &Turning, now: Instant, out: &mut Vec<Sprite>) {
+    let laid = |text: &str| turning.laid.iter().find(|laid| laid.text == text);
+    let places = turning.figures.places(now, |text, at| {
+        laid(text).map_or(0.0, |laid| laid.start(at))
+    });
+    for piece in turning.figures.pieces(now) {
+        let Some(laid) = laid(&piece.text) else {
+            continue;
+        };
+        let off = (
+            places[piece.cell] - laid.start(piece.at),
+            piece.off * turning.size,
+        );
+        out.extend(
+            laid.sprites
+                .get(piece.at)
+                .into_iter()
+                .flatten()
+                .map(|sprite| {
+                    sprite
+                        .glided((0.0, 0.0), off, turning.scale)
+                        .faded(piece.strength)
+                }),
+        );
+    }
+}
+
 pub fn morph_sprites(morph: &MorphText, out: &mut Vec<Sprite>) {
     let shown = |sprite: &Sprite, x: f32, fade: f32| {
         sprite
@@ -410,21 +525,32 @@ pub fn morph_sprites(morph: &MorphText, out: &mut Vec<Sprite>) {
             .faded(fade * morph.fade)
             .within_any(morph.clip)
     };
-    let progress = morph.since.elapsed().as_secs_f32() / MORPH.as_secs_f32();
-    if progress >= 1.0 {
+    if !morph.is_running() {
         out.extend(morph.rest.iter().map(|sprite| shown(sprite, 0.0, 1.0)));
         return;
     }
-    let count = morph.slots.len();
+    let fading = match &morph.change {
+        Change::Fading(fading) => fading,
+        Change::Turning(turning) => {
+            let first = out.len();
+            turning_sprites(turning, Instant::now(), out);
+            for sprite in &mut out[first..] {
+                *sprite = shown(sprite, 0.0, 1.0);
+            }
+            return;
+        }
+    };
+    let progress = fading.since.elapsed().as_secs_f32() / MORPH.as_secs_f32();
+    let count = fading.slots.len();
     let turned: Vec<f32> = (0..count)
         .map(|index| smoothstep(stagger(progress, index, count)))
         .collect();
     let width = |slot: &Slot, turned: f32| slot.from_w + (slot.to_w - slot.from_w) * turned;
-    let end_w = morph.end.last().map_or(0.0, |last| {
-        last.rect[0] + last.rect[2] - morph.end.first().map_or(0.0, |first| first.rect[0])
+    let end_w = fading.end.last().map_or(0.0, |last| {
+        last.rect[0] + last.rect[2] - fading.end.first().map_or(0.0, |first| first.rect[0])
     });
-    let total = morph.start.1
-        + morph
+    let total = fading.start.1
+        + fading
             .slots
             .iter()
             .zip(&turned)
@@ -433,9 +559,9 @@ pub fn morph_sprites(morph: &MorphText, out: &mut Vec<Sprite>) {
         + end_w;
     let [x, y, room, h] = morph.rect;
     let left = (x + morph.align * (room - total)).round();
-    out.extend(morph.start.0.iter().map(|sprite| shown(sprite, left, 1.0)));
-    let mut at = left + morph.start.1;
-    for (slot, turned) in morph.slots.iter().zip(&turned) {
+    out.extend(fading.start.0.iter().map(|sprite| shown(sprite, left, 1.0)));
+    let mut at = left + fading.start.1;
+    for (slot, turned) in fading.slots.iter().zip(&turned) {
         let wide = width(slot, *turned);
         let cell = [at, y, at + wide, y + h];
         let place = at.round();
@@ -452,11 +578,23 @@ pub fn morph_sprites(morph: &MorphText, out: &mut Vec<Sprite>) {
         at += wide;
     }
     out.extend(
-        morph
+        fading
             .end
             .iter()
             .map(|sprite| shown(sprite, at.round(), 1.0)),
     );
+}
+
+/// What runs a beam round it.
+pub struct Beamed {
+    pub key: u64,
+    pub busy: bool,
+    pub rect: [f32; 4],
+    pub radius: f32,
+    /// What it is seen through.
+    pub clip: Option<[f32; 4]>,
+    /// The opacity of what it is in.
+    pub fade: f32,
 }
 
 /// A border that moves while something is busy, kept across frames.
@@ -698,6 +836,9 @@ pub enum Easing {
     Shift { x: f32, y: f32 },
     /// Moved across as a share of what holds it; becomes a [`Easing::Shift`] when painted.
     Along,
+    /// Gliding across as what comes before it in the same row changes width; becomes a
+    /// [`Easing::Shift`] when painted.
+    Beside,
     /// Faded to this strength.
     Strength,
     /// Turned this far, for pictures.
@@ -743,7 +884,7 @@ fn stretched(sprite: &mut Sprite, left: f32, reach: f32, moved: f32, scale: f32)
 }
 
 /// Shows `value` of `ease` on the sprites it covers.
-pub fn ease_sprites(ease: &Ease, value: f32, sprites: &mut [Sprite]) {
+pub fn ease_sprites(ease: &Ease, value: f32, scale: f32, sprites: &mut [Sprite]) {
     let Some(first) = sprites.first().copied() else {
         return;
     };
@@ -760,30 +901,24 @@ pub fn ease_sprites(ease: &Ease, value: f32, sprites: &mut [Sprite]) {
         }
         Easing::Shift { x, y } => {
             for sprite in sprites {
-                *sprite = sprite.moved(off * x, off * y);
+                *sprite = sprite.glided((0.0, 0.0), (off * x, off * y), scale);
             }
         }
-        Easing::Along => {}
+        Easing::Along | Easing::Beside => {}
         Easing::Strength => {
             for sprite in sprites {
                 *sprite = sprite.faded(value.clamp(0.0, 1.0));
             }
         }
         Easing::Turn => {
-            for sprite in sprites
-                .iter_mut()
-                .filter(|sprite| sprite.params[1] == IMAGE)
-            {
+            for sprite in sprites.iter_mut().filter(|sprite| sprite.is_image()) {
                 sprite.params[3] = value;
             }
         }
         Easing::Pop { dip } => {
             let lit = value.clamp(0.0, 1.0);
             let size = 1.0 - (1.0 - dip) * 4.0 * lit * (1.0 - lit);
-            for sprite in sprites
-                .iter_mut()
-                .filter(|sprite| sprite.params[1] == IMAGE)
-            {
+            for sprite in sprites.iter_mut().filter(|sprite| sprite.is_image()) {
                 let [x, y, w, h] = sprite.rect;
                 sprite.rect = [
                     x + w * (1.0 - size) / 2.0,
@@ -924,9 +1059,7 @@ pub struct Built {
     /// What each place shows now, for the next time it is built.
     pub texts: HashMap<u64, Shown>,
     pub surfaces: Vec<Surface>,
-    /// What runs a beam round it, by name: whether it is busy, where, how round its corners are,
-    /// and what it is seen through.
-    pub beams: Vec<(u64, bool, [f32; 4], f32, Option<[f32; 4]>)>,
+    pub beams: Vec<Beamed>,
     /// The sprites of each anchored part.
     pub anchored: HashMap<SharedString, (usize, usize)>,
     /// Sprites from here on are drawn by the surfaces, over everything, past the island's edge.

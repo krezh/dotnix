@@ -1,7 +1,7 @@
 use chrono::{Local, NaiveDate, TimeZone};
 
 use super::*;
-use crate::features::clock::events::When;
+use crate::features::clock::{events::When, testing::plain};
 
 fn at(day: u32, hour: u32, minute: u32) -> i64 {
     Local
@@ -12,18 +12,7 @@ fn at(day: u32, hour: u32, minute: u32) -> i64 {
 }
 
 fn event(when: When) -> Event {
-    Event {
-        calendar: 0,
-        key: String::new(),
-        title: String::new(),
-        location: None,
-        description: None,
-        link: None,
-        when,
-        alarm: None,
-        tentative: false,
-        free: false,
-    }
+    plain("", when)
 }
 
 #[test]
@@ -67,6 +56,12 @@ fn how_soon() {
 }
 
 #[test]
+fn leads_drop_what_is_zero() {
+    assert_eq!([10, 60, 90].map(lead), ["10m", "1h", "1h 30m"]);
+    assert_eq!([1_440, 2_160].map(lead), ["1d", "1d 12h"]);
+}
+
+#[test]
 fn days_near_today() {
     let today = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
     assert_eq!(near(today.succ_opt().unwrap(), today), Some("Tomorrow"));
@@ -87,4 +82,30 @@ fn days_name_their_date_past_tomorrow() {
         day(today + chrono::Duration::days(40), today),
         "Saturday 9 January 2027"
     );
+}
+
+#[test]
+fn dated_names_the_year_only_far_away() {
+    let day = |year| NaiveDate::from_ymd_opt(year, 11, 25).unwrap();
+    let event = |from, to| crate::features::clock::testing::plain("Trip", When::Days(from, to));
+    assert_eq!(
+        dated(&event(day(2026), day(2026)), day(2026)),
+        "Wed 25 Nov, all day"
+    );
+    assert_eq!(
+        dated(&event(day(2026), day(2026)), day(2025)),
+        "Wed 25 Nov 2026, all day"
+    );
+    let next = day(2026).succ_opt().unwrap();
+    assert_eq!(
+        dated(&event(day(2026), next), day(2026)),
+        "Wed 25 Nov – Thu 26 Nov"
+    );
+}
+
+#[test]
+fn every_says_how_often() {
+    assert_eq!(every(900), "15 minutes");
+    assert_eq!(every(3_600), "hour");
+    assert_eq!(every(21_600), "6 hours");
 }

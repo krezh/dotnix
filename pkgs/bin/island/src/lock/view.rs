@@ -784,7 +784,7 @@ impl View {
                 let mut show = |spot, shade| {
                     let style = (size, bar_weight);
                     if time {
-                        shared.clock.draw(style, p, spot, shade, (k, now), pen);
+                        shared.clock.draw(style, p, spot, shade, now, pen);
                     } else {
                         shared.clock.draw_date(style, p, spot, shade, pen);
                     }

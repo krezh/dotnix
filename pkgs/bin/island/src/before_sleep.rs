@@ -11,14 +11,17 @@ use std::{
 
 use futures::{
     StreamExt,
-    channel::mpsc::{UnboundedSender, unbounded},
+    channel::{
+        mpsc::{UnboundedSender, unbounded},
+        oneshot,
+    },
     stream,
 };
 use tracing::{debug, info, warn};
 use zbus::{Connection, block_on};
 
 use crate::{
-    lock,
+    lock, profile,
     resume::{hold_sleep, sleeps},
     supervisor::{self, Ended},
 };
@@ -28,6 +31,8 @@ enum Event {
     Sleep(bool),
     /// The lock started for this sleep is safe, or ended.
     Safe(u64),
+    /// Its [`Guard`] is gone.
+    Dropped,
 }
 
 const WHY: &str = "Locks the screen";
@@ -61,11 +66,13 @@ fn lock_screen(sleep: u64, safe: UnboundedSender<Event>) {
     });
 }
 
-async fn follow() -> zbus::Result<()> {
+/// Returns once the other end of `dropped` is gone, letting go of the hold.
+async fn follow(dropped: &mut oneshot::Receiver<()>) -> zbus::Result<()> {
     let connection = Connection::system().await?;
     let sleeps = sleeps(&connection).await?.map(Event::Sleep);
     let (said, safe) = unbounded();
-    let mut events = stream::select(Box::pin(sleeps), safe);
+    let dropped = stream::once(dropped).map(|_| Event::Dropped);
+    let mut events = stream::select(stream::select(Box::pin(sleeps), safe), Box::pin(dropped));
     let mut held = Some(hold_sleep(&connection, WHY).await?);
     let mut sleep = 0_u64;
     let mut sleeping = false;
@@ -86,17 +93,39 @@ async fn follow() -> zbus::Result<()> {
                 held = None;
             }
             Event::Safe(_) => {}
+            Event::Dropped => return Ok(()),
         }
     }
     Ok(())
 }
 
-pub fn start() {
-    let started = supervisor::supervise("before-sleep", || match block_on(follow()) {
-        Ok(()) => Ended::Lost,
-        Err(error) => Ended::Failed(format!("cannot lock before sleep: {error}")),
+/// Locks the screen before each sleep until dropped.
+pub struct Guard {
+    _held: oneshot::Sender<()>,
+}
+
+/// None in a preview, which leaves it to the real island.
+pub fn start() -> Option<Guard> {
+    if profile::preview() {
+        return None;
+    }
+    let (held, mut dropped) = oneshot::channel();
+    let started = supervisor::supervise("before-sleep", move || {
+        let gone = |dropped: &mut oneshot::Receiver<()>| dropped.try_recv().is_err();
+        if gone(&mut dropped) {
+            return Ended::Unwanted;
+        }
+        match block_on(follow(&mut dropped)) {
+            _ if gone(&mut dropped) => Ended::Unwanted,
+            Ok(()) => Ended::Lost,
+            Err(error) => Ended::Failed(format!("cannot lock before sleep: {error}")),
+        }
     });
-    if let Err(error) = started {
-        warn!("the screen will not lock before sleep: {error}");
+    match started {
+        Ok(()) => Some(Guard { _held: held }),
+        Err(error) => {
+            warn!("the screen will not lock before sleep: {error}");
+            None
+        }
     }
 }

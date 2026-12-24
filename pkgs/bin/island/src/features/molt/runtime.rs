@@ -18,6 +18,7 @@ use std::{
 use molt_core::{
     build::{
         Target,
+        failure::Failure,
         flow::{self as build, AfterBuild},
     },
     cleanup::flow as cleanup,
@@ -47,6 +48,7 @@ use crate::{
     features::Feed,
     key::Key,
     supervisor::Ended,
+    time,
 };
 
 const INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -234,6 +236,15 @@ impl Building {
                 effect => self.run_build(effect, requests),
             }
         }
+        if was_running && let Some(mut failure) = Failure::of(screen) {
+            let failed_at = time::now();
+            let read = requests.clone();
+            thread::spawn(move || {
+                failure.read_log(&AtomicBool::new(false));
+                history::save_failure(&failure, failed_at);
+                let _ = read.send(Request::History(saved::Msg::Read(history::read())));
+            });
+        }
         if was_running && let build::Stage::Ready(report) = &screen.stage {
             let switch = screen.after == AfterBuild::Switch;
             let target = report.target;
@@ -313,8 +324,7 @@ impl Building {
             Reviewed::Saved => state
                 .history
                 .as_ref()
-                .and_then(|history| history.opened.as_ref())
-                .map(|opened| &opened.review),
+                .and_then(|history| history.review()),
         };
         let Some(review) = review else {
             return;
@@ -388,8 +398,8 @@ fn typed(
         Field::SavedFilter => state
             .history
             .as_ref()
-            .and_then(|screen| screen.opened.as_ref())
-            .map(|opened| opened.review.query.clone()),
+            .and_then(|screen| screen.review())
+            .map(|review| review.query.clone()),
     };
     let Some(mut text) = text else {
         return;

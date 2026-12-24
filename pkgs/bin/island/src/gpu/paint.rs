@@ -21,7 +21,7 @@ use tracing::{info, warn};
 use super::{
     decode::{Decoder, Key, Source},
     faces::spare,
-    panel::Slot,
+    panel::{Before, Change, Fading, Laid, Slot, Turning},
     renderer::{Gpu, Sprite, atlas_side},
     shapes::Shapes,
     wrap::{along, row_starts, shortened_line, shortened_rows},
@@ -30,6 +30,7 @@ use crate::{
     components::{motion::shared, text::Style},
     drawing::{Drawing, Shape},
     icons,
+    panel::SharedString,
     picture::{Frame, Live, Picture},
     theme::{ACCENT, FONT, SURFACE1},
 };
@@ -1040,10 +1041,93 @@ impl Painter {
         (sprites, line.width)
     }
 
+    /// `text` by its characters, with its box's top left at `at`.
+    fn laid(
+        &mut self,
+        gpu: &Gpu,
+        line: &Line,
+        text: &SharedString,
+        at: (f32, f32),
+        tint: [f32; 4],
+        scale: f32,
+    ) -> Laid {
+        let count = text.chars().count();
+        let mut sprites = vec![Vec::new(); count];
+        let mut starts = vec![f32::INFINITY; count];
+        starts.push(at.0 + line.width);
+        for glyph in &line.glyphs {
+            let before = text.get(..glyph.start).unwrap_or_default();
+            let index = before.chars().count().min(count.saturating_sub(1));
+            self.put_glyph(
+                gpu,
+                glyph,
+                line.baseline,
+                at,
+                tint,
+                scale,
+                &mut sprites[index],
+            );
+            starts[index] = starts[index].min(at.0 + glyph.x);
+        }
+        for index in (0..count).rev() {
+            if starts[index].is_infinite() {
+                starts[index] = starts[index + 1];
+            }
+        }
+        Laid {
+            text: text.clone(),
+            sprites,
+            starts,
+        }
+    }
+
+    /// How a text comes to be `text`, its box's top left at `at`. While it is another width it
+    /// keeps its place by `align`: 0 at its start, 1 at its end.
+    pub fn change(
+        &mut self,
+        gpu: &Gpu,
+        family: &'static str,
+        (from, text): (Before, &SharedString),
+        style: (f32, u16),
+        tint: [f32; 4],
+        ((x, top), align): ((f32, f32), f32),
+        scale: f32,
+    ) -> Change {
+        let figures = match from {
+            Before::Words(old, since) => {
+                let (start, slots, end) =
+                    self.morph_parts(gpu, family, (&old, text), style, tint, top, scale);
+                return Change::Fading(Fading {
+                    since,
+                    start,
+                    slots,
+                    end,
+                });
+            }
+            Before::Figures(figures) => figures,
+        };
+        let width = self.line_in(family, text, style.0, style.1, scale).width;
+        let laid = figures
+            .texts()
+            .iter()
+            .map(|text| {
+                let line = self.line_in(family, text, style.0, style.1, scale);
+                let left = x + align * (width - line.width);
+                self.laid(gpu, &line, text, (left, top), tint, scale)
+            })
+            .collect();
+        Change::Turning(Turning {
+            figures,
+            laid,
+            size: style.0,
+            scale,
+        })
+    }
+
     /// What `old` and `new` share at the start, the characters between, and what they share at
     /// the end, each laid out from nothing across and at `top` down.
     #[tracing::instrument(level = "trace", skip_all)]
-    pub fn morph_parts(
+    fn morph_parts(
         &mut self,
         gpu: &Gpu,
         family: &'static str,

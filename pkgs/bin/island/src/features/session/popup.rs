@@ -95,6 +95,7 @@ fn rows(exit: &Exit, total: usize) -> Block {
                 opacity: shown,
                 from_bottom: false,
                 drawn: Some(ROW_H),
+                leaving: false,
             };
             blocks.push((place, row(&slot.item)));
         }
@@ -107,6 +108,7 @@ fn rows(exit: &Exit, total: usize) -> Block {
         visible: Some(room),
         still: still.max(room),
         rewind: None,
+        list: None,
         blocks,
     })
 }

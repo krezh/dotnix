@@ -41,7 +41,7 @@
           (game // { match.xdg_tag = "^(proton-game)$"; })
           (game // { match.content_type = "game"; })
           {
-            match.app_id = "^(zen.*|firefox|chromium|chrome|vivaldi-stable|helium|brave-browser)$";
+            match.app_id = "^(zen.*|firefox|chromium|chrome|vivaldi-stable|helium|ardia.*|org\\.ladybird\\.Ladybird|brave-browser)$";
             opacity = 1.0;
           }
           (media // { match.app_id = "^(mpv|plex|org\\.jellyfin\\.JellyfinDesktop)$"; })

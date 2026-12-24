@@ -1,5 +1,6 @@
 //! Draws the islands with wgpu.
 
+mod accordion;
 mod app;
 mod backdrop;
 mod beat;

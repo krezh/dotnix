@@ -4,7 +4,8 @@ use super::{overview, panel, state::State};
 use crate::{
     config,
     features::{
-        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Local, PanelCx, Surface, parse_settings,
+        Current, Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Local, PanelCx, Surface,
+        parse_settings,
     },
     panel::PanelView,
     sys::{self, Samples},
@@ -12,7 +13,7 @@ use crate::{
 
 /// What the machine is doing: its own view among the dashboard's, and a card on the overview.
 pub struct System {
-    settings: config::System,
+    settings: Current<config::System>,
     samples: Samples,
 }
 
@@ -30,7 +31,7 @@ impl Feature for System {
     type Event = ();
 
     fn start(feed: Feed<State>) -> Self {
-        let settings = feed.settings();
+        let settings = feed.current();
         let mut revision = 0;
         let samples = sys::watch(move |stats, sampled| {
             revision += 1;
@@ -41,6 +42,10 @@ impl Feature for System {
             })
         });
         Self { settings, samples }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
     }
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {
@@ -85,6 +90,6 @@ impl Surface for System {
 
     fn panel<'a>(&self, state: &State, p: &PanelCx<'a>) -> Option<PanelView> {
         let displays = p.local::<Displays>().map_or(1, |local| local.0);
-        Some(panel::view(state, &self.settings, displays))
+        Some(panel::view(state, &self.settings.get(), displays))
     }
 }

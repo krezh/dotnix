@@ -46,6 +46,7 @@ impl Surface for Session {
         let armed = state.armed;
         let tiles = self
             .settings
+            .get()
             .actions
             .iter()
             .map(|&action| ActionTile {

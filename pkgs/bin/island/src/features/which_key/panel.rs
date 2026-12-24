@@ -16,7 +16,8 @@ use crate::{
 pub(super) fn panel(which_key: &WhichKey, p: &PanelCx<'_>) -> Option<PanelView> {
     let local = p.local::<Local>()?;
     let name = local.menu();
-    let Some(Level { path, entries }) = menu::level(&which_key.settings, name, &local.keys) else {
+    let settings = which_key.settings.get();
+    let Some(Level { path, entries }) = menu::level(&settings, name, &local.keys) else {
         return Some(PanelView {
             header: Header::Path(vec![capitalise(name).into()]),
             blocks: vec![Block::empty(
@@ -36,7 +37,7 @@ pub(super) fn panel(which_key: &WhichKey, p: &PanelCx<'_>) -> Option<PanelView> 
     Some(PanelView {
         header: Header::Path(path.into_iter().map(SharedString::from).collect()),
         blocks: vec![
-            Block::Grid(menu::columns(entries.len()), rows),
+            Block::grid(menu::columns(entries.len()), rows),
             Block::caption(hints, OVERLAY1),
         ],
         scroll: false,
@@ -75,6 +76,7 @@ fn row(entry: &Entry, at: &str, p: &PanelCx<'_>) -> Block {
             id: format!("which-key-row-{at}-{}", entry.key).into(),
             look: Look::Plain,
             on_click: Some(on_click),
+            on_hover: None,
             on_dismiss: None,
             countdown: None,
             selected: false,

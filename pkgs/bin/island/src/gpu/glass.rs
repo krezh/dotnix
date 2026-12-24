@@ -126,6 +126,8 @@ struct Slide<K> {
     ways: [SpringConfig; 4],
     /// What it is on or was last on.
     on: Option<K>,
+    /// Where that is.
+    rect: [f32; 4],
     over_now: bool,
     drawn: bool,
 }
@@ -137,6 +139,7 @@ impl<K> Slide<K> {
             edges: std::array::from_fn(|_| Spring::new(0.0, CONTENT_IN, 0.1)),
             ways: [CONTENT_IN; 4],
             on: None,
+            rect: [0.0; 4],
             over_now: false,
             drawn: false,
         }
@@ -267,7 +270,17 @@ impl<K: Copy + Eq + Hash> Glass<K> {
                     ];
                 }
                 slide.on = Some(key);
+            } else {
+                // What it is on moves whole, such as a row sliding in, and takes it along.
+                let by = [rect[0] - slide.rect[0], rect[1] - slide.rect[1]];
+                let kept = |edge: usize| (rect[edge] - slide.rect[edge] - by[edge % 2]).abs() < 0.5;
+                if kept(2) && kept(3) {
+                    for (index, edge) in slide.edges.iter_mut().enumerate() {
+                        edge.shift(by[index % 2]);
+                    }
+                }
             }
+            slide.rect = rect;
             for (index, edge) in slide.edges.iter_mut().enumerate() {
                 edge.retarget(rect[index], slide.ways[index]);
             }

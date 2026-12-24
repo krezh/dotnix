@@ -1,17 +1,15 @@
 //! A menu of keys, each running a command or opening a further menu, replacing wlr-which-key.
 
-use std::sync::Arc;
-
 use super::{panel, settings, settings::Settings, state::Local};
 use crate::{
-    features::{Feature, Feed, Outcome, PanelCx, Surface},
+    features::{Current, Feature, Feed, Outcome, PanelCx, Surface},
     key::Key,
     panel::PanelView,
 };
 
 #[derive(Clone)]
 pub struct WhichKey {
-    pub(super) settings: Arc<Settings>,
+    pub(super) settings: Current<Settings>,
 }
 
 impl Feature for WhichKey {
@@ -23,8 +21,12 @@ impl Feature for WhichKey {
 
     fn start(feed: Feed<()>) -> Self {
         Self {
-            settings: Arc::new(feed.settings()),
+            settings: feed.current(),
         }
+    }
+
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.settings.set(settings);
     }
 
     fn check_settings(settings: &toml::Value) -> Result<(), String> {

@@ -29,6 +29,10 @@ impl Feature for Gotify {
         settings::check(settings)
     }
 
+    fn reload(&self, settings: Option<&toml::Value>) {
+        self.reload(settings);
+    }
+
     fn command(&self, state: &State, args: &[&str]) -> Report {
         self.handle_command(state, args)
     }
