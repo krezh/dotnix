@@ -63,7 +63,7 @@ runs:
           http-connections = 100
     - name: Setup xilo
       if: inputs.skip-cache != 'true' && inputs.xilo-url != '' && inputs.xilo-cache != '' && inputs.xilo-token != ''
-      uses: stubbedev/xilo@6689b1622ee4c06c35bf853248a0c8608ea26b4c # v2.0.8
+      uses: stubbedev/xilo@ef469576c6603d3d34360505a680ab544108b992 # v2.0.10
       with:
         url: ${{ inputs.xilo-url }}
         cache: ${{ inputs.xilo-cache }}
