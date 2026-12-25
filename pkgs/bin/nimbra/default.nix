@@ -14,6 +14,10 @@ let
       version = "0.22.1";
       hash = "sha256-A+FW7TgC417v6JTvJnG8bIiTA9in4RC14bSPUEuRNi8=";
     };
+    cosmic-text = {
+      version = "0.19.0";
+      hash = "sha256-vhe2iFENk0zhP0iivrpwDhFYPigeD9qZwiuyVqFO2nM=";
+    };
     gpui = {
       version = "0.3.0";
       hash = "sha256-ksiSFijjmCE4BIo/dZ0VYECkQMopnJmXeoRy5MMRA1w=";
@@ -37,6 +41,10 @@ let
     gpui_renderer_d3d11 = {
       version = "0.3.0";
       hash = "sha256-RdF3qbtRss6OxAIJuJvuRj2VceTLaERUbuhFVRLgdEc=";
+    };
+    gpui_renderer_wgpu = {
+      version = "0.3.0";
+      hash = "sha256-ThjGHtb8jFh4ihTYRxOKYB+A41KYx6UcA+UGNiSrGmA=";
     };
   };
 
