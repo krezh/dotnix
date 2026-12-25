@@ -165,7 +165,6 @@ impl Local for Cards {
 
     fn advance(&mut self, dt: f32, now: Instant) {
         self.across.0.advance(dt, now);
-        self.toasts.advance(dt, now);
         self.missed.advance(dt, now);
         self.earlier_list.advance(dt, now);
         self.lines.advance(dt, now);
@@ -174,7 +173,6 @@ impl Local for Cards {
 
     fn is_settled(&self) -> bool {
         self.across.0.is_settled()
-            && self.toasts.is_settled()
             && self.missed.is_settled()
             && self.earlier_list.is_settled()
             && self.lines.is_settled()
@@ -182,11 +180,11 @@ impl Local for Cards {
     }
 
     fn popup(&self) -> bool {
-        self.toasts.is_showing()
+        !self.toasts.is_empty()
     }
 
     fn popup_shown(&mut self, shown: bool) {
-        self.toasts.set_shown(shown);
+        self.toasts.set_shown(shown, Instant::now());
     }
 
     fn pointer(&mut self, over: bool) {
@@ -198,7 +196,7 @@ impl Local for Cards {
     }
 
     fn measure(&mut self, measure: &Measure<'_>) -> bool {
-        let mut measured = self.toasts.measure(measure);
+        let mut measured = self.toasts.measure(measure, Instant::now());
         measured |= self.missed.measure(measure);
         measured |= self.earlier_list.measure(measure);
         measured
@@ -233,9 +231,10 @@ pub(super) fn sync(state: &State, cards: &mut Cards, island: &IslandInfo<'_>, an
 impl Notifications {
     pub(super) fn elapse_cards(&self, cards: &mut Cards, hovered: bool) {
         let now = Instant::now();
+        cards.toasts.admit(now);
         for card in cards.toasts.expired(now) {
             if hovered {
-                cards.toasts.postpone(card, now + HOVER_GRACE);
+                cards.toasts.postpone(card, now + HOVER_GRACE, now);
             } else {
                 self.dismiss_card(cards, card, Reason::Expired);
             }

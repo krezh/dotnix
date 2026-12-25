@@ -16,7 +16,7 @@ use crate::{
         widget::{Drawn, Layout},
     },
     rim::Rim,
-    stage::{COLLAPSED_H, Mode, Panel},
+    stage::{COLLAPSED_H, COLLAPSED_LAYER, Mode, PIECE_RADIUS, Panel, SHAPE_SPRING, WORDS},
 };
 
 impl Island {
@@ -241,6 +241,12 @@ impl Island {
         }
         let active = self.stage.active_layer();
         self.stage.morph.fade(active);
+        // The droplets kept over a fullscreen window stay above the pop-ups; the bar's own things
+        // make way for the first of them.
+        if self.stage.in_pieces() {
+            let shown = if self.stage.perching() { 1.0 } else { 0.0 };
+            self.stage.morph.layers[COLLAPSED_LAYER].retarget(shown, WORDS);
+        }
         match self.stage.mode {
             Mode::Open(kind) if bar::tab_index(kind).is_some() => {
                 let at_once = self.stage.morph.chrome.value() < 0.05;
@@ -302,6 +308,27 @@ impl Island {
         let shown = (self.bar_shaped() || self.perch_shaped(), taken);
         self.bubble
             .aim(&carried, &inside, shown, self.stage.morph.sized);
+    }
+
+    /// Has the island's corners follow whether it is the first of the pop-ups.
+    pub(super) fn round(&mut self) {
+        let pieces = self.stage.in_pieces();
+        if (self.stage.morph.h.value() - COLLAPSED_H).abs() < 1.5 {
+            self.rounding.reset(if pieces { 1.0 } else { 0.0 });
+        } else if !pieces && self.stage.mode != Mode::Collapsed {
+            self.rounding.retarget(0.0, SHAPE_SPRING);
+        } else if pieces {
+            self.rounding.retarget(1.0, SHAPE_SPRING);
+        }
+    }
+
+    pub(super) fn body_radius(&self) -> f32 {
+        let h = self.body[3];
+        let own = self.look.corner.0.min(h / 2.0);
+        let bar = self.look.corner.0.min(COLLAPSED_H / 2.0);
+        let grown = ((h - COLLAPSED_H) / 30.0).clamp(0.0, 1.0);
+        let piece = (bar + (PIECE_RADIUS - bar) * grown).min(h / 2.0);
+        own + (piece - own) * self.rounding.value().clamp(0.0, 1.0)
     }
 
     /// The island is the bar, shown and at rest in its shape, so droplets may join it.

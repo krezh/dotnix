@@ -19,6 +19,8 @@ pub struct TabLabel {
     pub count: Option<SharedString>,
     /// A dot of this color before the label in a strip, such as green for one playing.
     pub dot: Option<u32>,
+    /// A check after the label in a strip, such as a question answered.
+    pub done: bool,
 }
 
 const STRIP_TAB_H: f32 = 28.0;

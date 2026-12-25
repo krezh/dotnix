@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::{Streamed, command, parse, project_folder, question};
+use super::{Streamed, answer, asks, command, parse, project_folder, question};
 use crate::features::ai::{chat::converse::Which, settings::ClaudePermissions};
 
 #[test]
@@ -121,7 +121,7 @@ fn command_applies_configured_tool_permissions() {
     assert!(
         default_args
             .windows(2)
-            .any(|w| w == ["--tools", "WebSearch,WebFetch"])
+            .any(|w| w == ["--tools", "WebSearch,WebFetch,AskUserQuestion"])
     );
     assert!(
         default_args
@@ -134,6 +134,17 @@ fn command_applies_configured_tool_permissions() {
             .any(|w| w == ["--allowedTools", "WebFetch"])
     );
     assert!(!default_args.iter().any(|arg| arg == "--disallowedTools"));
+    assert!(
+        !default_args
+            .windows(2)
+            .any(|w| w == ["--allowedTools", "AskUserQuestion"]),
+        "allowed, it would be answered without you"
+    );
+    assert!(
+        default_args
+            .windows(2)
+            .any(|w| w == ["--permission-prompt-tool", "stdio"])
+    );
 
     let empty = args(&ClaudePermissions {
         tools: Vec::new(),
@@ -147,4 +158,88 @@ fn command_applies_configured_tool_permissions() {
             .windows(2)
             .any(|w| w == ["--disallowedTools", "Bash(rm *)"])
     );
+}
+
+const ASKED: &str = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Where?","header":"Where to","multiSelect":true,"options":[{"label":"Disk","description":"Fast"},{"label":"Cloud","description":"Safe"}]}]}}}"#;
+
+fn refused(line: &str) -> serde_json::Value {
+    match parse(line) {
+        Some(Streamed::Refused(line)) => serde_json::from_str(&line).unwrap(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_question_goes_to_you_and_its_answers_back_under_its_id() {
+    let Some(Streamed::Asked {
+        id,
+        questions,
+        input,
+    }) = parse(ASKED)
+    else {
+        panic!("not a question");
+    };
+    assert_eq!(id, "r1");
+    assert!(questions[0].multi);
+    assert_eq!(questions[0].options[1].0, "Cloud");
+
+    let picked = vec![vec!["Disk".to_owned(), "a shed".to_owned()]];
+    let line = answer(&id, &input, &questions, Some(&picked));
+    assert!(!line.contains('\n'));
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["type"], "control_response");
+    let response = &value["response"];
+    assert_eq!(response["subtype"], "success");
+    assert_eq!(response["request_id"], "r1");
+    assert_eq!(response["response"]["behavior"], "allow");
+    let updated = &response["response"]["updatedInput"];
+    assert_eq!(updated["questions"], input["questions"]);
+    assert_eq!(updated["answers"]["Where?"], "Disk, a shed");
+
+    let line = answer(&id, &input, &questions, None);
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["response"]["response"]["behavior"], "deny");
+}
+
+#[test]
+fn any_other_tool_asking_is_turned_down() {
+    let value = refused(
+        r#"{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}"#,
+    );
+    assert_eq!(value["response"]["request_id"], "r2");
+    assert_eq!(value["response"]["response"]["behavior"], "deny");
+}
+
+#[test]
+fn a_question_with_nothing_to_show_is_turned_down() {
+    let value = refused(
+        r#"{"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[]}}}"#,
+    );
+    assert_eq!(value["response"]["response"]["behavior"], "deny");
+    let value = refused(
+        r#"{"type":"control_request","request_id":"r4","request":{"subtype":"something_new"}}"#,
+    );
+    assert_eq!(value["response"]["subtype"], "error");
+}
+
+#[test]
+fn a_withdrawn_question_is_named_by_its_id() {
+    assert_eq!(
+        parse(r#"{"type":"control_cancel_request","request_id":"r1"}"#),
+        Some(Streamed::Withdrawn("r1".to_owned()))
+    );
+}
+
+#[test]
+fn leaving_the_question_tool_out_turns_asking_off() {
+    let default = ClaudePermissions::default();
+    assert!(asks(&default));
+    assert!(!asks(&ClaudePermissions {
+        tools: vec!["WebSearch".to_owned()],
+        ..default.clone()
+    }));
+    assert!(!asks(&ClaudePermissions {
+        deny: vec!["AskUserQuestion".to_owned()],
+        ..default
+    }));
 }

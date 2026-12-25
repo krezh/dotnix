@@ -135,12 +135,60 @@ pub fn lifted(rgb: u32) -> u32 {
 
 pub const DEFAULT_OPACITY: f32 = 0.60;
 pub const CARD_ALPHA: u8 = 0x26;
-/// A solid card's fill and edge: the front one of a stack, then those behind it.
-pub const SOLID_CARDS: [(u32, u32); 3] = [
-    (0x29293a, 0x4d5067),
-    (0x242535, 0x44475c),
-    (0x212232, 0x3a3c50),
+/// A layered card's glass and edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerCard {
+    /// How strong its glass is, as a share of a card's.
+    pub glass: f32,
+    /// At its top and at its foot.
+    pub edge: (u32, u32),
+}
+
+/// The front card of a stack, then those behind it.
+const LAYER_CARDS: [LayerCard; 3] = [
+    LayerCard {
+        glass: 1.0,
+        edge: (0x7b7f9b, 0x3b3d51),
+    },
+    LayerCard {
+        glass: 0.5,
+        edge: (0x44475c, 0x44475c),
+    },
+    LayerCard {
+        glass: 0.3,
+        edge: (0x3a3c50, 0x3a3c50),
+    },
 ];
+/// An urgent card's edge, red over the panel.
+const URGENT_EDGE: (f32, f32) = (0.95, 0.4);
+
+/// A layered card `behind` others, between two of them while it moves from one place to the next.
+pub fn layer_card(behind: f32, urgent: bool) -> LayerCard {
+    let last = LAYER_CARDS.len() - 1;
+    let behind = behind.clamp(0.0, last as f32);
+    let near = LAYER_CARDS[behind as usize];
+    let far = LAYER_CARDS[(behind as usize + 1).min(last)];
+    let share = behind.fract();
+    let between =
+        |a: (u32, u32), b: (u32, u32), share| (mix(a.0, b.0, share), mix(a.1, b.1, share));
+    let edge = between(near.edge, far.edge, share);
+    let red = (
+        mix(BASE, CRITICAL, URGENT_EDGE.0),
+        mix(BASE, CRITICAL, URGENT_EDGE.1),
+    );
+    LayerCard {
+        glass: near.glass + (far.glass - near.glass) * share,
+        edge: if urgent {
+            between(red, edge, behind.min(1.0))
+        } else {
+            edge
+        },
+    }
+}
+
+/// How strong the light round a layered card's mark is, and an urgent one's.
+pub const CARD_GLOW: f32 = 0.15;
+pub const URGENT_GLOW: f32 = 0.2;
 /// The crust under a card's glass, and the even shadow it casts.
 pub const CARD_UNDER_ALPHA: u8 = 0x33;
 pub const CARD_SHADOW_ALPHA: u8 = 0x66;

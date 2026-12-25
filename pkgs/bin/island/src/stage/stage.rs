@@ -13,9 +13,11 @@ use std::{
 use uuid::Uuid;
 
 use super::{
-    COLLAPSED_H, COLLAPSED_LAYER, FOLD_SPRING, Grab, Mode, Morph, Panel, Perches, Shape, Stance,
+    COLLAPSED_H, COLLAPSED_LAYER, FOLD_SPRING, Grab, Mode, Morph, PIECE_GAP, Panel, Perches,
+    Pieces, Shape, Stance,
 };
 use crate::{
+    components::pieces::Piece,
     config,
     features::{self, AnyLocal, Features, IslandInfo, PanelCx},
     glyphs::Glyphs,
@@ -63,6 +65,8 @@ pub struct Stage {
     pub perched: HashSet<&'static str>,
     /// When each of those shows whole or rests as its glyph.
     pub perches: Perches,
+    /// The pop-ups, each a piece of the island's glass of its own.
+    pub pieces: Pieces,
 }
 
 fn monitor_of(workspaces: Option<&Snapshot>, display: Option<Uuid>) -> Option<&Monitor> {
@@ -116,6 +120,7 @@ impl Stage {
             droplets: HashSet::new(),
             perched: HashSet::new(),
             perches: Perches::default(),
+            pieces: Pieces::new(),
         };
         stage.sync_held();
         stage
@@ -158,19 +163,24 @@ impl Stage {
         gone
     }
 
+    /// Showing its pop-ups as pieces of glass, rather than one in the middle of the screen.
+    pub fn in_pieces(&self) -> bool {
+        self.mode == Mode::Open(Panel::Popups) && !self.stance().centered()
+    }
+
+    /// Nothing is open in the bar itself: over a fullscreen window the pop-ups stand without it.
+    pub fn resting(&self) -> bool {
+        self.mode == Mode::Collapsed || self.fullscreen && self.in_pieces()
+    }
+
     pub fn hidden(&self) -> bool {
-        self.mode == Mode::Collapsed
-            && self.fullscreen
-            && (self.clearing || self.perched.is_empty())
+        self.resting() && self.fullscreen && (self.clearing || self.perched.is_empty())
     }
 
     /// Over a fullscreen window as only the droplets kept there, which the pointer passes
     /// through.
     pub fn perching(&self) -> bool {
-        self.mode == Mode::Collapsed
-            && self.fullscreen
-            && !self.clearing
-            && !self.perched.is_empty()
+        self.resting() && self.fullscreen && !self.clearing && !self.perched.is_empty()
     }
 
     /// Hidden as the bar was, so it fades with the bar's layer.
@@ -181,7 +191,7 @@ impl Stage {
     /// Hidden and done fading away, so nothing of it shows over the fullscreen window and it can
     /// sit beneath it.
     pub fn sunk(&self) -> bool {
-        self.hidden() && self.morph.is_settled()
+        self.hidden() && self.morph.is_settled() && self.pieces.is_empty()
     }
 
     /// Whether what is open shows anything of `name`'s part, so changes when it moves.
@@ -322,9 +332,9 @@ impl Stage {
     /// `bar` is the bar's width at rest, once it is known.
     pub fn desired_shape(&self, bar: Option<f32>) -> Option<Shape> {
         match self.mode {
-            Mode::Collapsed if self.hidden() => Some(Shape { w: 0.0, h: 0.0 }),
+            _ if self.hidden() => Some(Shape { w: 0.0, h: 0.0 }),
             // Never narrower than tall, so one resting as its glyph is round.
-            Mode::Collapsed if self.fullscreen => bar.map(|bar| Shape {
+            _ if self.perching() => bar.map(|bar| Shape {
                 w: bar.max(COLLAPSED_H),
                 h: COLLAPSED_H,
             }),
@@ -332,6 +342,7 @@ impl Stage {
                 w: collapsed_width(bar, self.hovered),
                 h: COLLAPSED_H,
             }),
+            Mode::Open(_) if self.in_pieces() => self.pieces.shape(),
             Mode::Open(kind) => self.panel_shape(kind),
         }
     }
@@ -344,11 +355,18 @@ impl Stage {
             && self.perches.is_settled()
             && (self.hidden() || self.locals.iter().all(|(_, local)| local_still(&**local)))
             && self.held.is_settled()
+            && self.pieces.is_settled()
     }
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub fn advance(&mut self, dt: f32, now: Instant) {
         self.morph.advance(dt, now);
+        let drop = if self.perching() {
+            COLLAPSED_H + PIECE_GAP
+        } else {
+            0.0
+        };
+        self.pieces.advance(dt, drop, now);
         for (_, local) in &mut self.locals {
             local.advance(dt, now);
         }
@@ -478,13 +496,28 @@ impl Stage {
             .and_then(|(_, local)| local.panel_size())
     }
 
-    /// In the middle of the screen, only the pop-ups that took it there.
+    /// Every pop-up as pieces, top to bottom: those that queue under the others.
+    pub fn popup_pieces(&self, glyphs: &Glyphs, redraw: &Cell<Option<Duration>>) -> Vec<Piece> {
+        let (queued, mut pieces): (Vec<Piece>, Vec<Piece>) = self
+            .locals
+            .iter()
+            .filter(|(_, local)| local.popup())
+            .filter_map(|(name, _)| {
+                let feature = self.features.get(name)?;
+                Some(feature.pieces(&mut self.panel_cx(name, glyphs, redraw)))
+            })
+            .flatten()
+            .partition(|piece| piece.queues);
+        pieces.extend(queued);
+        pieces
+    }
+
+    /// The pop-ups that took the island to the middle of the screen, in one panel there.
     pub fn popups(&self, glyphs: &Glyphs, redraw: &Cell<Option<Duration>>) -> Option<PanelView> {
-        let centered = self.stance().centered();
         let blocks: Vec<_> = self
             .locals
             .iter()
-            .filter(|(_, local)| local.popup() && (!centered || local.stance().centered()))
+            .filter(|(_, local)| local.popup() && local.stance().centered())
             .filter_map(|(name, _)| {
                 self.features
                     .get(name)?

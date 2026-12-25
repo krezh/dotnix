@@ -1,7 +1,18 @@
-use super::{Event, Notifications, State};
-use crate::control::{self, Command, Group, Report, Row, SWITCH, Shown, Switch, Takes};
+use super::{Event, Notifications, State, chime::Sound};
+use crate::control::{
+    self, Command, Form, Group, Report, Row, SWITCH, Shown, Switch, Takes, Value, form,
+};
 
 const SHOW: &str = "Show whether it is on";
+
+const CHIMES: &[Form] = &[
+    form("rise", Value::Nothing, "Two soft notes going up"),
+    form("glass", Value::Nothing, "Two small bells"),
+    form("wood", Value::Nothing, "Two short wooden taps"),
+    form("drop", Value::Nothing, "One soft note"),
+    form("settle", Value::Nothing, "Two soft notes going down"),
+    form("off", Value::Nothing, "No sound"),
+];
 
 pub(super) const CONTROLS: &[Command] = &[
     Command {
@@ -25,6 +36,16 @@ pub(super) const CONTROLS: &[Command] = &[
         examples: &["island ctl private toggle"],
     },
     Command {
+        name: "chime",
+        about: "Pick the sound of new notifications, and hear it",
+        group: Group::Notifications,
+        takes: Takes::Forms {
+            forms: CHIMES,
+            bare: Some("Show which it is"),
+        },
+        examples: &["island ctl chime glass"],
+    },
+    Command {
         name: "clear",
         about: "Dismiss every notification",
         group: Group::Notifications,
@@ -35,13 +56,19 @@ pub(super) const CONTROLS: &[Command] = &[
 
 const DND: &str = "Do not disturb";
 const PRIVATE: &str = "Private";
+const CHIME: &str = "Chime";
 
 fn rows(state: &State) -> Vec<Row> {
     vec![
         Row::new(DND, Shown::Switch(state.dnd)),
         Row::new(PRIVATE, Shown::Switch(state.private)),
+        chime_row(state.chime),
         Row::new("Missed", Shown::Count(state.missed.len() as u64)),
     ]
+}
+
+fn chime_row(sound: Sound) -> Row {
+    Row::new(CHIME, Shown::Text(sound.name().to_owned()))
 }
 
 impl Notifications {
@@ -58,6 +85,14 @@ impl Notifications {
             ["clear"] => {
                 self.feed.send(Event::Clear);
                 Report::did(Row::said("Dismissed every notification"))
+            }
+            ["chime", name] => {
+                let Some(sound) = Sound::named(name) else {
+                    return Report::default();
+                };
+                self.change(|store| store.chime = sound);
+                self.chime(true);
+                Report::did(chime_row(sound))
             }
             [_] => Report::shows(rows(state)),
             [name, ..] => {

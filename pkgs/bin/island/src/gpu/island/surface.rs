@@ -132,19 +132,23 @@ impl Island {
 
     #[tracing::instrument(level = "trace", skip_all)]
     pub(super) fn sync_regions(&mut self, compositor: &CompositorState) {
-        let (radius, power) = self.look.corner;
-        let corner = (radius.min(self.body[3] / 2.0), power);
+        let (_, power) = self.look.corner;
+        let corner = (self.body_radius(), power);
         let (holes, rows) = self
             .stand
             .regions(self.body, corner, self.scale)
             .unwrap_or_else(|| {
                 let dripping = self.drip_shape[2] > 0.01;
-                let rows = if self.merge.is_some() || !self.splits.is_empty() || dripping {
+                let away = self.body[2] < 1.0 || self.body[3] < 1.0;
+                let mut rows = if away {
+                    Vec::new()
+                } else if self.merge.is_some() || !self.splits.is_empty() || dripping {
                     let merge = self.merge.unwrap_or_default();
                     crate::merge::rows(self.body, corner, merge, &self.splits, self.drip_shape)
                 } else {
-                    crate::merge::region(crate::merge::pixels_within(self.body), self.look.corner)
+                    crate::merge::region(crate::merge::pixels_within(self.body), corner)
                 };
+                rows.extend(crate::merge::piece_rows(&self.glass, power));
                 let (x, y) = self.stand.shift(self.scale);
                 let (x, y) = (x.round() as i32, y.round() as i32);
                 let on_surface = |[left, top, w, h]: [i32; 4]| [left + x, top + y, w, h];
@@ -229,6 +233,11 @@ impl Island {
             .chain(reaches)
             .chain(bubble)
             .chain(behind)
+            .chain(
+                self.piece_holes()
+                    .into_iter()
+                    .map(|rect| rect.map(|value| value.round() as i32)),
+            )
             .collect()
     }
 

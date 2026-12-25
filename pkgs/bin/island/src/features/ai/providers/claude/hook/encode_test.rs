@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 
 use super::answer;
@@ -78,7 +80,7 @@ fn always_hands_back_the_suggested_rule() {
 fn questions_echo_the_input_with_answers_joined() {
     let input = json!({"questions": [{"question": "Which?"}, {"question": "Columns?"}]});
     let ask = Ask::Questions {
-        questions: vec![
+        questions: Arc::new(vec![
             Question {
                 header: "Layout".to_owned(),
                 text: "Which?".to_owned(),
@@ -91,7 +93,7 @@ fn questions_echo_the_input_with_answers_joined() {
                 multi: true,
                 options: Vec::new(),
             },
-        ],
+        ]),
         input: input.clone(),
     };
     let picked = Answer::Picked(vec![

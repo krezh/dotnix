@@ -1353,7 +1353,13 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
 }
 
 pub fn mark(pose: Pose) -> Mark {
-    Mark::Drawn(Rc::new(move |side| drawing(&pose, side)))
+    let [red, green, blue] = pose
+        .color
+        .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u32);
+    Mark::Drawn(
+        Rc::new(move |side| drawing(&pose, side)),
+        red << 16 | green << 8 | blue,
+    )
 }
 
 impl Pose {

@@ -1,3 +1,4 @@
+pub(in crate::features::ai) mod asked;
 mod away;
 mod cite;
 mod context;
@@ -8,5 +9,5 @@ mod panel;
 mod starters;
 pub(in crate::features::ai) mod wording;
 
-pub(in crate::features::ai) use away::Away;
+pub(in crate::features::ai) use away::{Away, Reply};
 pub(in crate::features::ai) use panel::{panel, picks};

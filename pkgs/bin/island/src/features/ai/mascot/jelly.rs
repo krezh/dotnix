@@ -31,7 +31,7 @@ fn mix(from: u32, to: u32, t: f32) -> u32 {
 }
 
 pub(in crate::features::ai) fn activity(state: &State) -> Activity {
-    if !state.requests.is_empty() {
+    if !state.requests.is_empty() || state.chat.waiting().is_some() {
         return Activity::Asking;
     }
     if state.chat.busy
@@ -121,7 +121,7 @@ pub(in crate::features::ai) fn title(sources: &[Source], state: &State, tab: Tab
     match activity(state) {
         Activity::Asking => match state.requests.first() {
             Some(request) => format!("Waiting on you · {}", request.project),
-            None => "Waiting on you".to_owned(),
+            None => "Waiting on you · Chat".to_owned(),
         },
         Activity::Busy => state
             .sessions

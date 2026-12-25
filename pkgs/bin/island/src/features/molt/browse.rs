@@ -68,6 +68,7 @@ fn list(shown: &HistoryView, height: f32, view: &View, p: &PanelCx<'_>) -> Block
                 glyph: None,
                 count: Some(count.to_string().into()),
                 dot: None,
+                done: false,
             })
             .collect(),
         selected: shown.tab,

@@ -218,6 +218,7 @@ impl Blocks<'_, '_> {
                     glyph: None,
                     count: None,
                     dot: Some(mix(OVERLAY0, GREEN, player.lit)),
+                    done: false,
                 })
                 .collect();
             let pick = view.on_follow.unwrap_or_else(|| Rc::new(|_, _| {}));

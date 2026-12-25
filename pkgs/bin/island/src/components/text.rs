@@ -41,6 +41,8 @@ pub struct Style {
 pub struct Text {
     pub text: SharedString,
     pub tone: Tone,
+    /// In place of its tone's own color.
+    pub color: Option<u32>,
     pub spans: Vec<(Range<usize>, Style)>,
     /// Clicking these ranges opens their address.
     pub links: Vec<(Range<usize>, String)>,
@@ -55,6 +57,7 @@ impl Text {
     pub fn new(tone: Tone, text: impl Into<SharedString>) -> Self {
         Self {
             text: text.into(),
+            color: None,
             tone,
             spans: Vec::new(),
             links: Vec::new(),

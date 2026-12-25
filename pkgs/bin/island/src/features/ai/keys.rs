@@ -1,5 +1,7 @@
 use super::{
     Ai,
+    chat::asked::Asked,
+    questions::{self, Asker},
     state::State,
     view::{Tab, View},
 };
@@ -14,8 +16,27 @@ pub(super) fn send(ai: &Ai, view: &mut View) {
     }
 }
 
+/// Takes what is in the field as your own answer to the question showing, and moves on from there,
+/// or only moves on when the field is empty and the question has an answer.
+pub(super) fn reply(ai: &Ai, view: &mut View, asked: &Asked) {
+    let asker = Asker::Chat(asked.id.clone());
+    let at = questions::step(&view.picks(&asker), &asked.questions);
+    let text = view.draft.trim().to_owned();
+    if text.is_empty() {
+        if view.picks(&asker).count(at) == 0 {
+            return;
+        }
+    } else {
+        view.draft.clear();
+        let multi = asked.questions[at].multi;
+        view.picks_mut(&asker).write(at, text, multi);
+    }
+    questions::advance(ai, view, &asker, &asked.questions);
+}
+
 /// Typing goes to the chat while it shows. There Up in an empty field edits your last question,
-/// and Escape stops a reply on its way, then puts back an edit, before it closes the panel.
+/// and Enter answers
+/// what a reply asks. Escape stops a reply on its way, then puts back an edit, before it closes the panel.
 /// Elsewhere only Escape does anything, closing the panel.
 pub(super) fn key(ai: &Ai, state: &State, view: &mut View, keystroke: &Key) -> Outcome {
     if view.tab != Tab::Chat {
@@ -47,7 +68,9 @@ pub(super) fn key(ai: &Ai, state: &State, view: &mut View, keystroke: &Key) -> O
         Edit::Cancel if view.cancel_edit() => Outcome::Open,
         Edit::Cancel => Outcome::Close,
         Edit::Send => {
-            if !chat.busy && !view.draft.trim().is_empty() {
+            if let Some(asked) = chat.waiting() {
+                reply(ai, view, asked);
+            } else if !chat.busy && !view.draft.trim().is_empty() {
                 send(ai, view);
             }
             Outcome::Open

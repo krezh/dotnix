@@ -1,7 +1,7 @@
 use super::sizes::{ROW_RADIUS, WASH_ALPHA};
 use crate::{
     components::card::{
-        FrameView, Look, RAISED_GAP, RAISED_PAD, {self},
+        FrameView, Layer, Look, RAISED_GAP, RAISED_PAD, {self},
     },
     gpu::{
         depth::Depth,
@@ -11,13 +11,41 @@ use crate::{
     },
     math::color,
     stage::CONTENT_IN,
-    theme::{CARD_ALPHA, CRITICAL, SELECTED_ALPHA, SOLID_CARDS, SURFACE1, TINT},
+    theme::{
+        CARD_ALPHA, CARD_GLOW, CRITICAL, SELECTED_ALPHA, SURFACE1, TINT, URGENT_GLOW, layer_card,
+    },
     ui::{CONTROL_RADIUS, PANEL_RADIUS, STRIP_PAD},
 };
 
 const URGENT_ALPHA: u8 = 0xb3;
+/// How strong an urgent card's edge is on glass of its own.
+const ON_GLASS_ALPHA: u8 = 0xbf;
 /// A card holding a group of controls or rows.
 pub(in crate::gpu) const GROUP_RADIUS: f32 = ROW_RADIUS + STRIP_PAD;
+
+fn layer_depth(layer: Layer) -> Depth {
+    let card = layer_card(layer.behind, layer.urgent);
+    let forward = (1.0 - layer.behind).clamp(0.0, 1.0);
+    let strength = if layer.urgent { URGENT_GLOW } else { CARD_GLOW } * forward;
+    let glow = layer.glow.map(|glow| {
+        (
+            color(glow.color).map(|channel| channel * strength),
+            (glow.x - layer.drawn_in, glow.y),
+        )
+    });
+    if layer.on_glass {
+        return Depth::Lit {
+            edge: layer.urgent.then(|| tinted(CRITICAL, ON_GLASS_ALPHA)),
+            glow,
+        };
+    }
+    Depth::Card {
+        glass: card.glass,
+        edge: (color(card.edge.0), color(card.edge.1)),
+        casts: forward,
+        glow,
+    }
+}
 
 pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
     let motion = view.motion;
@@ -77,13 +105,17 @@ pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
                 node.child(div().absolute().inset(0.0).hover(CONTROL_RADIUS))
             })
             .children(children),
-        Look::Raised { urgent } | Look::Solid { urgent, .. } => {
+        Look::Raised { .. } | Look::Layered(_) => {
+            let (drawn_in, faded) = match look {
+                Look::Layered(layer) => (layer.drawn_in, layer.faded),
+                _ => (0.0, 0.0),
+            };
             let shape = || {
                 div()
                     .absolute()
-                    .left(0.0)
+                    .left(drawn_in)
+                    .right(drawn_in)
                     .top(0.0)
-                    .w_full()
                     .when_some(shown_height, Node::h)
                     .when(shown_height.is_none(), Node::h_full)
             };
@@ -91,21 +123,14 @@ pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
             let tint = shape()
                 .bg(chosen, PANEL_RADIUS)
                 .eases(Easing::Strength, lit, CONTENT_IN);
-            let surface = match look {
-                Look::Solid { behind, .. } => {
-                    let (fill, edge) = SOLID_CARDS[behind.min(SOLID_CARDS.len() - 1)];
-                    let card = Depth::Card {
-                        fill: color(fill),
-                        edge: color(edge),
-                        casts: behind == 0,
-                    };
-                    shape().depth(card, PANEL_RADIUS)
-                }
-                _ => shape().card(PANEL_RADIUS),
+            let shape = match look {
+                Look::Layered(layer) => shape().depth(layer_depth(layer), PANEL_RADIUS),
+                _ => shape()
+                    .card(PANEL_RADIUS)
+                    .when(matches!(look, Look::Raised { urgent: true }), |shape| {
+                        shape.outline(tinted(CRITICAL, URGENT_ALPHA), PANEL_RADIUS)
+                    }),
             };
-            let shape = surface.when(urgent, |shape| {
-                shape.outline(tinted(CRITICAL, URGENT_ALPHA), PANEL_RADIUS)
-            });
             let timer = countdown.map(|timer| {
                 node::countdown(Countdown {
                     key: format!("{id}-{}", timer.round).into(),
@@ -114,22 +139,32 @@ pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
                     running: timer.running.unwrap_or_default(),
                     color: timer.color,
                     opacity: 1.0,
+                    clip: None,
                 })
             });
             let content = div()
                 .p(RAISED_PAD)
+                .opacity(1.0 - faded.clamp(0.0, 1.0))
                 .col()
                 .gap(RAISED_GAP)
                 .when_some(min_height, |content, height| {
                     content.min_h(height).justify_between()
                 })
-                .children(children)
-                .when(shown_height.is_some(), |content| {
-                    content.absolute().left(0.0).top(0.0).w_full()
-                });
+                .children(children);
+            let content = match shown_height {
+                Some(height) => div()
+                    .absolute()
+                    .left(0.0)
+                    .top(0.0)
+                    .w_full()
+                    .h(height)
+                    .clip()
+                    .child(content.absolute().left(0.0).top(0.0).w_full()),
+                None => content,
+            };
             div()
                 .size_full()
-                .when(shown_height.is_some(), Node::clip)
+                .when_some(shown_height, Node::h)
                 .child(shape)
                 .child(tint)
                 .when(on_click.is_some() && !selected, |node| {
@@ -152,6 +187,5 @@ pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
     match motion {
         card::Motion::Still => node,
         card::Motion::Appear => node.rises(),
-        card::Motion::Leave => node.leaves(),
     }
 }

@@ -476,6 +476,10 @@
               hide_on_lock = cfg.features.notifications.privacy.hideOnLock;
             };
             history_days = cfg.features.notifications.historyDays;
+            timeout_seconds = cfg.features.notifications.timeoutSeconds;
+            chime = {
+              inherit (cfg.features.notifications.chime) sound volume;
+            };
           };
           idle = {
             inherit (cfg.features.idle)
@@ -1160,8 +1164,9 @@
                   default = [
                     "WebSearch"
                     "WebFetch"
+                    "AskUserQuestion"
                   ];
-                  description = "Built-in tools available to Claude Code chat via --tools. An empty list passes --tools \"\" to disable all built-in tools; \"default\" enables Claude Code's default set.";
+                  description = "Built-in tools available to Claude Code chat via --tools. Without AskUserQuestion it cannot ask questions as a form. An empty list passes --tools \"\" to disable all built-in tools; \"default\" enables Claude Code's default set.";
                 };
                 allow = lib.mkOption {
                   type = lib.types.listOf lib.types.str;
@@ -1392,6 +1397,30 @@
               type = lib.types.ints.positive;
               default = 7;
               description = "How many days the notification history, the panel's Earlier view, keeps notifications.";
+            };
+            timeoutSeconds = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = 5;
+              description = "Seconds a pop-up shows when its app does not say how long, plus one for each line of text after the first.";
+            };
+            chime = {
+              sound = lib.mkOption {
+                type = lib.types.enum [
+                  "rise"
+                  "glass"
+                  "wood"
+                  "drop"
+                  "settle"
+                  "off"
+                ];
+                default = "rise";
+                description = "Sound a new notification makes. `island ctl chime` picks another until island restarts.";
+              };
+              volume = lib.mkOption {
+                type = lib.types.ints.between 0 100;
+                default = 100;
+                description = "Volume of the chime, in percent.";
+              };
             };
           };
 

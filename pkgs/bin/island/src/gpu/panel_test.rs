@@ -59,6 +59,24 @@ fn a_gliding_edge_moves_only_its_own_side() {
 }
 
 #[test]
+fn an_edge_gliding_down_moves_only_its_own_side() {
+    let edge = |bottom: bool, value: f32| Ease {
+        key: 0,
+        from: 0,
+        to: 1,
+        easing: Easing::Down { bottom },
+        value,
+        config: crate::stage::SHAPE_SPRING,
+        follows: None,
+    };
+    let mut row = [Sprite::shape([8.0, 100.0, 40.0, 30.0], [1.0; 4], 8.0, 2.0)];
+    ease_sprites(&edge(false, 100.0), 70.0, 1.0, &mut row);
+    assert_eq!(row[0].rect, [8.0, 70.0, 40.0, 60.0]);
+    ease_sprites(&edge(true, 130.0), 110.0, 1.0, &mut row);
+    assert_eq!(row[0].rect, [8.0, 70.0, 40.0, 40.0]);
+}
+
+#[test]
 fn an_open_popover_covers_the_tracks_under_it() {
     let track = |key, from| Sliding {
         key,

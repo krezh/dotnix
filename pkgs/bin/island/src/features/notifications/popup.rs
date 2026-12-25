@@ -3,15 +3,19 @@ use super::{
     card::{self, Look},
     notification::Reason,
 };
-use crate::{
-    features::PanelCx,
-    panel::{Header, PanelView},
-};
+use crate::{components::pieces::Piece, features::PanelCx};
+
+#[cfg(test)]
+#[path = "popup_test.rs"]
+mod tests;
 
 impl Notifications {
-    pub(super) fn popup_view(&self, state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
-        let cards = p.local::<Cards>()?;
-        let looks = cards
+    /// One for each, in the order they came, the newest first.
+    pub(super) fn popup_pieces(&self, state: &State, p: &PanelCx<'_>) -> Vec<Piece> {
+        let Some(cards) = p.local::<Cards>() else {
+            return Vec::new();
+        };
+        cards
             .toasts
             .cards()
             .iter()
@@ -20,7 +24,7 @@ impl Notifications {
                     p.redraw_in(after);
                 }
                 let id = shown.id;
-                Look {
+                let look = Look {
                     lead: card::lead(&shown.notification, p),
                     corner: card::corner(&shown.notification, p),
                     countdown: shown.countdown(),
@@ -36,13 +40,13 @@ impl Notifications {
                             notifications.invoke_card(cards, id, &key)
                         })
                     }),
+                };
+                Piece {
+                    width: Some(card::MIN_W),
+                    queues: true,
+                    ..Piece::filled(format!("toast-{id}"), card::toast(shown, look))
                 }
             })
-            .collect();
-        Some(PanelView {
-            scroll: false,
-            header: Header::None,
-            blocks: vec![card::toasts(&cards.toasts, looks)],
-        })
+            .collect()
     }
 }

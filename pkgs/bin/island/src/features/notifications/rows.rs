@@ -79,6 +79,8 @@ pub struct Row<K: Kind> {
     height: f32,
     /// What it takes from those below it.
     pub room: f32,
+    /// Leaving, its room is height it lends the next row that stays, which lies under it.
+    pub lends: bool,
 }
 
 impl<K: Kind> Deref for Row<K> {
@@ -161,13 +163,25 @@ impl<K: Kind> Rows<K> {
     /// Where each row is drawn, in the order of [`Self::rows`]: below every row folding away
     /// above it by what that one still takes, so they follow its edge up.
     pub fn drawn_y(&self) -> Vec<f32> {
-        let mut above = 0.0;
+        self.drawn().into_iter().map(|(y, _)| y).collect()
+    }
+
+    /// As [`Self::drawn_y`], each with how much taller it is drawn by what those leaving over it
+    /// lend it.
+    pub fn drawn(&self) -> Vec<(f32, f32)> {
+        let (mut above, mut lent) = (0.0, 0.0);
         self.rows
             .iter()
             .map(|row| {
-                let y = row.y.value() + above;
-                above += row.folding();
-                y
+                let drawn = (row.y.value() + above, lent);
+                if row.leaving && row.lends {
+                    lent += row.folding();
+                } else if row.leaving {
+                    above += row.folding();
+                } else {
+                    above += std::mem::take(&mut lent);
+                }
+                drawn
             })
             .collect()
     }
@@ -175,8 +189,8 @@ impl<K: Kind> Rows<K> {
     pub fn extent(&self) -> f32 {
         self.rows
             .iter()
-            .zip(self.drawn_y())
-            .map(|(row, y)| y.max(row.y.target()) + row.height())
+            .zip(self.drawn())
+            .map(|(row, (y, lent))| y.max(row.y.target()) + row.height() + lent)
             .fold(self.height, f32::max)
     }
 
@@ -267,6 +281,7 @@ impl<K: Kind> Rows<K> {
                         extra: K::enter(&place.extra, animate, reveal_at),
                         height: place.height,
                         room: place.room,
+                        lends: false,
                     };
                     if animate {
                         row.alpha.retarget_at(alpha, fade_in, reveal_at);

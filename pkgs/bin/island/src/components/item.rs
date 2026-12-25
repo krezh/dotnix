@@ -112,6 +112,8 @@ pub struct Item {
     pub lead: Option<Lead>,
     /// A faint line over the title, such as where a message is from; the trail moves onto it.
     pub overline: Option<SharedString>,
+    /// In place of the overline's own color.
+    pub overline_color: Option<u32>,
     pub title: SharedString,
     pub title_color: Option<u32>,
     /// A longer title goes onto more lines rather than ending in an ellipsis.

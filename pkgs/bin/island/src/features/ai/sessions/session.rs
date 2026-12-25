@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::Value;
 
 /// One Claude Code session, as its hooks report it.
@@ -122,7 +124,7 @@ pub enum Ask {
         input: Value,
     },
     Questions {
-        questions: Vec<Question>,
+        questions: Arc<Vec<Question>>,
         /// The tool's input as sent, echoed back with the answers.
         input: Value,
     },

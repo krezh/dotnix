@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -211,6 +212,27 @@ pub fn main_color(image: &RgbaImage) -> Option<u32> {
         .into_iter()
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(color, _)| color)
+}
+
+/// How many files' colors are kept.
+const KEPT_COLORS: usize = 400;
+
+/// The main color of the picture in the file at `path`, worked out once for each.
+pub fn file_color(path: &Path) -> Option<u32> {
+    type Seen = (PathBuf, Option<(SystemTime, u64)>);
+    static KNOWN: Mutex<Option<HashMap<Seen, Option<u32>>>> = Mutex::new(None);
+    let seen = (path.to_owned(), stamp(path));
+    if let Some(known) = lock(&KNOWN).get_or_insert_default().get(&seen) {
+        return *known;
+    }
+    let color = decode(path).as_ref().and_then(main_color);
+    let mut known = lock(&KNOWN);
+    let known = known.get_or_insert_default();
+    if known.len() >= KEPT_COLORS {
+        known.clear();
+    }
+    known.insert(seen, color);
+    color
 }
 
 /// Pixel images compare by identity: decoding them again makes a new image, even when the pixels

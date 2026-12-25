@@ -685,7 +685,6 @@ pub struct Rise {
     pub key: u64,
     pub from: usize,
     pub to: usize,
-    pub leaving: bool,
     /// How long coming into view waits before it starts.
     pub delay: Duration,
 }
@@ -927,6 +926,9 @@ pub enum Easing {
     /// Its left or right edge is here, gliding: the edge that leads runs ahead of the one that
     /// trails, so what moves stretches toward where it is going and settles there.
     Edge { right: bool },
+    /// As an edge, its top or bottom: where it comes out in what holds it, worked out when painted,
+    /// so it glides down a list as another of its rows is picked.
+    Down { bottom: bool },
 }
 
 /// A value that eases to its target, and the sprites showing it.
@@ -1019,6 +1021,14 @@ pub fn ease_sprites(ease: &Ease, value: f32, scale: f32, sprites: &mut [Sprite])
                 sprite.rect[2] = (sprite.rect[2] + if right { off } else { -off }).max(0.0);
             }
         }
+        Easing::Down { bottom } => {
+            for sprite in sprites {
+                if !bottom {
+                    sprite.rect[1] += off;
+                }
+                sprite.rect[3] = (sprite.rect[3] + if bottom { off } else { -off }).max(0.0);
+            }
+        }
         Easing::Arc => {
             let to = value.clamp(0.0, 1.0);
             sprites[0].uv[2] = to;
@@ -1048,6 +1058,8 @@ pub struct Countdown {
     pub running: Duration,
     pub color: u32,
     pub opacity: f32,
+    /// What cuts it off besides its rect.
+    pub clip: Option<[f32; 4]>,
 }
 
 /// What scrolls inside `rect`, by up to `reach`. What it holds is laid out once, at `painted`; a
@@ -1130,8 +1142,16 @@ pub struct Sliding {
     pub to: usize,
 }
 
+/// Sprites `from` to `to` on their way, laid out on whole pixels, this far from there.
+pub struct Floating {
+    pub from: usize,
+    pub to: usize,
+    pub off: (f32, f32),
+}
+
 #[derive(Default)]
 pub struct Built {
+    pub floating: Vec<Floating>,
     pub width: f32,
     pub height: f32,
     pub sprites: Vec<Sprite>,
@@ -1296,6 +1316,20 @@ pub fn chart_sprites(chart: &Chart, phase: f32, pixel: f32, out: &mut Vec<Sprite
 /// `gone` is the share of its time since it last changed. Relative to the panel. A soft glow along
 /// the frame's bottom edge, the same on every frame however tall, fading as it runs out so its last
 /// stretch never lingers as a blot.
+impl Countdown {
+    /// Moves it, and what cuts it off with it.
+    pub fn shift(&mut self, (x, y): (f32, f32)) {
+        self.rect[0] += x;
+        self.rect[1] += y;
+        if let Some([left, top, right, bottom]) = &mut self.clip {
+            *left += x;
+            *right += x;
+            *top += y;
+            *bottom += y;
+        }
+    }
+}
+
 pub fn countdown_sprites(countdown: &Countdown, gone: f32, out: &mut Vec<Sprite>) {
     const SIGMA: f32 = 16.0;
     const THICK: f32 = 30.0;
@@ -1319,6 +1353,7 @@ pub fn countdown_sprites(countdown: &Countdown, gone: f32, out: &mut Vec<Sprite>
             SIGMA,
         )
         .within([x, y, x + w, y + h])
+        .within_any(countdown.clip)
         .faded(countdown.opacity * (length / FADE_FROM).min(1.0)),
     );
 }

@@ -15,7 +15,7 @@ use crate::{
         panel::Easing,
     },
     math::color,
-    theme::{ACCENT, OVERLAY1, SUBTEXT1, TEXT},
+    theme::{ACCENT, OVERLAY1, SUBTEXT1, TEAL, TEXT},
     ui::{SMALL_SIZE, STRIP_PAD},
 };
 
@@ -27,6 +27,8 @@ const COUNT_SIZE: f32 = 12.0;
 /// Before a strip tab's label, such as whether a player plays.
 const STRIP_DOT: f32 = 6.0;
 const STRIP_DOT_GAP: f32 = 6.0;
+/// After a strip tab's label, once what it holds is done.
+const DONE: f32 = 12.0;
 
 impl Blocks<'_, '_> {
     pub(super) fn strip(
@@ -58,8 +60,12 @@ impl Blocks<'_, '_> {
                     .ceil()
             });
             let dot = tab.dot.map_or(0.0, |_| STRIP_DOT + STRIP_DOT_GAP);
-            let width =
-                dot + label + count.map_or(0.0, |count| COUNT_GAP + count) + 2.0 * STRIP_TAB_PAD;
+            let done = self.check.clone().filter(|_| tab.done);
+            let width = dot
+                + label
+                + count.map_or(0.0, |count| COUNT_GAP + count)
+                + done.as_ref().map_or(0.0, |_| COUNT_GAP + DONE)
+                + 2.0 * STRIP_TAB_PAD;
             let picked = index == selected;
             if picked {
                 pill_at = x;
@@ -96,6 +102,7 @@ impl Blocks<'_, '_> {
                         .child(moving(count).nowrap()),
                 );
             }
+            node = node.children(done.map(|path| glyph(path, DONE, TEAL)));
             tabs.push(node.on_click(Rc::new(move |ui| select(index, ui))));
         }
         let pill = div()

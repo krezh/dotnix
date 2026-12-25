@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 
 use super::{
     chat::{
-        Away,
+        Away, Reply,
         conversation::{
             self, Chat, Conversation, MODELS, Programs, effort_index, model_backend, model_index,
         },
@@ -88,6 +88,9 @@ enum ChatMessage {
     Retry,
     Edit(usize, String),
     HandOff,
+    /// What was picked for each question the reply asked under this id, or `None` to turn them
+    /// down.
+    Answer(String, Option<Vec<Vec<String>>>),
     Stop,
     New,
     Model(usize),
@@ -168,6 +171,13 @@ impl Ai {
 
     pub(super) fn chat_hand_off(&self) {
         let _ = self.requests.send(Message::Chat(ChatMessage::HandOff));
+    }
+
+    /// Answers what the chat's reply asked as `id`, or turns it down with `None`.
+    pub(super) fn chat_answer(&self, id: String, picked: Option<Vec<Vec<String>>>) {
+        let _ = self
+            .requests
+            .send(Message::Chat(ChatMessage::Answer(id, picked)));
     }
 
     pub(super) fn chat_stop(&self) {
@@ -292,6 +302,7 @@ fn chat(
             conversation.hand_off(chat, programs, &settings.chat.terminal);
             true
         }
+        ChatMessage::Answer(id, picked) => conversation.answer(chat, &id, picked),
         ChatMessage::Stop => {
             conversation.stop(chat);
             true
@@ -801,9 +812,14 @@ fn work(
                 conversation.rest();
             }
         }
-        let away = state
-            .away
-            .next(state.chat.busy, state.chat.error.is_some(), watched > 0);
+        let away = state.away.next(
+            Reply {
+                busy: state.chat.busy,
+                asking: state.chat.waiting().is_some(),
+                failed: state.chat.error.is_some(),
+            },
+            watched > 0,
+        );
         if away != state.away {
             debug!(?away, "chat away changed");
             state.away = away;

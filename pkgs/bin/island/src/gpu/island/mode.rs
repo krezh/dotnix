@@ -10,7 +10,7 @@ use crate::{
     control::Switch,
     features::{self},
     gpu::{menu::Menu, panel::Built},
-    stage::{Grab, Mode, Panel},
+    stage::{BAR_BACK, COLLAPSED_LAYER, Grab, Mode, Panel, WORDS},
 };
 
 /// The longest the droplets over a fullscreen window take the pointer for one ask, in case the
@@ -57,6 +57,13 @@ impl Island {
                 .insert(panel, std::mem::take(&mut self.offsets));
         }
         self.stage.folding = mode == Mode::Collapsed && self.stage.mode != Mode::Collapsed;
+        if mode == Mode::Collapsed && self.stage.in_pieces() && !self.stage.fullscreen {
+            self.stage.morph.layers[COLLAPSED_LAYER].retarget_at(
+                1.0,
+                WORDS,
+                Instant::now() + BAR_BACK,
+            );
+        }
         self.stage.mode = mode;
         let features = self.stage.features.clone();
         if let Mode::Open(Panel::Feature(name)) = mode

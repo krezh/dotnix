@@ -4,7 +4,9 @@
 use std::{f32::consts::FRAC_PI_2, rc::Rc};
 
 use super::{
-    blocks::{BADGE_RADIUS, ROW_RADIUS, card_fill, control, input, mark, resting, text_block},
+    blocks::{
+        BADGE_RADIUS, Blocks, ROW_RADIUS, card_fill, control, input, mark, resting, text_block,
+    },
     node::{self, MEDIUM, Node, Rest, SEMIBOLD, div, glyph, moving, text},
     panel::{Easing, PulseKind},
     widget::tinted,
@@ -16,7 +18,7 @@ use crate::{
         ledger::{self, Bar, Columns, Entry, Folded, Ledger},
         prompt::{Change, PromptView},
         table::{Cell, Column, Line, Row, Table, Width},
-        text::{Style as TextStyle, Text},
+        text::{BODY_LINE, Style as TextStyle, Text},
         timeline::{Pin, Side, Span, Timeline},
         transcript::{Detail, Entry as ListEntry, Piece, Source, Transcript, Turn},
     },
@@ -204,14 +206,14 @@ fn overline(words: SharedString, tint: u32) -> Node {
         .child(text(words))
 }
 
-fn overline_with(words: SharedString, faint: Option<SharedString>, tint: u32) -> Node {
-    match faint {
+fn overline_with(words: SharedString, after: Option<(SharedString, u32)>, tint: u32) -> Node {
+    match after {
         None => overline(words, tint),
-        Some(faint) => div()
+        Some((after, own)) => div()
             .flex()
             .gap(4.0)
             .child(overline(words, tint))
-            .child(overline(faint, OVERLAY2)),
+            .child(overline(after, own)),
     }
 }
 
@@ -226,6 +228,9 @@ const MARK_GAP: f32 = 4.0;
 const BULLET: f32 = 5.0;
 const QUOTE_RULE: f32 = 2.0;
 const QUOTE_GAP: f32 = 10.0;
+/// Between one pair and the next, and between a name and what goes with it.
+const PAIR_GAP: f32 = 10.0;
+const PAIR_UNDER: f32 = 3.0;
 const SOURCE_NUMBER: f32 = 15.0;
 const SOURCE_NUMBER_SIZE: f32 = 10.0;
 const SOURCE_NUMBER_ALPHA: u8 = 0x38;
@@ -299,6 +304,11 @@ fn list(entries: Vec<ListEntry>) -> Node {
 }
 
 fn quote(content: &Text) -> Node {
+    ruled(div().color(SUBTEXT0).child(text_block(content)))
+}
+
+/// Set off by a faint rule before it.
+fn ruled(held: Node) -> Node {
     div()
         .flex()
         .gap(QUOTE_GAP)
@@ -308,13 +318,7 @@ fn quote(content: &Text) -> Node {
                 .flex_none()
                 .bg(color(OVERLAY0), QUOTE_RULE / 2.0),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w(0.0)
-                .color(SUBTEXT0)
-                .child(text_block(content)),
-        )
+        .child(held.flex_1().min_w(0.0))
 }
 
 fn chip_rule() -> Node {
@@ -389,139 +393,171 @@ fn mine(
         .when_some(on_hover, Node::on_hover)
 }
 
-pub fn transcript(view: Transcript) -> Node {
-    let Transcript {
-        turns,
-        glyph: path,
-        color: tint,
-        appear_from,
-        faded_from,
-        ..
-    } = view;
-    let rows: Vec<Node> = turns
-        .into_iter()
-        .enumerate()
-        .map(|(index, turn)| {
-            let faded = faded_from.is_some_and(|from| index >= from);
-            ((index >= appear_from, faded), turn)
-        })
-        .map(|(marks, turn)| {
-            (
-                marks,
-                match turn {
-                    Turn::Mine {
-                        text: content,
-                        actions,
-                        shown,
-                        on_hover,
-                    } => mine(&content, actions, shown, on_hover),
-                    Turn::Theirs {
-                        overline: line,
-                        faint,
-                        detail,
-                        pieces,
-                        streaming,
-                        actions,
-                        sources,
-                        source_tint,
-                    } => {
-                        let count = pieces.len();
-                        let body: Vec<Node> = pieces
-                            .into_iter()
-                            .enumerate()
-                            .map(|(part, piece)| {
-                                let shown = match piece {
-                                    Piece::Text(content) => text_block(&content),
-                                    Piece::List(entries) => list(entries),
-                                    Piece::Quote(content) => quote(&content),
-                                    Piece::Table(view) => table(view),
-                                    Piece::Code(block) => code(block),
-                                };
-                                if streaming && part + 1 == count {
-                                    div()
-                                        .flex()
-                                        .items_end()
-                                        .gap(2.0)
-                                        .child(div().min_w(0.0).child(shown))
-                                        .child(node::caret(14.0))
-                                } else {
-                                    shown
+/// Each name with what goes with it on the line under it.
+fn pairs(pairs: Vec<(SharedString, SharedString, u32)>) -> Node {
+    ruled(
+        div()
+            .col()
+            .gap(PAIR_GAP)
+            .text_size(SMALL_SIZE)
+            .line(BODY_LINE)
+            .children(pairs.into_iter().map(|(name, value, tint)| {
+                div()
+                    .col()
+                    .gap(PAIR_UNDER)
+                    .child(div().color(OVERLAY2).child(text(name)))
+                    .child(div().weight(SEMIBOLD).color(tint).child(text(value)))
+            })),
+    )
+}
+
+impl Blocks<'_, '_> {
+    pub fn transcript(&mut self, view: Transcript, at: &str) -> Node {
+        let Transcript {
+            turns,
+            glyph: path,
+            color: tint,
+            appear_from,
+            faded_from,
+            ..
+        } = view;
+        let rows: Vec<Node> = turns
+            .into_iter()
+            .enumerate()
+            .map(|(index, turn)| {
+                let faded = faded_from.is_some_and(|from| index >= from);
+                ((index >= appear_from, faded), index, turn)
+            })
+            .map(|(marks, turn_at, turn)| {
+                (
+                    marks,
+                    match turn {
+                        Turn::Mine {
+                            text: content,
+                            actions,
+                            shown,
+                            on_hover,
+                        } => mine(&content, actions, shown, on_hover),
+                        Turn::Theirs {
+                            overline: line,
+                            after,
+                            detail,
+                            pieces,
+                            streaming,
+                            actions,
+                            sources,
+                            source_tint,
+                        } => {
+                            let count = pieces.len();
+                            let body: Vec<Node> = pieces
+                                .into_iter()
+                                .enumerate()
+                                .map(|(part, piece)| {
+                                    let flows =
+                                        !matches!(piece, Piece::Pairs(_) | Piece::Blocks(_));
+                                    let shown = match piece {
+                                        Piece::Text(content) => text_block(&content),
+                                        Piece::List(entries) => list(entries),
+                                        Piece::Quote(content) => quote(&content),
+                                        Piece::Table(view) => table(view),
+                                        Piece::Code(block) => code(block),
+                                        Piece::Pairs(pairs) => self::pairs(pairs),
+                                        Piece::Blocks(blocks) => {
+                                            let at = format!("{at}-{turn_at}-{part}");
+                                            div()
+                                                .col()
+                                                .gap(PIECE_GAP)
+                                                .children(self.all(blocks, &at))
+                                        }
+                                    };
+                                    if streaming && part + 1 == count && !flows {
+                                        div().col().gap(PIECE_GAP).child(shown).child(dots())
+                                    } else if streaming && part + 1 == count {
+                                        div()
+                                            .flex()
+                                            .items_end()
+                                            .gap(2.0)
+                                            .child(div().min_w(0.0).child(shown))
+                                            .child(node::caret(14.0))
+                                    } else {
+                                        shown
+                                    }
+                                })
+                                .collect();
+                            let mut chips: Vec<Node> = actions
+                                .into_iter()
+                                .map(|(label, handler)| chip(label, handler))
+                                .collect();
+                            if !sources.is_empty() {
+                                if !chips.is_empty() {
+                                    chips.push(chip_rule());
                                 }
-                            })
-                            .collect();
-                        let mut chips: Vec<Node> = actions
-                            .into_iter()
-                            .map(|(label, handler)| chip(label, handler))
-                            .collect();
-                        if !sources.is_empty() {
-                            if !chips.is_empty() {
-                                chips.push(chip_rule());
+                                chips.extend(sources.into_iter().enumerate().map(
+                                    |(index, source)| source_chip(index + 1, source, source_tint),
+                                ));
                             }
-                            chips.extend(sources.into_iter().enumerate().map(|(index, source)| {
-                                source_chip(index + 1, source, source_tint)
-                            }));
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(10.0)
+                                .child(turn_mark(path.as_deref(), tint, streaming))
+                                .child(
+                                    reply_surface().flex_1().min_w(0.0).child(
+                                        div()
+                                            .p(REPLY_PAD)
+                                            .col()
+                                            .gap(PIECE_GAP)
+                                            .text_size(SMALL_SIZE)
+                                            .child(
+                                                div()
+                                                    .col()
+                                                    .gap(DETAIL_GAP)
+                                                    .child(overline_with(line, after, tint))
+                                                    .children(detail.map(detail_line)),
+                                            )
+                                            .children(body)
+                                            .when(!chips.is_empty(), |reply| {
+                                                reply.child(
+                                                    div()
+                                                        .flex()
+                                                        .wrap()
+                                                        .items_center()
+                                                        .gap(6.0)
+                                                        .children(chips),
+                                                )
+                                            }),
+                                    ),
+                                )
                         }
-                        div()
+                        Turn::Waiting { overline: line } => div()
                             .flex()
                             .items_start()
                             .gap(10.0)
-                            .child(turn_mark(path.as_deref(), tint, streaming))
+                            .child(turn_mark(path.as_deref(), tint, true))
                             .child(
-                                reply_surface().flex_1().min_w(0.0).child(
+                                reply_surface().child(
                                     div()
-                                        .p(REPLY_PAD)
+                                        .px(REPLY_PAD)
+                                        .py(REPLY_PAD - 2.0)
                                         .col()
-                                        .gap(PIECE_GAP)
-                                        .text_size(SMALL_SIZE)
-                                        .child(
-                                            div()
-                                                .col()
-                                                .gap(DETAIL_GAP)
-                                                .child(overline_with(line, faint, tint))
-                                                .children(detail.map(detail_line)),
-                                        )
-                                        .children(body)
-                                        .when(!chips.is_empty(), |reply| {
-                                            reply.child(
-                                                div()
-                                                    .flex()
-                                                    .wrap()
-                                                    .items_center()
-                                                    .gap(6.0)
-                                                    .children(chips),
-                                            )
-                                        }),
+                                        .gap(2.0)
+                                        .child(overline(line, tint))
+                                        .child(dots()),
                                 ),
-                            )
-                    }
-                    Turn::Waiting { overline: line } => div()
-                        .flex()
-                        .items_start()
-                        .gap(10.0)
-                        .child(turn_mark(path.as_deref(), tint, true))
-                        .child(
-                            reply_surface().child(
-                                div()
-                                    .px(REPLY_PAD)
-                                    .py(REPLY_PAD - 2.0)
-                                    .col()
-                                    .gap(2.0)
-                                    .child(overline(line, tint))
-                                    .child(dots()),
                             ),
-                        ),
-                },
-            )
-        })
-        .map(|((rising, faded), row)| {
-            row.when(rising, Node::rises).eases(
-                Easing::Strength,
-                if faded { FADED } else { 1.0 },
-                CONTENT_IN,
-            )
-        })
-        .collect();
-    div().col().gap(TURN_GAP).children(rows)
+                    },
+                )
+            })
+            .map(|((rising, faded), row)| {
+                row.when(rising, Node::rises).eases(
+                    Easing::Strength,
+                    if faded { FADED } else { 1.0 },
+                    CONTENT_IN,
+                )
+            })
+            .collect();
+        div().col().gap(TURN_GAP).children(rows)
+    }
 }
 
 const SIDE_W: f32 = 148.0;

@@ -69,6 +69,7 @@ fn changes(
                 glyph: None,
                 count: Some(count.to_string().into()),
                 dot: None,
+                done: false,
             })
             .collect(),
         selected: shown.tab,

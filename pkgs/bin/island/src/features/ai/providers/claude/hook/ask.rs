@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use super::{
@@ -6,7 +8,8 @@ use super::{
 };
 use crate::features::ai::sessions::session::{Ask, Question, Request};
 
-fn questions(input: &Value) -> Vec<Question> {
+/// The questions in the tool's input that can be shown.
+pub fn questions(input: &Value) -> Vec<Question> {
     input
         .get("questions")
         .and_then(Value::as_array)
@@ -53,7 +56,7 @@ pub fn request(hook: &Hook, id: u64, now: i64, expires_at: i64) -> Option<Reques
                 return None;
             }
             Ask::Questions {
-                questions,
+                questions: Arc::new(questions),
                 input: input.clone(),
             }
         }

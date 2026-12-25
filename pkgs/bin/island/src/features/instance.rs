@@ -17,6 +17,7 @@ use super::{
 };
 use crate::{
     bar_widget::BarWidget,
+    components::pieces::Piece,
     config::Battery as BatterySettings,
     control::{Reply, Row},
     key::{Key, Modifier},
@@ -118,6 +119,7 @@ pub trait AnyFeature {
     fn local_opened(&self, local: &mut dyn AnyLocal);
     fn dashboard_opened(&self) -> Option<Box<dyn Any>>;
     fn popup<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
+    fn pieces<'a>(&self, p: &mut PanelCx<'a>) -> Vec<Piece>;
     fn elapse(&self, local: &mut dyn AnyLocal, hovered: bool);
     fn pointer(&self, local: &mut dyn AnyLocal, over: bool);
     fn follows_pointer(&self) -> bool;
@@ -220,6 +222,11 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
     fn popup<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView> {
         p.instance = Some(self.clone());
         self.feature.popup(&self.state.borrow(), p)
+    }
+
+    fn pieces<'a>(&self, p: &mut PanelCx<'a>) -> Vec<Piece> {
+        p.instance = Some(self.clone());
+        self.feature.pieces(&self.state.borrow(), p)
     }
 
     fn elapse(&self, local: &mut dyn AnyLocal, hovered: bool) {

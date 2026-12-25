@@ -2,8 +2,21 @@ use serde_json::{Map, Value, json};
 
 use crate::features::ai::sessions::{
     asking::always,
-    session::{Answer, Ask, Request},
+    session::{Answer, Ask, Question, Request},
 };
+
+/// The question tool's `input` with what was picked for each question.
+pub fn answered(input: &Value, questions: &[Question], picked: &[Vec<String>]) -> Value {
+    let answers: Map<String, Value> = questions
+        .iter()
+        .zip(picked)
+        .filter(|(_, labels)| !labels.is_empty())
+        .map(|(question, labels)| (question.text.clone(), labels.join(", ").into()))
+        .collect();
+    let mut updated = input.as_object().cloned().unwrap_or_default();
+    updated.insert("answers".to_owned(), Value::Object(answers));
+    Value::Object(updated)
+}
 
 /// What the waiting hook prints for Claude Code: a decision, or nothing, which leaves the question
 /// to the terminal.
@@ -48,19 +61,11 @@ pub fn answer(request: &Request, answer: &Answer) -> String {
             })
         }
         (Ask::Questions { questions, input }, Answer::Picked(picked)) => {
-            let answers: Map<String, Value> = questions
-                .iter()
-                .zip(picked)
-                .filter(|(_, labels)| !labels.is_empty())
-                .map(|(question, labels)| (question.text.clone(), labels.join(", ").into()))
-                .collect();
-            let mut updated = input.as_object().cloned().unwrap_or_default();
-            updated.insert("answers".to_owned(), Value::Object(answers));
             json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "allow",
-                    "updatedInput": updated,
+                    "updatedInput": answered(input, questions, picked),
                 }
             })
         }

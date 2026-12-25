@@ -1,11 +1,15 @@
 use std::sync::Arc;
 
-use super::{history::Earlier, notification::Notification};
+use super::{chime::Sound, history::Earlier, notification::Notification};
 use crate::features::notice::{Post, Trouble};
 
 pub enum Event {
     /// New, or in place of one the app sent before.
-    Show(Notification),
+    Show {
+        notification: Notification,
+        /// Its app asked for no sound, such as when it plays its own.
+        silent: bool,
+    },
     Close(u32),
     Locked(bool),
     Clear,
@@ -27,6 +31,7 @@ pub struct State {
     pub(super) dnd: bool,
     pub(super) private: bool,
     pub(super) locked: bool,
+    pub(super) chime: Sound,
     /// Each feature that cannot deliver now, and why.
     pub(super) troubles: Arc<Vec<(String, Trouble)>>,
     /// Counts every change, so comparing two states does not compare every notification.

@@ -13,6 +13,7 @@ mod menu;
 mod mode;
 mod pace;
 mod panel;
+mod pieces;
 mod pointer;
 mod portrait;
 mod press;

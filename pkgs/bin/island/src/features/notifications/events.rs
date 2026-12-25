@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 
 use super::{
     Cards, Event, Notifications,
@@ -16,17 +16,19 @@ use crate::{
 impl Notifications {
     pub(super) fn handle_event(&self, event: Event, islands: &mut Islands<'_, Cards>) {
         match event {
-            Event::Show(notification) => self.show(notification, islands),
+            Event::Show {
+                notification,
+                silent,
+            } => self.show(notification, silent, islands),
             Event::Close(id) if !self.posted.borrow().contains_key(&id) => self.close(id, islands),
             Event::Close(_) => {}
             Event::Locked(locked) => self.change(|store| store.locked = locked),
             Event::Clear => {
                 let mut dismissed = HashSet::new();
                 islands.update_all(|cards| {
-                    let shown: Vec<u64> =
-                        cards.toasts.cards().iter().map(|shown| shown.id).collect();
+                    let shown: Vec<u64> = cards.toasts.all().map(|card| card.id).collect();
                     for card in shown {
-                        if let Some(notification) = cards.toasts.send_off(card) {
+                        if let Some(notification) = cards.toasts.dismiss(card, Instant::now()) {
                             dismissed.insert(notification.id);
                         }
                     }
@@ -49,14 +51,14 @@ impl Notifications {
                 }
             }
             Event::Withdrawn(id) => islands.update_all(|cards| {
-                cards.toasts.close(id);
+                cards.toasts.close(id, Instant::now());
             }),
             Event::History(read) => self.load_history(read),
             Event::Posted(post) => self.posted(post, islands),
         }
     }
 
-    fn show(&self, notification: Notification, islands: &mut Islands<'_, Cards>) {
+    fn show(&self, notification: Notification, silent: bool, islands: &mut Islands<'_, Cards>) {
         if !notification.transient {
             self.remember(&notification);
         }
@@ -74,7 +76,12 @@ impl Notifications {
         } else if missed || held_back {
             self.add_missed(notification);
         } else {
-            islands.update_all(|cards| cards.toasts.show(notification.clone()));
+            if shown.is_none() && !silent {
+                self.chime(false);
+            }
+            let fallback = self.settings.get().timeout();
+            let now = Instant::now();
+            islands.update_all(|cards| cards.toasts.show(notification.clone(), fallback, now));
         }
     }
 
@@ -82,7 +89,7 @@ impl Notifications {
     fn show_quietly(&self, notification: Notification, islands: &mut Islands<'_, Cards>) {
         let shown = islands.find(|cards| cards.toasts.live_card_for(notification.id).is_some());
         if shown.is_some() {
-            self.show(notification, islands);
+            self.show(notification, true, islands);
         } else {
             if !notification.transient {
                 self.remember(&notification);
@@ -93,7 +100,7 @@ impl Notifications {
 
     fn close(&self, id: u32, islands: &mut Islands<'_, Cards>) {
         let mut closed = false;
-        islands.update_all(|cards| closed |= cards.toasts.close(id).is_some());
+        islands.update_all(|cards| closed |= cards.toasts.close(id, Instant::now()).is_some());
         if closed {
             self.signal(Signal::Closed(id, Reason::Closed));
         }
@@ -112,7 +119,7 @@ impl Notifications {
                 if quiet {
                     self.show_quietly(notification, islands);
                 } else {
-                    self.show(notification, islands);
+                    self.show(notification, false, islands);
                 }
             }
             Post::Keep { feature, keys } => {

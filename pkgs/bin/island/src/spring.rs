@@ -183,6 +183,11 @@ impl Spring {
         self.target
     }
 
+    /// Still waiting to start on its way.
+    pub fn is_held(&self) -> bool {
+        self.hold_until.is_some() && !self.is_settled()
+    }
+
     pub fn is_settled(&self) -> bool {
         self.state.position == self.target && self.state.velocity == 0.0
     }

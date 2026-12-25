@@ -240,6 +240,7 @@ pub fn page(
         passing: None,
         back: Some(p.on_local::<Clock>(|_, view: &mut View| view.back())),
         status: None,
+        centered: false,
     };
     let mut facts: Vec<Block> = facts::of(event, color, View::today())
         .into_iter()
@@ -278,9 +279,8 @@ pub fn page(
         y: UNDER_TOP,
         height: FACTS_H,
         opacity: 1.0,
-        from_bottom: false,
         drawn: None,
-        cut: (0.0, 0.0),
+        covers: Default::default(),
         leaving: false,
     };
     (top, vec![placed(INNER_W, ROOM_H, vec![(place, body)])])

@@ -9,6 +9,7 @@ use super::{
     view::{Tab, View},
 };
 use crate::{
+    components::pieces::{Piece, WIDEST},
     features::PanelCx,
     panel::{Block, Button, Header, PanelView, Passing, TabLabel, Views},
     time,
@@ -76,6 +77,7 @@ pub(super) fn panel(ai: &Ai, state: &State, p: &PanelCx<'_>) -> Option<PanelView
                     glyph: p.glyph(tab.glyph()),
                     count: None,
                     dot: None,
+                    done: false,
                 })
                 .collect(),
             selected: tab_index(view.tab),
@@ -94,36 +96,35 @@ pub(super) fn panel(ai: &Ai, state: &State, p: &PanelCx<'_>) -> Option<PanelView
             passing,
             back: None,
             status: None,
+            centered: false,
         }),
         blocks,
     })
 }
 
 /// The requests waiting on you, oldest on top, each until it is answered or runs out of time.
-pub(super) fn popup(state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
-    let view = p.local::<View>()?;
-    if state.requests.is_empty() && view.leaving.is_empty() {
-        return None;
-    }
+pub(super) fn pieces(state: &State, p: &PanelCx<'_>) -> Vec<Piece> {
+    let Some(view) = p.local::<View>() else {
+        return Vec::new();
+    };
     let now = time::now_ms();
-    let cards = view.cards(state);
-    if let Some(ms) = cards
+    if let Some(ms) = state
+        .requests
         .iter()
-        .filter_map(|(request, _)| format::next_ago_ms(request.received_at, now))
+        .filter_map(|request| format::next_ago_ms(request.received_at, now))
         .min()
     {
         p.redraw_in(Duration::from_millis(ms));
     }
-    let blocks = cards
-        .into_iter()
-        .map(|(request, leaving)| {
-            let countdown = (!leaving).then_some(state.hold);
-            asking::frame(request, view, p, countdown, leaving)
+    state
+        .requests
+        .iter()
+        .map(|request| {
+            let id = format!("ai-request-{}", request.id);
+            Piece {
+                width: Some(WIDEST),
+                ..Piece::filled(id, asking::frame(request, view, p, state.hold))
+            }
         })
-        .collect();
-    Some(PanelView {
-        scroll: false,
-        header: Header::None,
-        blocks,
-    })
+        .collect()
 }

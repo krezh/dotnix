@@ -14,7 +14,7 @@ use super::{
     export::DeviceTexture,
 };
 use crate::{
-    merge::{MAX_DROPS, Merge, Split},
+    merge::{Join, MAX_DROPS, MAX_PIECES, Merge, Piece, Split},
     share::Image,
 };
 
@@ -95,8 +95,10 @@ const FIRST_ROOM: usize = 8192;
 const SHADER: &str = r#"
 // `chain` holds the droplets splitting off the bar, two to each: left, width, waist and thread,
 // then where it parts, the edge it is cut at and whether it is. Its last row is the drop of glass
-// below a widget: its middle, radius and how softly it blends, with none at radius 0.
-struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 13> }
+// below a widget: its middle, radius and how softly it blends, with none at radius 0. `pieces`
+// holds the `rest.x` pieces of glass standing on their own, two to each: left, top, width and
+// height, then radius, blend and how it joins.
+struct Screen { size: vec2<f32>, pad: vec2<f32>, shift: vec2<f32>, rest: vec2<f32>, chain: array<vec4<f32>, 13>, pieces: array<vec4<f32>, 32> }
 const GAMMA_1_8 = vec4<f32>(0.14805, -0.89459, 1.47591, -0.32467);
 
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -112,6 +114,9 @@ struct In {
     @location(3) params: vec4<f32>,
     @location(4) clip: vec4<f32>,
     @location(5) edges: vec4<f32>,
+    @location(6) near_cover: vec4<f32>,
+    @location(7) far_cover: vec4<f32>,
+    @location(8) covered: vec4<f32>,
 }
 struct Out {
     @builtin(position) position: vec4<f32>,
@@ -123,6 +128,9 @@ struct Out {
     @location(5) @interpolate(flat) params: vec4<f32>,
     @location(6) @interpolate(flat) clip: vec4<f32>,
     @location(7) @interpolate(flat) edges: vec4<f32>,
+    @location(8) @interpolate(flat) near_cover: vec4<f32>,
+    @location(9) @interpolate(flat) far_cover: vec4<f32>,
+    @location(10) @interpolate(flat) covered: vec4<f32>,
 }
 
 // An image between two places, which may lie between pixels.
@@ -167,6 +175,11 @@ fn is_merged(kind: f32) -> bool {
             low = min(low, drip.xy - drip.z - reach);
             high = max(high, drip.xy + drip.z + reach);
         }
+        for (var i = 0; i < i32(screen.rest.x); i++) {
+            let piece = screen.pieces[2 * i];
+            low = min(low, piece.xy - reach);
+            high = max(high, piece.xy + piece.zw + reach);
+        }
         quad = vec4<f32>(low, high - low);
     }
     var pos = quad.xy + at * quad.zw;
@@ -189,6 +202,9 @@ fn is_merged(kind: f32) -> bool {
     out.params = v.params;
     out.clip = v.clip;
     out.edges = v.edges;
+    out.near_cover = v.near_cover;
+    out.far_cover = v.far_cover;
+    out.covered = v.covered;
     return out;
 }
 
@@ -273,9 +289,46 @@ fn with_drip(at: vec2<f32>, d: f32) -> f32 {
     return smooth_min(d, length(at - drip.xy) - drip.z, drip.w);
 }
 
-// As `merge::distance` and `merge::with_chain`: the bar `body`, the menu `hang` from it, the
-// droplets splitting off it and a drop below it as one blended surface.
+// How softly a film blends at its ends, of its middle.
+const FILM_SIDES: f32 = 0.45;
+
+// `bar` with the pieces of glass standing on their own added.
+fn with_pieces(at: vec2<f32>, bar: f32, power: f32) -> f32 {
+    var d = bar;
+    var before = bar;
+    for (var i = 0; i < i32(screen.rest.x); i++) {
+        let rect = screen.pieces[2 * i];
+        let how = screen.pieces[2 * i + 1];
+        let half = rect.zw * 0.5;
+        let own = corner_distance(at, rect.xy + half, half, how.x, power);
+        if (how.z > 2.5) {
+            d = smooth_min(d, own, how.y);
+            continue;
+        }
+        var blend = how.y;
+        if (how.z > 0.5 && how.z < 1.5) {
+            let out = min(abs(at.x - rect.x - half.x) / half.x, 1.0);
+            blend = blend * (1.0 - (1.0 - FILM_SIDES) * out);
+        }
+        d = min(d, smooth_min(before, own, blend));
+        if (how.z < 1.5) {
+            before = own;
+        }
+    }
+    return d;
+}
+
+// As `merge::distance` and `merge::with_chain`: the bar `body`, unless it is
+// away, the menu `hang` from it, the droplets splitting off it, a drop below it and the pieces of
+// glass standing on their own as one blended surface.
 fn merged(at: vec2<f32>, body: vec4<f32>, radius: f32, power: f32, hang: vec4<f32>, rounding: f32, blend: f32) -> f32 {
+    if (body.z < 1.0 || body.w < 1.0) {
+        return with_pieces(at, 1.0e6, power);
+    }
+    return with_pieces(at, with_bar(at, body, radius, power, hang, rounding, blend), power);
+}
+
+fn with_bar(at: vec2<f32>, body: vec4<f32>, radius: f32, power: f32, hang: vec4<f32>, rounding: f32, blend: f32) -> f32 {
     let bar = corner_distance(at, body.xy + body.zw * 0.5, body.zw * 0.5, radius, power);
     if (hang.w < 0.5 || hang.z < 1.0) {
         return with_drip(at, with_chain(at, bar, body, radius, power));
@@ -366,13 +419,27 @@ fn glass(v: Out, center: vec2<f32>, radius: f32, power: f32, pixel: f32) -> vec4
     return (vec4<f32>(tint * rim, rim) + body * (1.0 - rim)) * shown;
 }
 
+// As `ui::PANEL_RADIUS`, the corners of what lies over a sprite.
+const COVER_RADIUS: f32 = 16.0;
+
+// How much shows at `at` past `cover`, which hides `by` of what is under it.
+fn past_cover(at: vec2<f32>, cover: vec4<f32>, by: f32) -> f32 {
+    if (by <= 0.0) {
+        return 1.0;
+    }
+    let half = cover.zw * 0.5;
+    let d = corner_distance(at, cover.xy + half, half, COVER_RADIUS, 2.0);
+    return 1.0 - by * clamp(0.5 - d * screen.pad.x, 0.0, 1.0);
+}
+
 @fragment fn fs(v: Out) -> @location(0) vec4<f32> {
     if (is_merged(v.params.y)) {
         return shade(v);
     }
     let top = v.edges.y * clamp(1.0 - (v.local.y - v.edges.x) / EDGE_DEPTH, 0.0, 1.0);
     let bottom = v.edges.w * clamp(1.0 - (v.edges.z - v.local.y) / EDGE_DEPTH, 0.0, 1.0);
-    return shade(v) * (1.0 - top) * (1.0 - bottom);
+    let shown = past_cover(v.local, v.near_cover, v.covered.x) * past_cover(v.local, v.far_cover, v.covered.y);
+    return shade(v) * (1.0 - top) * (1.0 - bottom) * shown;
 }
 
 // A mask drawn at another size than it was made at. Nothing past its own part of the atlas counts.
@@ -493,7 +560,8 @@ fn shade(v: Out) -> vec4<f32> {
     }
     if (kind < 3.5) {
         let d = corner_distance(v.local, center, v.rect.zw * 0.5, radius, power);
-        return v.color * inside_line(d, v.uv.x, pixel);
+        let fade = 1.0 - v.uv.y * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
+        return v.color * fade * inside_line(d, v.uv.x, pixel);
     }
     if (kind < 4.5) {
         let a = v.rect.xy + v.uv.xy;
@@ -538,8 +606,8 @@ fn shade(v: Out) -> vec4<f32> {
     }
     if (kind > 8.5) {
         let inside = clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
-        let fall = clamp(1.0 - length((v.local - v.rect.xy) / v.uv.zw), 0.0, 1.0);
-        return v.color * inside * fall * fall;
+        let fall = clamp(1.0 - length((v.local - v.rect.xy - v.uv.xy) / v.uv.zw), 0.0, 1.0);
+        return v.color * inside * select(fall * fall, fall, v.uv.x > 0.0);
     }
     if (kind > 7.5) {
         let light = textureSampleLevel(atlas, blended, v.texel, 0.0);
@@ -592,6 +660,7 @@ pub struct View {
     /// Whole pixels at the scale drawn at, so what is crisp stays crisp.
     pub shift: [f32; 2],
     pub chain: Chain,
+    pub pieces: Pieces,
 }
 
 impl View {
@@ -600,8 +669,39 @@ impl View {
             size,
             shift: [0.0; 2],
             chain: NO_CHAIN,
+            pieces: NO_PIECES,
         }
     }
+}
+
+/// The pieces of glass standing on their own as the shader takes them, and how many there are: two
+/// rows to each, its rect, then its radius, blend and how it joins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pieces {
+    pub count: usize,
+    pub rows: [[f32; 4]; 2 * MAX_PIECES],
+}
+
+pub const NO_PIECES: Pieces = Pieces {
+    count: 0,
+    rows: [[0.0; 4]; 2 * MAX_PIECES],
+};
+
+/// `pieces` as the shader takes them; past [`MAX_PIECES`] are left out.
+pub fn pieces_of(pieces: &[Piece]) -> Pieces {
+    let mut taken = NO_PIECES;
+    for (index, piece) in pieces.iter().take(MAX_PIECES).enumerate() {
+        let join = match piece.join {
+            Join::Piece => 0.0,
+            Join::Film => 1.0,
+            Join::Aside => 2.0,
+            Join::All => 3.0,
+        };
+        taken.rows[2 * index] = piece.rect;
+        taken.rows[2 * index + 1] = [piece.radius, piece.blend, join, 0.0];
+        taken.count = index + 1;
+    }
+    taken
 }
 
 /// The droplets splitting off the bar as the shader takes them: two rows to each, its left edge,
@@ -610,6 +710,9 @@ impl View {
 pub type Chain = [[f32; 4]; 2 * MAX_DROPS + 1];
 
 pub const NO_CHAIN: Chain = [[0.0; 4]; 2 * MAX_DROPS + 1];
+
+/// How many rows the shader's `Screen` takes.
+const SCREEN_ROWS: usize = 2 + NO_CHAIN.len() + 2 * MAX_PIECES;
 
 /// `chain` as the shader takes it; past [`MAX_DROPS`] are left out.
 pub fn chain_of(chain: &[Split]) -> Chain {
@@ -641,6 +744,23 @@ pub fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+/// Up to two cards lying over a sprite, which does not show through them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, NoUninit)]
+pub struct Covers {
+    /// Left, top, width and height.
+    pub rects: [[f32; 4]; 2],
+    /// How much of it each hides, from 0 to 1, in the first two.
+    pub by: [f32; 4],
+}
+
+impl Covers {
+    pub const NONE: Self = Self {
+        rects: [[0.0; 4]; 2],
+        by: [0.0; 4],
+    };
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 pub struct Sprite {
@@ -655,9 +775,10 @@ pub struct Sprite {
     /// Where it fades out under the edges of what it scrolls in: the top edge and how much, then
     /// the bottom edge and how much, each over the shader's `EDGE_DEPTH`.
     pub edges: [f32; 4],
+    pub covers: Covers,
 }
 
-const _: () = assert!(size_of::<Sprite>() == 6 * size_of::<[f32; 4]>());
+const _: () = assert!(size_of::<Sprite>() == 9 * size_of::<[f32; 4]>());
 
 /// For a sprite that fades under no edge.
 pub const NO_EDGES: [f32; 4] = [0.0; 4];
@@ -710,12 +831,13 @@ impl Sprite {
             params: [radius, SHAPE, power, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
-    /// This shape's color fading down it, to `1 - by` of itself at its foot.
+    /// This shape's or ring's color fading down it, to `1 - by` of itself at its foot.
     pub fn fading_down(mut self, by: f32) -> Self {
-        self.uv[0] = by;
+        self.uv[usize::from(self.params[1] == RING)] = by;
         self
     }
 
@@ -743,6 +865,7 @@ impl Sprite {
             params: [0.0, IMAGE, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -764,6 +887,7 @@ impl Sprite {
             params: [radius, SHADOW, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -788,6 +912,7 @@ impl Sprite {
             params: [radius, SHADOW, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -797,6 +922,7 @@ impl Sprite {
             Self {
                 clip: self.clip,
                 edges: self.edges,
+                covers: self.covers,
                 ..Self::drop_shadow(shape, self.color, self.params[0], self.uv[0], self.uv[1])
             }
         } else {
@@ -830,6 +956,7 @@ impl Sprite {
             params: [radius, SHADOW, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -853,6 +980,7 @@ impl Sprite {
             params: [width / 2.0, LINE, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -866,6 +994,7 @@ impl Sprite {
             params: [0.0, AREA, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -878,6 +1007,7 @@ impl Sprite {
             params: [radius, GLOW, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -890,6 +1020,21 @@ impl Sprite {
             params: [radius, WASH, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
+        }
+    }
+
+    /// As [`Self::wash`], lit evenly from `at` in from its left and top, `reach` across and down.
+    pub fn wash_from(
+        rect: [f32; 4],
+        color: [f32; 4],
+        radius: f32,
+        at: (f32, f32),
+        reach: (f32, f32),
+    ) -> Self {
+        Self {
+            uv: [at.0, at.1, reach.0, reach.1],
+            ..Self::wash(rect, color, radius)
         }
     }
 
@@ -903,6 +1048,7 @@ impl Sprite {
             params: [stroke / 2.0, ARC, 2.0, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -990,6 +1136,7 @@ impl Sprite {
             params: [radius, part, power, 0.0],
             clip: [merge.radius, merge.blend, 0.0, 0.0],
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -1008,6 +1155,7 @@ impl Sprite {
             params: [radius, MERGED_SHADOW, power, 0.0],
             clip: [merge.radius, merge.blend, sigma, drop],
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -1027,6 +1175,7 @@ impl Sprite {
             params: [radius, MERGED_GLOW, power, fade],
             clip: [merge.radius, merge.blend, 0.0, 0.0],
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -1039,6 +1188,7 @@ impl Sprite {
             params: [radius, SOFT, power, 0.0],
             clip: NO_CLIP,
             edges: NO_EDGES,
+            covers: Covers::NONE,
         }
     }
 
@@ -1069,6 +1219,10 @@ impl Sprite {
         if self.edges != NO_EDGES {
             self.edges[0] += y;
             self.edges[2] += y;
+        }
+        for rect in &mut self.covers.rects {
+            rect[0] += x;
+            rect[1] += y;
         }
         if self.params[1] == SHAPE && self.uv[1] > 0.0 {
             self.uv[2] += x;
@@ -1121,6 +1275,12 @@ impl Sprite {
     /// Keeps it inside `clip` as well as anything already cutting it off.
     pub fn within(mut self, clip: [f32; 4]) -> Self {
         self.clip = overlap(self.clip, clip);
+        self
+    }
+
+    /// Hidden where `covers` lie over it.
+    pub fn under(mut self, covers: Covers) -> Self {
+        self.covers = covers;
         self
     }
 
@@ -1496,16 +1656,13 @@ impl Gpu {
         });
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: (32 + size_of::<Chain>()) as u64,
+            size: SCREEN_ROWS as u64 * size_of::<[f32; 4]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(
-            &screen,
-            0,
-            must_cast_slice(&[size[0], size[1], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        );
-        queue.write_buffer(&screen, 32, must_cast_slice(&NO_CHAIN));
+        let mut rows = [[0.0; 4]; SCREEN_ROWS];
+        rows[0] = [size[0], size[1], 0.0, 0.0];
+        queue.write_buffer(&screen, 0, must_cast_slice(&rows));
         let items = RefCell::new(sprite_room(&device, FIRST_ROOM));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
@@ -1517,7 +1674,10 @@ impl Gpu {
             2 => Float32x4,
             3 => Float32x4,
             4 => Float32x4,
-            5 => Float32x4
+            5 => Float32x4,
+            6 => Float32x4,
+            7 => Float32x4,
+            8 => Float32x4
         ];
         let blend = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1752,10 +1912,12 @@ impl Gpu {
         }
         let [width, height] = view.size;
         let [x, y] = view.shift;
-        let mut screen = [[0.0; 4]; 2 + NO_CHAIN.len()];
+        let mut screen = [[0.0; 4]; SCREEN_ROWS];
         screen[0] = [width, height, scale, 0.0];
-        screen[1] = [x, y, 0.0, 0.0];
-        screen[2..].copy_from_slice(&view.chain);
+        screen[1] = [x, y, view.pieces.count as f32, 0.0];
+        let (chain, pieces) = screen[2..].split_at_mut(view.chain.len());
+        chain.copy_from_slice(&view.chain);
+        pieces.copy_from_slice(&view.pieces.rows);
         self.queue
             .write_buffer(&self.screen, 0, must_cast_slice(&screen));
         self.queue.write_buffer(&items, 0, must_cast_slice(sprites));

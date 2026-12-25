@@ -95,9 +95,8 @@ pub fn list(
                 y: row.y.value() + rise,
                 height,
                 opacity: shown,
-                from_bottom: false,
                 drawn: None,
-                cut: (0.0, 0.0),
+                covers: Default::default(),
                 leaving: row.leaving,
             };
             Some((place, line(row, height, &events, state, p)?))

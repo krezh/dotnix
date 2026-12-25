@@ -5,15 +5,18 @@ use std::{
         Arc,
         mpsc::{self, Receiver, Sender},
     },
+    time::Instant,
 };
 
 use super::{
     Event, State,
+    chime::Sound,
     history::{self, Write},
     lock,
     notification::{Notification, Reason, Signal, release_id},
     server,
     settings::Settings,
+    speaker,
 };
 use crate::{
     features::{
@@ -29,6 +32,7 @@ pub struct Notifications {
     pub(super) store: RefCell<State>,
     pub(super) signals: Sender<Signal>,
     pub(super) history: Sender<Write>,
+    pub(super) chimes: Sender<speaker::Request>,
     pub(super) settings: Current<Settings>,
     /// Those features posted that island still has, by id.
     pub(super) posted: RefCell<HashMap<u32, Origin>>,
@@ -48,20 +52,28 @@ impl Notifications {
         let latest = settings.clone();
         feed.clone()
             .supervise(move |feed| history::work(feed, &writes, latest.get().history_days));
+        let (chimes, asked) = mpsc::channel();
+        feed.clone().supervise(move |_| speaker::work(&asked));
         let private = settings.get().privacy.private;
+        let sound = settings.get().chime.sound;
         let notifications = Self {
             feed,
             store: RefCell::default(),
             signals,
             history,
+            chimes,
             settings,
             posted: RefCell::default(),
         };
-        notifications.change(|store| store.private = private);
+        notifications.change(|store| {
+            store.private = private;
+            store.chime = sound;
+        });
         notifications
     }
 
-    /// Whether they are private, as set since, stays unless the config changes that very setting.
+    /// Whether they are private and the chime, as set since, stay unless the config changes that
+    /// very setting.
     pub(super) fn reload(&self, section: Option<&toml::Value>) {
         let before = self.settings.get();
         self.settings.set(section);
@@ -75,6 +87,9 @@ impl Notifications {
             if private != before.privacy.private {
                 store.private = private;
             }
+            if settings.chime.sound != before.chime.sound {
+                store.chime = settings.chime.sound;
+            }
             Arc::make_mut(&mut store.history)
                 .retain(|kept| !history::aged(kept.notification.received, days));
         });
@@ -85,6 +100,20 @@ impl Notifications {
         change(&mut store);
         store.version += 1;
         self.feed.publish(store.clone());
+    }
+
+    /// Plays the chosen sound; `picked` when the user just chose it.
+    pub(super) fn chime(&self, picked: bool) {
+        let sound = self.store.borrow().chime;
+        if sound == Sound::Off {
+            return;
+        }
+        let _ = self.chimes.send(speaker::Request {
+            sound,
+            volume: f32::from(self.settings.get().chime.volume.min(100)) / 100.0,
+            picked,
+            at: Instant::now(),
+        });
     }
 
     /// To its app over D-Bus, or to the feature that posted it.

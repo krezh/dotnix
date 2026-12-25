@@ -61,19 +61,23 @@ impl Island {
         let goal = self.width_goal();
         let x = ((viewport - goal) / 2.0 * scale).round() / scale + (goal - w) / 2.0;
         self.body = [x, top, w, h];
-        let (radius, power) = self.look.corner;
-        let radius = radius.min(h / 2.0);
+        let power = self.look.corner.1;
+        let radius = self.body_radius();
+        self.glass = self.placed_glass();
+        let away = w < 1.0 || h < 1.0;
         let mut sprites = std::mem::take(&mut self.frame);
         sprites.clear();
         self.beaming = false;
         self.bar_behind = None;
-        if w < 1.0 || h < 1.0 {
+        if away {
             self.placed.clear();
             self.bubble.unplace();
             self.chain = NO_CHAIN;
             self.splits.clear();
             self.drip_shape = [0.0; 4];
-            return sprites;
+            if self.glass.is_empty() {
+                return sprites;
+            }
         }
 
         self.place_menu(painter);
@@ -83,9 +87,13 @@ impl Island {
         self.merge = merge;
         let (reach, _) = self.stand.shift(scale);
         let room = (-reach, viewport + reach);
-        let open = self.stage.mode != Mode::Collapsed;
+        let open = !self.stage.resting();
         let shaped = self.bar_shaped();
-        let mut chain = self.bubble.chain(body, room, (open, shaped), scale);
+        let mut chain = if away {
+            Vec::new()
+        } else {
+            self.bubble.chain(body, room, (open, shaped), scale)
+        };
         if self.stage.perching() && !chain.is_empty() {
             let left = chain.iter().fold(body[0], |left, split| left.min(split.x));
             let right = chain.iter().fold(body[0] + body[2], |right, split| {
@@ -109,12 +117,18 @@ impl Island {
         let base = behind.unwrap_or(body);
         self.chain = chain_of(&chain);
         self.splits.clone_from(&chain);
-        let drip = self.drip.take();
+        let drip = self.drip.take().filter(|_| !away);
         if let Some(drip) = &drip {
             self.chain[2 * MAX_DROPS] = drip.shape;
         }
         self.drip_shape = drip.as_ref().map_or([0.0; 4], |drip| drip.shape);
-        let merge = merge.or_else(|| (!chain.is_empty() || drip.is_some()).then(Merge::default));
+        let merge = merge.or_else(|| {
+            let blends = !chain.is_empty() || drip.is_some() || !self.glass.is_empty();
+            blends.then(|| Merge {
+                hang: [body[0], body[1], 0.0, 0.0],
+                ..Merge::default()
+            })
+        });
         let corner = (radius, power);
         let fade = self.stage.morph.layers[COLLAPSED_LAYER]
             .value()

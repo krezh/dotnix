@@ -12,8 +12,9 @@ use std::{
 use super::{
     mascot::{Body, Mood, Pose, jelly},
     providers::claude::hook,
+    questions::Asker,
     runtime::Held,
-    sessions::session::{Activity, Request},
+    sessions::session::{Activity, Question, Request},
     settings::Mascot,
     state::{Provider, Source, State},
 };
@@ -66,11 +67,93 @@ impl Tab {
     }
 }
 
-/// How far into a request's questions you are, and what you picked for each.
+/// How far into the questions asked you are, and what you picked or typed for each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picks {
     pub(super) step: usize,
-    pub(super) chosen: Vec<Vec<usize>>,
+    answers: Vec<Given>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Given {
+    chosen: Vec<usize>,
+    typed: Option<String>,
+}
+
+impl Picks {
+    fn given(&mut self, step: usize) -> &mut Given {
+        if self.answers.len() <= step {
+            self.answers.resize_with(step + 1, Given::default);
+        }
+        &mut self.answers[step]
+    }
+
+    /// Picks `option` of question `step`; one of a single choice replaces the last answer.
+    pub(super) fn pick(&mut self, step: usize, option: usize, multi: bool) {
+        let given = self.given(step);
+        if !multi {
+            given.chosen = vec![option];
+            given.typed = None;
+        } else if let Some(at) = given.chosen.iter().position(|picked| *picked == option) {
+            given.chosen.remove(at);
+        } else {
+            given.chosen.push(option);
+        }
+    }
+
+    /// Answers question `step` in your own words, in place of what was picked for a single choice.
+    pub(super) fn write(&mut self, step: usize, text: String, multi: bool) {
+        let given = self.given(step);
+        given.typed = Some(text);
+        if !multi {
+            given.chosen.clear();
+        }
+    }
+
+    /// Takes back your own words for question `step`.
+    pub(super) fn erase(&mut self, step: usize) {
+        self.given(step).typed = None;
+    }
+
+    pub(super) fn has(&self, step: usize, option: usize) -> bool {
+        self.answers
+            .get(step)
+            .is_some_and(|given| given.chosen.contains(&option))
+    }
+
+    pub(super) fn typed(&self, step: usize) -> Option<&str> {
+        self.answers.get(step)?.typed.as_deref()
+    }
+
+    /// How many answers question `step` has.
+    pub(super) fn count(&self, step: usize) -> usize {
+        self.answers.get(step).map_or(0, |given| {
+            given.chosen.len() + usize::from(given.typed.is_some())
+        })
+    }
+
+    /// Whether any question has an answer.
+    pub(super) fn answered(&self) -> bool {
+        (0..self.answers.len()).any(|step| self.count(step) > 0)
+    }
+
+    /// The labels picked for each of `questions`, as they are listed, then your own words.
+    pub(super) fn answers(&self, questions: &[Question]) -> Vec<Vec<String>> {
+        questions
+            .iter()
+            .enumerate()
+            .map(|(step, question)| {
+                question
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter(|(option, _)| self.has(step, *option))
+                    .map(|(_, (label, _))| label.clone())
+                    .chain(self.typed(step).map(str::to_owned))
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 /// Tells one island's view from another's, as the pointer holds requests over it.
@@ -119,6 +202,8 @@ pub struct View {
     /// Requests waiting now, which keep the pop-up showing.
     pending: Vec<u64>,
     picks: HashMap<u64, Picks>,
+    /// The same for what the chat asks, by the question's own id, kept while the panel is closed.
+    chat_picks: Option<(String, Picks)>,
     pub(super) draft: String,
     /// The chat's model list is open.
     pub(super) picking_model: bool,
@@ -134,8 +219,8 @@ pub struct View {
     pub(super) typing: Option<Instant>,
     /// The requests as last seen, to tell which went.
     known: Vec<Request>,
-    /// Ones just gone, still sliding out, until then.
-    pub(super) leaving: Vec<(Request, Instant)>,
+    /// Until when each one just gone is still on its way out.
+    leaving: Vec<Instant>,
     moved: Option<Instant>,
     /// This island's Jelly, unless the mascot is off.
     jelly: Option<Body>,
@@ -175,14 +260,14 @@ impl View {
     }
 
     pub(super) fn sync(&mut self, state: &State, open: bool) {
-        // One answered or timed out slides out of the pop-up before it goes.
+        // One answered or timed out takes a moment to go, and presses wait for it.
         let now = Instant::now();
-        for gone in self
+        for _ in self
             .known
             .iter()
             .filter(|known| !state.requests.iter().any(|request| request.id == known.id))
         {
-            self.leaving.push((gone.clone(), now + reveal::LEAVE));
+            self.leaving.push(now + reveal::LEAVE);
             self.moved = Some(now);
         }
         if state
@@ -197,6 +282,13 @@ impl View {
         if open && !self.open {
             self.seen_lines = state.chat.lines.len();
             self.opens += 1;
+        }
+        if self
+            .chat_picks
+            .as_ref()
+            .is_some_and(|(id, _)| state.chat.waiting().is_none_or(|asked| asked.id != *id))
+        {
+            self.chat_picks = None;
         }
         let lines = &state.chat.lines;
         if self
@@ -329,8 +421,30 @@ impl View {
         self.pending = ids;
     }
 
-    pub(super) fn picks(&self, id: u64) -> Picks {
-        self.picks.get(&id).cloned().unwrap_or_default()
+    pub(super) fn picks(&self, asker: &Asker) -> Picks {
+        match asker {
+            Asker::Session(id) => self.picks.get(id),
+            Asker::Chat(id) => self
+                .chat_picks
+                .as_ref()
+                .filter(|(known, _)| known == id)
+                .map(|(_, picks)| picks),
+        }
+        .cloned()
+        .unwrap_or_default()
+    }
+
+    pub(super) fn picks_mut(&mut self, asker: &Asker) -> &mut Picks {
+        match asker {
+            Asker::Session(id) => self.picks.entry(*id).or_default(),
+            Asker::Chat(id) => {
+                let kept = self.chat_picks.take().filter(|(known, _)| known == id);
+                &mut self
+                    .chat_picks
+                    .insert(kept.unwrap_or_else(|| (id.clone(), Picks::default())))
+                    .1
+            }
+        }
     }
 
     /// Puts `text` in the field, typing itself in.
@@ -355,24 +469,6 @@ impl View {
         editing
     }
 
-    /// Picks `option` of the question being asked; one of a single choice replaces the last.
-    pub(super) fn pick(&mut self, id: u64, option: usize, multi: bool) {
-        let picks = self.picks.entry(id).or_default();
-        let step = picks.step;
-        if picks.chosen.len() <= step {
-            picks.chosen.resize(step + 1, Vec::new());
-        }
-        let chosen = &mut picks.chosen[step];
-        if !multi {
-            chosen.clear();
-            chosen.push(option);
-        } else if let Some(at) = chosen.iter().position(|picked| *picked == option) {
-            chosen.remove(at);
-        } else {
-            chosen.push(option);
-        }
-    }
-
     pub(super) fn is_expanded(&self, account: &Account) -> bool {
         self.expanded.contains(account)
     }
@@ -388,26 +484,15 @@ impl View {
         self.toggled_accounts.insert(account);
     }
     /// With nothing picked, this skips the question.
-    pub(super) fn next_question(&mut self, id: u64) {
+    pub(super) fn next_question(&mut self, asker: &Asker) {
         if self.steady() {
-            self.picks.entry(id).or_default().step += 1;
+            self.picks_mut(asker).step += 1;
             self.moved = Some(Instant::now());
         }
     }
 
     pub(super) fn steady(&self) -> bool {
         self.leaving.is_empty() && self.moved.is_none_or(|at| at.elapsed() >= STEADY)
-    }
-
-    pub(super) fn cards<'a>(&'a self, state: &'a State) -> Vec<(&'a Request, bool)> {
-        let mut cards: Vec<_> = state
-            .requests
-            .iter()
-            .map(|request| (request, false))
-            .chain(self.leaving.iter().map(|(request, _)| (request, true)))
-            .collect();
-        cards.sort_by_key(|(request, _)| request.id);
-        cards
     }
 }
 
@@ -425,7 +510,7 @@ impl Local for View {
     }
 
     fn popup(&self) -> bool {
-        !self.pending.is_empty() || !self.leaving.is_empty()
+        !self.pending.is_empty()
     }
 
     /// Only the chat is typed into.
@@ -445,7 +530,7 @@ impl Local for View {
     fn due(&self) -> Option<Instant> {
         self.leaving
             .iter()
-            .map(|(_, until)| *until)
+            .copied()
             .chain(self.jelly.as_ref().and_then(Body::due))
             .min()
     }
@@ -484,11 +569,11 @@ impl Local for View {
 }
 
 impl View {
-    /// Lets go of the requests that have finished sliding out, and wakes Jelly for what is due.
+    /// Lets go of the requests that have gone, and wakes Jelly for what is due.
     pub(super) fn settle(&mut self) {
         let now = Instant::now();
         let before = self.leaving.len();
-        self.leaving.retain(|(_, until)| *until > now);
+        self.leaving.retain(|until| *until > now);
         if self.leaving.len() != before {
             self.moved = Some(now);
         }

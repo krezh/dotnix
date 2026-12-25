@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, HashSet, hash_map},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -17,6 +17,8 @@ use crate::{
     stage::{CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
 };
 
+/// How long the front of a group is on its way before the next comes forward.
+const FORWARD_AFTER: Duration = Duration::from_millis(60);
 /// How far out the front of a group leaving whole is as the edges below it go.
 const EDGES_GO_AT: f32 = 0.4;
 /// Below a group, besides the gap between cards.
@@ -52,6 +54,8 @@ pub struct Stacked {
     clip: Option<f32>,
     /// The edges of the cards folded behind it that show below it.
     peeks: usize,
+    /// How far behind its own place the front of its group is, still coming forward.
+    front_behind: f32,
 }
 
 pub struct Folded {
@@ -60,8 +64,10 @@ pub struct Folded {
     pub peeks: usize,
     /// How far out each of those edges is, nearest first: 1 while folded, 0 once spread out.
     pub edges: [Spring; PEEKS.len()],
-    /// Leaving, with the next of its group showing where it no longer covers it.
-    pub uncovers: bool,
+    /// How many places behind the front one just uncovered still is, 0 once it is there.
+    forward: Spring,
+    /// How tall it was drawn behind the one it was folded behind, no more than its own height.
+    folded_height: f32,
 }
 
 /// How far out the edge at `index` is with `peeks` of them showing.
@@ -114,24 +120,26 @@ impl Kind for Groups {
             clip: place.clip,
             peeks: place.peeks,
             edges,
-            uncovers: false,
+            forward: Spring::new(0.0, SHAPE_SPRING, 0.002),
+            folded_height: 0.0,
         }
     }
 
     /// The front of a folded group gives no room back while others of it stay: the next of them is
-    /// already there under it, and takes over the edges showing below.
+    /// already there under it, and takes over the edges showing below. A taller one lends it the
+    /// difference, so the list does not close on it before it is out of the way.
     fn leave(row: &mut Row, placed: &[Place<Self>]) {
-        let stays = |app: &str| {
+        let next = row.notification().and_then(|front| {
             placed
                 .iter()
-                .any(|place| matches!(&place.body, Body::Card(card) if card.app == app))
-        };
+                .find(|place| matches!(&place.body, Body::Card(card) if card.app == front.app))
+        });
         if row.depth == 0
             && row.peeks > 0
-            && row.notification().is_some_and(|front| stays(&front.app))
+            && let Some(next) = next
         {
-            row.room = 0.0;
-            row.extra.uncovers = true;
+            row.room = (row.height() - next.height).max(0.0);
+            row.lends = true;
             for edge in &mut row.extra.edges {
                 edge.reset(0.0);
             }
@@ -146,9 +154,13 @@ impl Kind for Groups {
         if kept.animate && promoted {
             row.alpha.reset(alpha);
             row.y.reset(place.y);
+            row.extra.folded_height = row.height().min(place.height);
+            row.extra.forward.reset(1.0 + place.extra.front_behind);
+            row.extra
+                .forward
+                .retarget_at(0.0, SHAPE_SPRING, Instant::now() + FORWARD_AFTER);
             for (index, edge) in row.extra.edges.iter_mut().enumerate() {
-                edge.reset(shows(index, peeks + 1));
-                edge.retarget(shows(index, peeks), SHAPE_SPRING);
+                edge.reset(shows(index, peeks));
             }
         } else if kept.animate {
             row.alpha.retarget(alpha, CONTENT_IN);
@@ -170,6 +182,7 @@ impl Kind for Groups {
     }
 
     fn advance(folded: &mut Folded, out: f32, dt: f32, now: Instant) {
+        folded.forward.advance(dt, now);
         for edge in &mut folded.edges {
             // With all of a group going, its edges stay until the front is on its way.
             if out > EDGES_GO_AT && edge.target() > 0.0 {
@@ -180,7 +193,7 @@ impl Kind for Groups {
     }
 
     fn settled(folded: &Folded) -> bool {
-        folded.edges.iter().all(Spring::is_settled)
+        folded.forward.is_settled() && folded.edges.iter().all(Spring::is_settled)
     }
 }
 
@@ -190,6 +203,18 @@ impl Row {
     /// The front of a group with cards folded behind it, which opens the group when clicked.
     pub fn folded_front(&self) -> bool {
         !self.leaving && self.depth == 0 && self.peeks > 0
+    }
+
+    /// How many places behind the front of its group it is drawn, 0 once there.
+    pub fn behind(&self) -> f32 {
+        self.forward.value().max(0.0)
+    }
+
+    /// As tall as it shows by itself: as the card it is folded behind, easing to its own height as
+    /// it comes forward.
+    pub fn drawn_height(&self) -> f32 {
+        let own = self.clip.unwrap_or(self.height());
+        own + (self.folded_height - own) * self.behind().min(1.0)
     }
 
     pub fn notification(&self) -> Option<&Notification> {
@@ -311,11 +336,22 @@ impl MissedList {
         groups
     }
 
+    /// How far the front card of `app` still has to come forward.
+    fn front_behind(&self, app: &str) -> f32 {
+        self.rows
+            .rows()
+            .iter()
+            .filter(|row| !row.leaving && row.depth == 0)
+            .find(|row| row.notification().is_some_and(|card| card.app == app))
+            .map_or(0.0, Row::behind)
+    }
+
     fn placements(&self) -> (Vec<Place<Groups>>, f32) {
         const ALONE: Stacked = Stacked {
             depth: 0,
             clip: None,
             peeks: 0,
+            front_behind: 0.0,
         };
         let mut placed = Vec::new();
         let mut y = 0.0;
@@ -342,6 +378,10 @@ impl MissedList {
                 y += HEAD_H + HEAD_GAP;
             }
             if open || group.len() == 1 {
+                let place = Stacked {
+                    front_behind: self.front_behind(app),
+                    ..ALONE
+                };
                 let below = if group.len() > 1 { GROUP_GAP } else { 0.0 };
                 for item in group {
                     let height = self.card_height(item);
@@ -350,13 +390,14 @@ impl MissedList {
                         y,
                         height,
                         room: height + stack::GAP,
-                        extra: ALONE,
+                        extra: place,
                     });
                     y += height + stack::GAP;
                 }
                 y += below;
                 continue;
             }
+            let front_behind = self.front_behind(app);
             let front = self.card_height(group[0]);
             let peeks = (group.len() - 1).min(PEEKS.len());
             let below = PEEKS[..peeks].iter().sum::<f32>() + GROUP_GAP;
@@ -374,6 +415,7 @@ impl MissedList {
                         depth,
                         clip: (depth > 0).then_some(front),
                         peeks: if depth == 0 { peeks } else { 0 },
+                        front_behind,
                     },
                 });
             }

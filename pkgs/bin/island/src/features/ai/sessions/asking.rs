@@ -6,35 +6,34 @@ use super::session::{Answer, Ask, LineKind, LiveLine, Request};
 use crate::features::ai::{
     Ai, mascot,
     providers::harness,
+    questions::{self, Asker, Form},
     state::{Hold, Source},
     usage::format,
     view::View,
 };
 use crate::{
     components::{
-        card::{Look, Motion},
+        card::{Layer, Look, Motion},
         code::Scroll,
         item,
     },
     features::PanelCx,
     panel::{
         Block, ButtonRow, Code, CodeLine, CodeMotion, Countdown, FrameView, IconButton, Item, Lead,
-        Mark, Text, Tone, Trail,
+        Mark, RowLead, Text, Tone, Trail,
     },
     theme::{ACCENT, CRITICAL, GREEN, OVERLAY2, PEACH, SUBTEXT1},
     time,
 };
 
-/// As wide as a notification, so the two read as one kind of thing.
+/// The least what a request holds takes across.
 const MIN_W: f32 = 380.0;
 const LEAD: f32 = 36.0;
 /// Jelly in Claude's mark's place: large enough for its face, as in the panel's header.
 const JELLY_LEAD: f32 = 52.0;
-/// The check box or radio dot before each option.
-const CHOICE: f32 = 20.0;
 const SUBJECT_H: f32 = 240.0;
 
-/// The lead's side, which the text and buttons under the title line up past.
+/// The lead's side.
 fn lead(view: &View) -> f32 {
     if view.pose().is_some() {
         JELLY_LEAD
@@ -107,14 +106,15 @@ pub(in crate::features::ai) fn always(update: &Value) -> Option<String> {
     Some(format!("Always allow {what} {}", reach(update)))
 }
 
-fn buttons(buttons: Vec<IconButton>, lead: f32) -> Block {
+/// `lead` at the left, the way past what `buttons` at the right do.
+fn buttons(lead: RowLead, buttons: Vec<IconButton>) -> Block {
     Block::Buttons(ButtonRow {
-        lead: None,
+        lead: Some(lead),
         fill: false,
         labels: false,
         buttons,
         compact: true,
-        indent: lead + item::LEAD_GAP,
+        indent: 0.0,
         menu: None,
         end: false,
     })
@@ -151,7 +151,7 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
         })
     };
     let always = suggestion.as_ref().and_then(always);
-    let mut row = vec![IconButton::text("Deny", false, answer(Answer::Deny))];
+    let mut row = Vec::new();
     if always.is_some() {
         row.push(IconButton::text(
             "Always allow",
@@ -175,20 +175,28 @@ fn permission_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) 
             }),
         }));
     }
-    under.push(Block::Text(Text {
-        min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
-        ..Text::new(Tone::Caption(OVERLAY2), reason.clone())
-    }));
+    if !reason.is_empty() {
+        under.push(Block::Text(Text {
+            min_width: Some(MIN_W),
+            ..Text::new(Tone::Caption(OVERLAY2), reason.clone())
+        }));
+    }
     if let Some(always) = always {
         under.push(Block::Text(Text {
-            min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
+            min_width: Some(MIN_W),
             ..Text::new(Tone::Caption(OVERLAY2), always)
         }));
     }
-    vec![
-        Block::Item(item_for(request, at, 0, view), under),
-        buttons(row, lead(view)),
-    ]
+    // Under the lead too, as a question's form is, so it has the same room on both sides.
+    let mut blocks = vec![Block::Item(item_for(request, at, 0, view), Vec::new())];
+    if !under.is_empty() {
+        blocks.push(Block::Grid(1, [0.0, item::MESSAGE_GAP], under));
+    }
+    blocks.push(buttons(
+        RowLead::Button(IconButton::text("Deny", false, answer(Answer::Deny))),
+        row,
+    ));
+    blocks
 }
 
 fn question_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
@@ -196,130 +204,42 @@ fn question_blocks(request: &Request, at: &str, view: &View, p: &PanelCx<'_>) ->
         return Vec::new();
     };
     let id = request.id;
-    let picks = view.picks(id);
-    let step = picks.step.min(questions.len().saturating_sub(1));
+    let asker = Asker::Session(id);
+    let step = questions::step(&view.picks(&asker), questions);
     let question = &questions[step];
-    let chosen = picks.chosen.get(step).cloned().unwrap_or_default();
-    let last = step + 1 == questions.len();
-    let multi = question.multi;
-    let mut under = vec![Block::Text(Text {
-        min_width: Some(MIN_W - lead(view) - item::LEAD_GAP),
-        ..Text::new(
-            Tone::Caption(SUBTEXT1),
-            format!(
-                "{} · {} of {}{}",
-                question.header,
-                step + 1,
-                questions.len(),
-                if multi { " · pick one or more" } else { "" }
-            ),
-        )
-    })];
-    for (index, (label, description)) in question.options.iter().enumerate() {
-        let picked = chosen.contains(&index);
-        under.push(Block::Frame(
-            FrameView {
-                // Named for its question too, so the next question's options rise in.
-                id: format!("{at}-q{step}-option-{index}").into(),
-                look: Look::Inset,
-                on_click: Some(p.on_local::<Ai>(move |_, view| view.pick(id, index, multi))),
-                on_hover: None,
-                on_dismiss: None,
-                countdown: None,
-                selected: picked,
-                motion: Motion::Appear,
-                shown_height: None,
-                min_height: None,
-            },
-            vec![Block::Item(
-                Item {
-                    id: format!("{at}-q{step}-option-{index}-item").into(),
-                    lead: Some(Lead {
-                        mark: Some(Mark::Choice {
-                            picked,
-                            many: multi,
-                        }),
-                        size: Some(CHOICE),
-                        ..Default::default()
-                    }),
-                    title: label.clone().into(),
-                    wrap: true,
-                    ..Default::default()
-                },
-                (!description.is_empty())
-                    .then(|| Block::Text(Text::new(Tone::Caption(OVERLAY2), description.clone())))
-                    .into_iter()
-                    .collect(),
-            )],
-        ));
+    // The tabs name the questions; one alone is named here.
+    let mut about = Vec::new();
+    if questions.len() == 1 && !question.header.is_empty() {
+        about.push(question.header.as_str());
     }
-    let labels: Vec<Vec<String>> = questions
-        .iter()
-        .map(|question| {
-            question
-                .options
-                .iter()
-                .map(|(label, _)| label.clone())
-                .collect()
-        })
-        .collect();
-    // Without a pick, Next skips the question; Send waits until some question has one.
-    let ready = !chosen.is_empty();
-    let answered = picks.chosen.iter().any(|chosen| !chosen.is_empty());
-    // A question that takes several answers counts them on the button.
-    let label = |text: &str| {
-        if multi && ready {
-            format!("{text} ({})", chosen.len())
+    if question.multi {
+        about.push(if about.is_empty() {
+            "Pick any"
         } else {
-            text.to_owned()
-        }
-    };
-    let next = if last {
-        let send = p.on_local::<Ai>(move |ai, view| {
-            let picks = view.picks(id);
-            if picks.chosen.iter().all(Vec::is_empty) || !view.steady() {
-                return;
-            }
-            let picked = labels
-                .iter()
-                .enumerate()
-                .map(|(step, options)| {
-                    picks
-                        .chosen
-                        .get(step)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|index| options.get(*index).cloned())
-                        .collect()
-                })
-                .collect();
-            ai.answer(id, Answer::Picked(picked));
+            "pick any"
         });
-        IconButton::text(label("Send answers"), answered, send)
-    } else {
-        IconButton::text(
-            if ready {
-                label("Next")
-            } else {
-                "Skip".to_owned()
-            },
-            ready,
-            p.on_local::<Ai>(move |_, view| view.next_question(id)),
-        )
-    };
-    let terminal = IconButton::text(
-        "Reply in terminal",
-        false,
-        p.on_local::<Ai>(move |ai, view| {
-            if view.steady() {
-                ai.answer(id, Answer::Terminal);
-            }
-        }),
+    }
+    let caption = (!about.is_empty()).then(|| Block::caption(about.join(" · "), SUBTEXT1));
+    let head = Block::Item(
+        item_for(request, at, step, view),
+        caption.into_iter().collect(),
     );
-    vec![
-        Block::Item(item_for(request, at, step, view), under),
-        buttons(vec![terminal, next], lead(view)),
-    ]
+    let form = Form {
+        asker,
+        questions,
+        narrow: Some(MIN_W),
+        past: (
+            "Reply in terminal".into(),
+            p.on_local::<Ai>(move |ai, view| {
+                if view.steady() {
+                    ai.answer(id, Answer::Terminal);
+                }
+            }),
+        ),
+        before: None,
+    };
+    // Under the lead too, so it has the same room on both sides of the card.
+    vec![head, questions::form(form, at, view, p)]
 }
 
 /// Led by Jelly when it is on, otherwise Claude's mark.
@@ -372,13 +292,12 @@ fn countdown(request: &Request, hold: Hold) -> Option<Countdown> {
 }
 
 /// One request as a card of its own, with what it asks and the ways to answer. `countdown` shows
-/// the time it has left, as a pop-up does; `leaving` slides out one just answered.
+/// the time it has left, as a pop-up does.
 pub(in crate::features::ai) fn frame(
     request: &Request,
     view: &View,
     p: &PanelCx<'_>,
-    countdown: Option<Hold>,
-    leaving: bool,
+    hold: Hold,
 ) -> Block {
     let at = format!("ai-request-{}", request.id);
     let blocks = match request.ask {
@@ -388,17 +307,16 @@ pub(in crate::features::ai) fn frame(
     Block::Frame(
         FrameView {
             id: at.clone().into(),
-            look: Look::Raised { urgent: false },
+            look: Look::Layered(Layer {
+                on_glass: true,
+                ..Layer::default()
+            }),
             on_click: None,
             on_hover: None,
             on_dismiss: None,
-            countdown: countdown.and_then(|hold| self::countdown(request, hold)),
+            countdown: countdown(request, hold),
             selected: false,
-            motion: if leaving {
-                Motion::Leave
-            } else {
-                Motion::Appear
-            },
+            motion: Motion::Still,
             shown_height: None,
             min_height: None,
         },

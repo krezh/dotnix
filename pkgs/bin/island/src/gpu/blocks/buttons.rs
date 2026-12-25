@@ -267,6 +267,19 @@ pub(super) fn buttons_shown(mut row: ButtonRow, labels: bool) -> Node {
             .text_size(SMALL_SIZE)
             .color(OVERLAY2)
             .child(text(words).nowrap()),
+        RowLead::Button(button) => button_strip(
+            ButtonRow {
+                lead: None,
+                buttons: vec![button],
+                compact: row.compact,
+                indent: 0.0,
+                menu: None,
+                end: false,
+                fill: false,
+                labels,
+            },
+            labels,
+        ),
         RowLead::Item(..) => div(),
     };
     div()

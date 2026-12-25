@@ -2,7 +2,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::*;
 use crate::{
-    components::stack::opening,
+    components::{measure::Measure, stack::opening},
     features::notifications::{missed_list::Body, notification::Expire},
     panel::Placed,
 };
@@ -315,7 +315,7 @@ fn the_front_of_a_folded_group_uncovers_the_next_as_it_slides_off() {
             .blocks
             .iter()
             .filter(|(place, _)| place.drawn.is_none() && !place.leaving)
-            .map(|(place, _)| (place.cut, place.y, place.opacity))
+            .map(|(place, _)| (place.covers[0], place.y, place.opacity))
             .next_back()
             .unwrap();
         let leaving = placed
@@ -325,24 +325,160 @@ fn the_front_of_a_folded_group_uncovers_the_next_as_it_slides_off() {
             .map(|at| (at, placed.blocks[at].0.offset));
         (front, leaving, placed.blocks.len())
     };
-    let ((cut, y, opacity), leaving, count) = shown(&rows);
-    assert_eq!(cut, (0.0, LIST_W), "covered whole at first");
+    let behind = |rows: &MissedList| {
+        rows.rows()
+            .iter()
+            .find(|row| !row.leaving && row.depth == 0 && row.notification().is_some())
+            .unwrap()
+            .behind()
+    };
+    let rest = rows.rows()[0].y.target() + 30.0;
+    let ((cover, y, opacity), leaving, count) = shown(&rows);
+    assert_eq!(behind(&rows), 1.0);
+    assert_eq!(y, rest + stack::PEEKS[0], "where its edge already showed");
+    assert_eq!((cover.rect[0], cover.rect[2], cover.by), (0.0, LIST_W, 1.0));
+    assert_eq!(
+        cover.rect[1],
+        -stack::PEEKS[0],
+        "only its edge shows at first"
+    );
     assert_eq!(opacity, 1.0, "there already, not fading in");
     assert_eq!(
         leaving,
         Some((count - 1, 0.0)),
         "the leaving one lies on top"
     );
-    for _ in 0..8 {
-        rows.advance(1.0 / 120.0, Instant::now());
+    for frame in 0..14 {
+        rows.advance(
+            1.0 / 120.0,
+            Instant::now() + Duration::from_secs_f32(frame as f32 / 120.0),
+        );
     }
-    let ((cut, moved, _), leaving, _) = shown(&rows);
+    let ((cover, moved, _), leaving, _) = shown(&rows);
     let offset = leaving.unwrap().1;
     assert!(offset > 0.0);
-    assert!((LIST_W - cut.1 - offset - 14.0).abs() < 0.01);
-    assert_eq!(moved, y, "it stays where it lies");
+    assert_eq!(
+        cover.rect[0], offset,
+        "it shows where the front no longer is"
+    );
+    assert!(rest < moved && moved < y, "it comes forward as it shows");
     settle(&mut rows);
-    let ((cut, ..), leaving, _) = shown(&rows);
-    assert_eq!((cut, leaving), ((0.0, 0.0), None));
+    let ((cover, y, _), leaving, _) = shown(&rows);
+    assert_eq!((cover, leaving), (Default::default(), None));
+    assert_eq!((y, behind(&rows)), (rest, 0.0));
     assert_eq!(rows.visible_height(), height - 8.0, "one edge fewer");
+}
+
+#[test]
+fn one_dismissed_while_coming_forward_leaves_the_next_where_its_edge_was() {
+    let now = Instant::now();
+    let mut rows = MissedList::default();
+    let items: Vec<_> = (1..=5).map(notification).collect();
+    rows.sync(&items, false, now);
+    let edges = |rows: &MissedList| -> Vec<(f32, f32)> {
+        layout(rows)
+            .blocks
+            .iter()
+            .filter(|(place, _)| place.drawn.is_some())
+            .map(|(place, _)| (place.y + place.height, place.inset))
+            .collect()
+    };
+    rows.sync(&items[1..], true, now);
+    for frame in 0..14 {
+        rows.advance(
+            1.0 / 120.0,
+            Instant::now() + Duration::from_secs_f32(frame as f32 / 120.0),
+        );
+    }
+    let (bottom, inset) = edges(&rows)[0];
+    rows.sync(&items[2..], true, now);
+    let next = rows
+        .rows()
+        .iter()
+        .position(|row| !row.leaving && row.depth == 0 && row.notification().is_some())
+        .unwrap();
+    let behind = rows.rows()[next].behind();
+    assert!((stack::drawn_in(behind) - inset).abs() < 0.01);
+    let placed = layout(&rows);
+    let (at, _) = placed
+        .blocks
+        .iter()
+        .rfind(|(place, _)| place.drawn.is_none() && !place.leaving)
+        .unwrap();
+    assert!((at.y + at.height - bottom).abs() < 0.01);
+}
+
+#[test]
+fn nothing_shows_through_two_cards_leaving_one_after_the_other() {
+    let now = Instant::now();
+    let mut rows = MissedList::default();
+    let items: Vec<_> = (1..=4).map(notification).collect();
+    rows.sync(&items, false, now);
+    rows.sync(&items[1..], true, now);
+    rows.sync(&items[2..], true, now);
+    let placed = layout(&rows);
+    let covered: Vec<f32> = placed
+        .blocks
+        .iter()
+        .filter(|(place, block)| place.drawn.is_none() && matches!(block, Block::Frame(..)))
+        .map(|(place, _)| place.covers.iter().map(|cover| cover.by).sum())
+        .collect();
+    assert_eq!(covered.iter().filter(|by| **by == 0.0).count(), 1);
+    assert_eq!(covered.iter().filter(|by| **by == 2.0).count(), 1);
+}
+
+#[test]
+fn a_tall_front_leaving_shorter_ones_closes_the_list_only_as_it_goes() {
+    let now = Instant::now();
+    let lines = |text: &str, _: f32, _: f32| text.len() / 10 + 1;
+    let mut rows = MissedList::default();
+    let tall = Notification {
+        body: "a line or so ".repeat(5),
+        ..from("Sonarr", 1)
+    };
+    let items = [
+        tall,
+        from("Sonarr", 2),
+        from("Sonarr", 3),
+        from("Sonarr", 4),
+        from("Radarr", 5),
+    ];
+    rows.sync(&items, false, now);
+    rows.measure(&Measure::new(&lines));
+    settle(&mut rows);
+    let below = |rows: &MissedList| {
+        let at = rows
+            .rows()
+            .iter()
+            .position(|row| row.notification().is_some_and(|card| card.app == "Radarr"))
+            .unwrap();
+        rows.drawn()[at].0
+    };
+    let bottoms = |rows: &MissedList| -> Vec<f32> {
+        layout(rows)
+            .blocks
+            .iter()
+            .filter(|(place, _)| place.drawn.is_none() && place.y + 1.0 < below(rows))
+            .map(|(place, _)| place.y + place.height)
+            .collect()
+    };
+    let (height, other) = (rows.full_height(), below(&rows));
+    let mut last = other;
+    for gone in 1..=2 {
+        rows.sync(&items[gone..], true, now);
+        assert!((below(&rows) - last).abs() < 0.01, "nothing below jumps");
+        for frame in 0..8 {
+            rows.advance(
+                1.0 / 120.0,
+                Instant::now() + Duration::from_secs_f32(frame as f32 / 120.0),
+            );
+            let next = below(&rows);
+            assert!(next <= last + 0.01, "it only closes");
+            assert!(bottoms(&rows).iter().all(|bottom| *bottom < next));
+            last = next;
+        }
+    }
+    settle(&mut rows);
+    assert!(rows.full_height() < height - 30.0);
+    assert!((other - below(&rows) - (height - rows.full_height())).abs() < 0.01);
 }

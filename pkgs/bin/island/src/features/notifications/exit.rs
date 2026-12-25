@@ -101,11 +101,6 @@ impl Exit {
         self.fold.value().clamp(0.0, 1.0)
     }
 
-    /// Sliding off with its room not closing yet.
-    pub fn is_sliding_off(&self) -> bool {
-        self.x.target() != 0.0 && !self.is_closing()
-    }
-
     pub fn is_closing(&self) -> bool {
         self.fold.target() == 0.0
     }

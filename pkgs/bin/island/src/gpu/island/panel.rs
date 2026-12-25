@@ -10,10 +10,10 @@ use crate::{
         chrome::Chrome,
         paint::Painter,
         panel::{self},
-        renderer::{Gpu, Sprite, inside},
+        renderer::{Gpu, NO_CLIP, Sprite, inside},
     },
     math::color,
-    stage::{CONTENT_DRIFT, Mode, SURFACE_W},
+    stage::{CONTENT_DRIFT, Mode, Panel, SURFACE_W},
     theme::TEXT,
     ui::INSET,
 };
@@ -35,7 +35,12 @@ impl Island {
             let layer = *layer;
             let faded = self.stage.morph.layers[layer].value().clamp(0.0, 1.0);
             let slide = &self.stage.morph.slides[layer];
-            let opacity = if slide.is_settled() || collapsed {
+            // Each of the pop-ups fades on its own and is cut to its own glass.
+            let pieces = layer == Panel::Popups.layer() && !self.stage.pieces.is_empty();
+            let clip = if pieces { NO_CLIP } else { clip };
+            let opacity = if pieces {
+                1.0
+            } else if slide.is_settled() || collapsed {
                 faded
             } else {
                 1.0
@@ -165,6 +170,11 @@ impl Island {
                     && let Some(range) = kept.whole(track.from, track.to)
                 {
                     panel::pulled_sprites(track.rect, self.stretch.value(), &mut own[range]);
+                }
+            }
+            for floating in &built.floating {
+                for sprite in &mut own[kept.range(floating.from, floating.to)] {
+                    *sprite = sprite.glided((0.0, 0.0), floating.off, scale);
                 }
             }
             if let Some(risen) = self.rises.get(&layer) {

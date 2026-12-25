@@ -12,10 +12,12 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
     features::ai::{
         providers,
+        sessions::session::Question,
         settings::{AgySettings, ClaudeSettings},
         state::Source,
     },
@@ -30,6 +32,12 @@ or code. You can search the web and read web pages. Use them when the answer dep
 something recent or version-specific, without announcing that you will. When you used them, \
 mark each claim taken from a page with its number in brackets, such as [1], and end with a \
 line saying Sources: followed by the pages in that order as a list of Markdown links.";
+
+/// Added while the model has a way to ask you something.
+const ASKING_PROMPT: &str = " When what you would answer depends on something only the user \
+knows, ask with the AskUserQuestion tool rather than in text: at most four short questions, \
+with options that differ in what you would answer. Never ask what you can look up, and answer \
+right away when one answer fits everyone.";
 
 /// Marks the chat's own CLI process, so island's hooks leave it out of the sessions.
 pub(in crate::features::ai) const CHAT_ENV: &str = "ISLAND_CHAT";
@@ -72,6 +80,17 @@ pub enum Streamed {
     Tool(String),
     /// The model used a tool, by its name, on what it searched for or read.
     Used(String, String),
+    /// The model asks you something, and waits for the answer to go back under `id`.
+    Asked {
+        id: String,
+        questions: Arc<Vec<Question>>,
+        /// As sent, echoed back with the answers.
+        input: Value,
+    },
+    /// What was asked under this id no longer needs an answer.
+    Withdrawn(String),
+    /// The process asked for something the chat does not give; this line tells it so.
+    Refused(String),
     /// The turn is over; an error says why it failed.
     Done(Result<(), String>),
 }
@@ -89,7 +108,8 @@ pub fn question(backend: Backend, text: &str) -> String {
 pub struct Running {
     backend: Backend,
     child: Arc<Mutex<Child>>,
-    questions: Sender<String>,
+    /// Lines for its input.
+    input: Sender<String>,
     /// A question is waiting for its `result`.
     asking: Arc<AtomicBool>,
 }
@@ -97,12 +117,15 @@ pub struct Running {
 impl Running {
     pub fn ask(&self, text: &str) -> Result<(), String> {
         self.asking.store(true, Ordering::SeqCst);
-        self.questions
-            .send(question(self.backend, text))
-            .map_err(|_| {
-                self.asking.store(false, Ordering::SeqCst);
-                format!("{} has stopped", self.backend.program_name())
-            })
+        self.input.send(question(self.backend, text)).map_err(|_| {
+            self.asking.store(false, Ordering::SeqCst);
+            format!("{} has stopped", self.backend.program_name())
+        })
+    }
+
+    /// Answers what it asked in the middle of a reply, with a line of its input.
+    pub fn reply(&self, line: String) {
+        let _ = self.input.send(line);
     }
 
     pub fn alive(&self) -> bool {
@@ -146,6 +169,11 @@ pub fn start(
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("cannot make the chat folder: {error}"))?;
     let name = backend.program_name();
+    let asking_prompt = if providers::claude::chat::asks(&claude.permissions) {
+        ASKING_PROMPT
+    } else {
+        ""
+    };
     let mut command = match backend {
         Backend::Claude => providers::claude::chat::command(
             &claude.command,
@@ -153,7 +181,7 @@ pub fn start(
             effort,
             which,
             dir,
-            SYSTEM_PROMPT,
+            &format!("{SYSTEM_PROMPT}{asking_prompt}"),
             &claude.permissions,
         ),
         Backend::Agy => providers::agy::chat::command(
@@ -183,11 +211,12 @@ pub fn start(
         .stdin
         .take()
         .ok_or_else(|| format!("{name} takes no input"))?;
-    let (questions, asked) = mpsc::channel();
+    let (input, lines) = mpsc::channel();
+    let refusals = input.clone();
     let running = Running {
         backend,
         child: Arc::new(Mutex::new(child)),
-        questions,
+        input,
         asking: Arc::new(AtomicBool::new(false)),
     };
     let each = Arc::new(each);
@@ -196,7 +225,7 @@ pub fn start(
     thread::Builder::new()
         .name("ai-chat-ask".to_owned())
         .spawn(move || {
-            if let Err(error) = write(&asked, stdin)
+            if let Err(error) = write(&lines, stdin)
                 && waits.swap(false, Ordering::SeqCst)
             {
                 failed(Streamed::Done(Err(format!("cannot ask {name}: {error}"))));
@@ -212,6 +241,10 @@ pub fn start(
                 Backend::Claude => {
                     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                         if let Some(streamed) = providers::claude::chat::parse(&line) {
+                            if let Streamed::Refused(line) = streamed {
+                                let _ = refusals.send(line);
+                                continue;
+                            }
                             if matches!(streamed, Streamed::Done(_)) {
                                 asking.store(false, Ordering::SeqCst);
                             }
@@ -246,9 +279,9 @@ pub fn start(
     Ok(running)
 }
 
-fn write(questions: &Receiver<String>, mut stdin: impl Write) -> io::Result<()> {
-    for question in questions {
-        writeln!(stdin, "{question}")?;
+fn write(lines: &Receiver<String>, mut stdin: impl Write) -> io::Result<()> {
+    for line in lines {
+        writeln!(stdin, "{line}")?;
         stdin.flush()?;
     }
     Ok(())

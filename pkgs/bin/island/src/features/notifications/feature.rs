@@ -1,5 +1,5 @@
 //! How island sees notifications: the cards each island keeps, the widget, the panel, the
-//! pop-ups, and `island ctl dnd|private|clear`.
+//! pop-ups, and `island ctl dnd|private|chime|clear`.
 
 use crate::bar_widget::BarWidget;
 use std::{any::Any, time::SystemTime};
@@ -13,6 +13,7 @@ use super::{
     suggest,
 };
 use crate::{
+    components::pieces::Piece,
     control::{Command, Report, Row, Switch},
     features::{
         Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Islands, PanelCx, Suggestion, Surface,
@@ -108,8 +109,8 @@ impl Surface for Notifications {
         self.panel_view(state, p)
     }
 
-    fn popup<'a>(&self, state: &State, p: &PanelCx<'a>) -> Option<PanelView> {
-        self.popup_view(state, p)
+    fn pieces<'a>(&self, state: &State, p: &PanelCx<'a>) -> Vec<Piece> {
+        self.popup_pieces(state, p)
     }
 
     fn dashboard(&self, state: &State, p: &PanelCx<'_>) -> Dashboard {

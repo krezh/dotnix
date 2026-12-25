@@ -183,6 +183,7 @@ pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
                 |activity| format!("{}…", units::capitalise(activity)).into(),
             ),
         ),
+        Away::Asking => (YELLOW, "Has a question".into()),
         Away::Done => (GREEN, "Done".into()),
         Away::Failed => (CRITICAL, "Cannot answer".into()),
     };

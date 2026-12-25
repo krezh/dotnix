@@ -146,6 +146,7 @@ pub(super) fn views(lead: Option<HeaderLead>, back: Option<Handler>, _: &PanelCx
         passing: None,
         back,
         status: None,
+        centered: false,
     }
 }
 

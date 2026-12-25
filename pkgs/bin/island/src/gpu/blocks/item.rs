@@ -161,7 +161,7 @@ impl Blocks<'_, '_> {
                         .justify_between()
                         .gap(8.0)
                         .text_size(SMALL_SIZE)
-                        .color(SUBTEXT1)
+                        .color(item.overline_color.unwrap_or(SUBTEXT1))
                         .child(
                             div()
                                 .min_w(0.0)
@@ -289,7 +289,7 @@ impl Blocks<'_, '_> {
 
 pub(super) fn lead_node(lead: Lead, at: &str) -> Node {
     let (size, fill) = lead.size.map_or((LEAD, 0.8), |size| (size, 1.0));
-    let own_hover = matches!(lead.mark, Some(Mark::Drawn(_)));
+    let own_hover = matches!(lead.mark, Some(Mark::Drawn(..)));
     let inner = lead
         .mark
         .as_ref()
@@ -350,7 +350,7 @@ pub(super) fn trail_node(trail: Trail) -> Node {
         Trail::Chip(view) => chip(view),
         Trail::Keys(keys) => keycaps(keys, false),
         Trail::Dropdown(_) | Trail::Strip(_) | Trail::Check(_) => div(),
-        Trail::Picks(view) => div().flex_none().child(accordion::picks(view)),
+        Trail::Picks(view) => div().flex_none().child(accordion::picks(view, None)),
         Trail::Remove(label, on_click) => quiet(label, RED, on_click).mr(-REMOVE_PAD),
         Trail::Quiet(label, on_click) => quiet(label, TEXT, on_click).mr(-QUIET_CLOSER),
         Trail::Main(label, on_click) => {

@@ -7,11 +7,15 @@ use std::{
 
 pub use super::converse::Backend;
 use super::{
+    asked::{Asked, Outcome},
     converse::{self, Running, Streamed, Which},
     kept::Kept,
 };
 use crate::{
-    features::ai::settings::{AgySettings, ClaudeSettings},
+    features::ai::{
+        providers,
+        settings::{AgySettings, ClaudeSettings},
+    },
     launch::{self, Launch},
     paths, time,
 };
@@ -149,6 +153,37 @@ pub struct Line {
     pub(in crate::features::ai) took_ms: Option<i64>,
     /// A reply cut short with Stop.
     pub(in crate::features::ai) stopped: bool,
+    /// What it asked you on its way, in order.
+    pub(in crate::features::ai) asked: Vec<Asked>,
+    /// How long it waited for your answers, which is not time it took.
+    pub(in crate::features::ai) waited_ms: i64,
+}
+
+impl Line {
+    /// What it says, with what it asked and was answered where that came.
+    fn written(&self) -> String {
+        let mut words = String::new();
+        let mut from = 0;
+        for asked in &self.asked {
+            let to = asked.at.clamp(from, self.text.len());
+            words.push_str(self.text[from..to].trim_end());
+            words.push_str("\n\n");
+            words.push_str(&asked.written());
+            words.push('\n');
+            from = to;
+        }
+        words.push_str(self.text[from..].trim());
+        words.trim().to_owned()
+    }
+
+    /// Nothing it asked waits any longer.
+    fn give_up(&mut self) {
+        for asked in &mut self.asked {
+            if asked.outcome == Outcome::Waiting {
+                asked.outcome = Outcome::Unanswered;
+            }
+        }
+    }
 }
 
 /// The chat as the panel shows it.
@@ -167,6 +202,18 @@ pub struct Chat {
     pub(in crate::features::ai) error: Option<String>,
     /// Questions worded about what is going on, by what they are about.
     pub(in crate::features::ai) worded: Arc<HashMap<String, String>>,
+}
+
+impl Chat {
+    /// The question the reply on its way waits for you to answer.
+    pub(in crate::features::ai) fn waiting(&self) -> Option<&Asked> {
+        self.lines
+            .last()
+            .filter(|line| self.busy && !line.mine)?
+            .asked
+            .iter()
+            .find(|asked| asked.outcome == Outcome::Waiting)
+    }
 }
 
 /// The worker's side of the chat: the conversation to follow up, and the active backend process
@@ -215,6 +262,7 @@ pub fn activity(tool: &str) -> Cow<'static, str> {
     match tool {
         "WebSearch" | "web_search" | "search_web" => "searching the web".into(),
         "WebFetch" | "web_fetch" | "read_url_content" => "reading a page".into(),
+        "AskUserQuestion" => "writing a question".into(),
         _ => {
             let name = tool.rsplit("__").next().unwrap_or(tool);
             let mut words = String::new();
@@ -250,7 +298,7 @@ pub fn carried(lines: &[Arc<Line>], question: &str) -> String {
         .iter()
         .map(|line| {
             let who = if line.mine { "user" } else { "assistant" };
-            format!("<{who}>\n{}\n</{who}>\n", line.text.trim())
+            format!("<{who}>\n{}\n</{who}>\n", line.written())
         })
         .collect();
     format!(
@@ -271,6 +319,37 @@ pub fn effort_index(level: &str) -> usize {
         .iter()
         .position(|(_, known)| *known == level)
         .unwrap_or(0)
+}
+
+/// Ends the wait for what was asked as `id`; the next question waiting only starts to now.
+fn settle(chat: &mut Chat, id: &str, outcome: Outcome) -> bool {
+    let Some(line) = chat.lines.last_mut() else {
+        return false;
+    };
+    let line = Arc::make_mut(line);
+    let first = line
+        .asked
+        .iter()
+        .position(|asked| asked.outcome == Outcome::Waiting);
+    let Some(at) = line
+        .asked
+        .iter()
+        .position(|asked| asked.id == id && asked.outcome == Outcome::Waiting)
+    else {
+        return false;
+    };
+    line.asked[at].outcome = outcome;
+    // Only one shows at a time, so only that one's wait counts.
+    if first == Some(at) {
+        let now = time::now_ms();
+        line.waited_ms += now - line.asked[at].since;
+        for asked in &mut line.asked {
+            if asked.outcome == Outcome::Waiting {
+                asked.since = now;
+            }
+        }
+    }
+    true
 }
 
 impl Conversation {
@@ -328,6 +407,8 @@ impl Conversation {
             at: time::now_ms(),
             took_ms: None,
             stopped: false,
+            asked: Vec::new(),
+            waited_ms: 0,
         }));
         let result = self
             .answering(programs, (model_idx, effort), each)
@@ -467,11 +548,13 @@ impl Conversation {
                 at: time::now_ms(),
                 took_ms: None,
                 stopped: false,
+                asked: Vec::new(),
+                waited_ms: 0,
             })
         };
         if matches!(
             streamed,
-            Streamed::Text(_) | Streamed::Whole(_) | Streamed::Done(_)
+            Streamed::Text(_) | Streamed::Whole(_) | Streamed::Asked { .. } | Streamed::Done(_)
         ) {
             chat.activity = None;
         }
@@ -503,12 +586,42 @@ impl Conversation {
                 }
             },
             // Only when nothing arrived piece by piece.
-            Streamed::Whole(whole) => {
-                if !replying {
+            Streamed::Whole(whole) => match chat.lines.last_mut() {
+                Some(line) if replying => {
+                    if line.text.is_empty() {
+                        Arc::make_mut(line).text = whole;
+                    }
+                }
+                _ => {
                     let line = reply(whole, chat);
                     chat.lines.push(line);
                 }
+            },
+            Streamed::Asked {
+                id,
+                questions,
+                input,
+            } => {
+                if !replying {
+                    let line = reply(String::new(), chat);
+                    chat.lines.push(line);
+                }
+                if let Some(line) = chat.lines.last_mut() {
+                    let line = Arc::make_mut(line);
+                    line.asked.push(Asked {
+                        at: line.text.len(),
+                        id,
+                        questions,
+                        input,
+                        outcome: Outcome::Waiting,
+                        since: time::now_ms(),
+                    });
+                }
             }
+            Streamed::Withdrawn(id) => {
+                settle(chat, &id, Outcome::Unanswered);
+            }
+            Streamed::Refused(_) => {}
             Streamed::Done(result) => {
                 chat.busy = false;
                 let asked_at = chat
@@ -520,7 +633,9 @@ impl Conversation {
                 if let (Some(line), Some(asked_at)) = (chat.lines.last_mut(), asked_at)
                     && !line.mine
                 {
-                    Arc::make_mut(line).took_ms = Some(time::now_ms() - asked_at);
+                    let line = Arc::make_mut(line);
+                    line.took_ms = Some((time::now_ms() - asked_at - line.waited_ms).max(0));
+                    line.give_up();
                 }
                 if let Err(error) = result {
                     chat.error = Some(error);
@@ -528,6 +643,27 @@ impl Conversation {
             }
         }
         true
+    }
+
+    /// Answers what the reply asked as `id`, with what was picked for each question, or turns it
+    /// down with `None`. False when that no longer waits.
+    pub fn answer(&mut self, chat: &mut Chat, id: &str, picked: Option<Vec<Vec<String>>>) -> bool {
+        let Some(asked) = chat.waiting().filter(|asked| asked.id == id) else {
+            return false;
+        };
+        if let Some(running) = &self.running {
+            running.reply(providers::claude::chat::answer(
+                id,
+                &asked.input,
+                &asked.questions,
+                picked.as_deref(),
+            ));
+        }
+        settle(
+            chat,
+            id,
+            picked.map_or(Outcome::Declined, Outcome::Answered),
+        )
     }
 
     /// Stops the reply on its way, keeping what it wrote so far; the next question follows up
@@ -543,7 +679,9 @@ impl Conversation {
         if let Some(line) = chat.lines.last_mut()
             && !line.mine
         {
-            Arc::make_mut(line).stopped = true;
+            let line = Arc::make_mut(line);
+            line.stopped = true;
+            line.give_up();
         }
     }
 

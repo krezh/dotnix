@@ -7,7 +7,7 @@ use crate::{
     glyphs::Glyphs,
     gpu::{
         paint::Painter,
-        renderer::{Gpu, Sprite, View},
+        renderer::{Gpu, Sprite, View, pieces_of},
         widget::Drawn,
     },
     portrait::{Part, Piece, Portrait, Shot, Wanted},
@@ -158,6 +158,7 @@ impl Island {
             size: [rect[2], rect[3]],
             shift: [stood.shift[0] - rect[0], stood.shift[1] - rect[1]],
             chain: self.chain,
+            pieces: pieces_of(&self.glass),
         };
         let pixels = gpu.picture_of(content, scale, &view, size)?;
         Some(Shot { rect, size, pixels })

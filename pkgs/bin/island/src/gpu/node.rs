@@ -25,7 +25,7 @@ use super::{
         Beamed, Built, Chart, Countdown, Ease, Easing, Hit, Marquee, MorphText, Pulse, PulseKind,
         Reveal, Rise, Scrolling, Shown, Sliding, noted,
     },
-    renderer::{Gpu, Sprite, overlap},
+    renderer::{Covers, Gpu, Sprite, overlap},
     widget::tinted,
     wrap::cut_styles,
 };
@@ -216,6 +216,7 @@ pub struct Node {
     /// A soft light of a color under it, with corners this round, such as a cover's own color.
     glow: Option<([f32; 4], f32)>,
     wash: Option<([f32; 4], f32)>,
+    covers: Covers,
     ring: Option<([f32; 4], f32)>,
     top_line: Option<[f32; 4]>,
     depth: Option<(Depth, f32)>,
@@ -247,7 +248,7 @@ pub struct Node {
     /// Casts a shadow with corners this round.
     shadow: Option<f32>,
     /// Comes into view, or with `true`, goes.
-    rises: Option<bool>,
+    rises: bool,
     /// How long coming into view waits before it starts.
     rise_delay: Duration,
     /// Runs a beam round itself while this is true.
@@ -298,6 +299,7 @@ pub fn div() -> Node {
         turn: 0.0,
         glow: None,
         wash: None,
+        covers: Covers::NONE,
         ring: None,
         top_line: None,
         depth: None,
@@ -320,7 +322,7 @@ pub fn div() -> Node {
         eases: Vec::new(),
         hidden: false,
         shadow: None,
-        rises: None,
+        rises: false,
         rise_delay: Duration::ZERO,
         busy: None,
         beam_radius: crate::ui::CONTROL_RADIUS,
@@ -776,6 +778,12 @@ impl Node {
         self
     }
 
+    /// Takes up its room but shows nothing.
+    pub fn unseen(mut self) -> Self {
+        self.hidden = true;
+        self
+    }
+
     pub fn nowrap(mut self) -> Self {
         self.words.nowrap = Some(true);
         self
@@ -832,6 +840,12 @@ impl Node {
     }
 
     /// A soft light of `color` from its top left corner, within its own corners.
+    /// Hidden where `covers`, placed from its top left, lie over it.
+    pub fn under(mut self, covers: Covers) -> Self {
+        self.covers = covers;
+        self
+    }
+
     pub fn wash(mut self, color: [f32; 4], radius: f32) -> Self {
         self.wash = Some((color, radius));
         self
@@ -886,20 +900,14 @@ impl Node {
 
     /// Fades in and settles into place the first time it is drawn.
     pub fn rises(mut self) -> Self {
-        self.rises = Some(false);
+        self.rises = true;
         self
     }
 
     /// As [`Node::rises`], once `delay` has passed, such as one of several rising in turn.
     pub fn rises_after(mut self, delay: Duration) -> Self {
-        self.rises = Some(false);
+        self.rises = true;
         self.rise_delay = delay;
-        self
-    }
-
-    /// Fades out as it slides aside, from the first time it is drawn.
-    pub fn leaves(mut self) -> Self {
-        self.rises = Some(true);
         self
     }
 
@@ -1602,6 +1610,38 @@ impl Painting<'_> {
         size
     }
 
+    /// As [`Self::paint_kept`], this faded and cut to `clip`, answering the pointer unless
+    /// `gone`. The sprites it came out as.
+    pub fn paint_within(
+        &mut self,
+        node: &Node,
+        origin: (f32, f32),
+        (fade, clip): (f32, [f32; 4]),
+        gone: bool,
+        kept: &mut Layouts,
+    ) -> (usize, usize) {
+        let from = self.built.sprites.len();
+        let (taffy, laid) = kept.resync(node, self.scale);
+        if self.compute(taffy, laid.id, None).is_some() {
+            let hits = self.built.hits.len();
+            let sliding = self.built.sliding.len();
+            self.paints += 1;
+            self.path = branch(0, self.paints as usize);
+            self.full = Some(clip);
+            self.node(node, &laid, taffy, origin, fade, Some(clip));
+            self.full = None;
+            if gone {
+                self.built.hits.truncate(hits);
+                self.built.sliding.truncate(sliding);
+            }
+            for sprite in &mut self.built.sprites[from..] {
+                *sprite = sprite.within(clip).faded(fade);
+            }
+        }
+        kept.root = Some(laid);
+        (from, self.built.sprites.len())
+    }
+
     /// As [`Self::measure`], laying `node` over what `kept` holds from the last time.
     pub fn measure_kept(
         &mut self,
@@ -2092,6 +2132,7 @@ impl Painting<'_> {
                 let mut countdown = countdown.as_ref().clone();
                 countdown.rect = rect;
                 countdown.opacity = fade;
+                countdown.clip = full;
                 self.drawn_apart();
                 self.built.countdowns.push(countdown);
             }
@@ -2325,6 +2366,7 @@ impl Painting<'_> {
             };
             let value = match node.eases[index].0 {
                 Easing::Beside => x - self.holder_rect[0],
+                Easing::Down { bottom } => y - self.holder_rect[1] + if bottom { h } else { 0.0 },
                 _ => *value,
             };
             self.built.eases.push(Ease {
@@ -2368,12 +2410,11 @@ impl Painting<'_> {
                 fade,
             });
         }
-        if let Some(leaving) = node.rises {
+        if node.rises {
             self.built.rises.push(Rise {
                 key: path,
                 from: first,
                 to: count,
-                leaving,
                 delay: node.rise_delay,
             });
         }
@@ -2382,7 +2423,17 @@ impl Painting<'_> {
             .filter(|scrolling| scrolling.parent == area)
             .map(|scrolling| (scrolling.from, scrolling.to))
             .collect();
+        let covers = Covers {
+            rects: node
+                .covers
+                .rects
+                .map(|[left, top, w, h]| [x + left, y + top, w, h]),
+            ..node.covers
+        };
         for (at, sprite) in self.built.sprites[first..count].iter_mut().enumerate() {
+            if node.covers != Covers::NONE {
+                *sprite = sprite.under(covers);
+            }
             if node.opacity < 1.0 {
                 *sprite = sprite.faded(node.opacity);
             }

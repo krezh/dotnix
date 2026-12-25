@@ -1,17 +1,24 @@
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::Arc,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use super::hook;
 
 use crate::{
     features::ai::{
         chat::converse::{CHAT_ENV, Streamed, Which},
+        sessions::session::Question,
         settings::ClaudePermissions,
     },
     paths,
 };
+
+/// The tool Claude asks questions with.
+const ASKS: &str = "AskUserQuestion";
 
 /// Parses one line of `claude -p --output-format stream-json`.
 pub(in crate::features::ai) fn parse(line: &str) -> Option<Streamed> {
@@ -61,6 +68,37 @@ pub(in crate::features::ai) fn parse(line: &str) -> Option<Streamed> {
                 .collect();
             (!whole.is_empty()).then_some(Streamed::Whole(whole))
         }
+        "control_request" => {
+            let id = text(&value, "request_id")?;
+            let request = value.get("request")?;
+            if text(request, "subtype")? != "can_use_tool" {
+                return Some(Streamed::Refused(unsupported(&id)));
+            }
+            // Only a question is for you to decide: any other tool is allowed by the settings or
+            // not at all.
+            if text(request, "tool_name")? != ASKS {
+                return Some(Streamed::Refused(deny(
+                    &id,
+                    "This chat does not allow that tool.",
+                )));
+            }
+            let input = request.get("input").cloned().unwrap_or_default();
+            let questions = hook::questions(&input);
+            Some(if questions.is_empty() {
+                Streamed::Refused(deny(
+                    &id,
+                    "The question cannot be shown. Carry on with your best guess, and say what you \
+                     assumed.",
+                ))
+            } else {
+                Streamed::Asked {
+                    id,
+                    questions: Arc::new(questions),
+                    input,
+                }
+            })
+        }
+        "control_cancel_request" => text(&value, "request_id").map(Streamed::Withdrawn),
         "result" => {
             let failed = value
                 .get("is_error")
@@ -76,9 +114,59 @@ pub(in crate::features::ai) fn parse(line: &str) -> Option<Streamed> {
     }
 }
 
+fn control(id: &str, response: &Value) -> String {
+    json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": id, "response": response },
+    })
+    .to_string()
+}
+
+fn deny(id: &str, message: &str) -> String {
+    control(id, &json!({ "behavior": "deny", "message": message }))
+}
+
+fn unsupported(id: &str) -> String {
+    json!({
+        "type": "control_response",
+        "response": { "subtype": "error", "request_id": id, "error": "not supported" },
+    })
+    .to_string()
+}
+
+/// What was picked for each of the `questions` asked as `id`, as a line of Claude's input; `None`
+/// turns them down.
+pub(in crate::features::ai) fn answer(
+    id: &str,
+    input: &Value,
+    questions: &[Question],
+    picked: Option<&[Vec<String>]>,
+) -> String {
+    match picked {
+        Some(picked) => control(
+            id,
+            &json!({
+                "behavior": "allow",
+                "updatedInput": hook::answered(input, questions, picked),
+            }),
+        ),
+        None => deny(
+            id,
+            "The user chose not to answer. Carry on with your best guess, and say what you assumed.",
+        ),
+    }
+}
+
+/// Whether the settings let Claude ask questions.
+pub(in crate::features::ai) fn asks(permissions: &ClaudePermissions) -> bool {
+    let named = |rules: &[String], name: &str| rules.iter().any(|rule| rule == name);
+    (named(&permissions.tools, ASKS) || named(&permissions.tools, "default"))
+        && !named(&permissions.deny, ASKS)
+}
+
 /// One question as a line of Claude's `--input-format stream-json`.
 pub(in crate::features::ai) fn question(text: &str) -> String {
-    serde_json::json!({
+    json!({
         "type": "user",
         "message": { "role": "user", "content": text },
         "parent_tool_use_id": null,
@@ -119,8 +207,8 @@ pub(in crate::features::ai) fn command(
     }
     command
         .args([
-            "--permission-prompts",
-            "none",
+            "--permission-prompt-tool",
+            "stdio",
             "--strict-mcp-config",
             "--setting-sources",
             "",

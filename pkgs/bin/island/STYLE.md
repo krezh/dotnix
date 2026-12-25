@@ -65,9 +65,14 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A card (`card_surface()`, and a switch tile) is glass at rest on a darker fill, through `.card()`:
   a light tint fading down it, a fine rim and a shine along its top, over a crust layer, lifted off
   the panel by one even shadow its own size. No outline outside it.
-- A notification card is solid instead (`Look::Solid`): one even color all the way down with a clear
-  edge and a deeper shadow, so it stands off the panel and covers the one it lies on. The edges of
-  those folded behind it are each a little darker.
+- What a pop-up holds is lit straight on its piece of glass (`Layer::on_glass`): the same light from
+  above and from its mark, with no fill, edge or shadow of its own, as the glass has those. Only a
+  critical one keeps its red edge.
+- A notification card (`Look::Layered`) is the same glass, lit more from above: its clear edge fades
+  down it, over a deeper shadow, so it stands off the panel. What it lies over is hidden there
+  (`Place::covers`), so nothing shows through it. A soft light in its mark's main color spreads from behind the mark;
+  a critical one's light and edge are `CRITICAL`. Its title is `TEXT`, and what is over and under it
+  `SUBTEXT0`. The edges of those folded behind it are flat, their glass each a little fainter.
 - A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is nearly clear
   glass on a thin crust layer, so it reads over a light wallpaper: its rim and the light along its
   top carry it, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active or
@@ -131,6 +136,13 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - What colors a row fills its check box, so a list with colors needs no second mark for them.
 - Several values, or one of a few short ones, are picked from buttons side by side (`Block::Picks`);
   one of many from a dropdown. Colors are picked straight from dots (`Block::Swatches`).
+- Choices that each need explaining are rows in one sunken list (`Share::Rows`), never a box each: the
+  picked one is the strip's gray pill with a check, sliding to the next one picked. Where any number
+  may be picked each row has a check box and nothing slides.
+- Several questions asked together show one at a time, as tabs in a strip centered over the options,
+  with a teal check after each one answered. One question alone has no tabs. The button past
+  answering is at the left; what goes on or sends is at the right. A permission request's Deny and
+  allow buttons stand the same way.
 - A section's heading ends in what acts on all of it: a + that turns into a ✕ while the card it opens
   is open (`Block::Heading`), then a check box turning the section off.
 - What the config sets shows as words in place of its controls, on a row with a Config chip.
@@ -156,9 +168,30 @@ Always format through `units.rs`, so a value reads the same everywhere.
   round the droplet; do not disturb greys them and strikes them through.
 - Springs do not overshoot, except a drop of the bar's glass popping out or knocking into the bar,
   which rings once as liquid does.
-- A notification the user is done with slides off sideways, right and left in turn, and those below
-  rise into its room once it is mostly out. In a folded group it uncovers the next one as it goes.
+- Pop-ups are pieces of the island's own glass (`components::pieces`), with nothing behind them:
+  one surface with one shadow and one edge, open between them to the eye and the pointer. The first
+  is the bar grown into it. The next comes in at the top as the one there splits off below, a film
+  holding on between the two until it lets go, and leaves by the one below melting back up into it.
+  One leaving from further down melts into the one above it. At rest nothing joins them.
+  None is wider than a notification (`pieces::WIDEST`): what it holds wraps, never growing it.
+- Over a fullscreen window, where the bar is away, each piece comes up as a small drop at its own
+  place and swells into it, and gathers back into a drop and sinks as it goes, whichever it is.
+  Droplets kept there stay on top, the pieces below them.
+- No more than three notifications show at once. One there is no room for gathers into a droplet that
+  melts into the `+N more` below, as a droplet melts into the bar, and comes back out of it the same
+  way. Those that come while others show come in one after another at the top, each moving the rest
+  down by one; of more than three only the newest three do, the others counted right away. A critical one comes in at once, ahead of
+  those still to come, which then come in below it. When several go while others stay or wait, whether their time is up or their app closes them, they go one after another from the
+  top, so the column flows up and never closes to open again. What does not queue, such as the volume or a question, stands above them and always shows.
+- A notification shows for as long as its app asks, counted from when it is out; one that leaves it
+  to island shows longer the more lines it has. Its time holds while it waits in the count.
+- In the list, a notification the user is done with slides off sideways, right and left in turn, and
+  those below rise into its room once it is mostly out. In a folded group the next one comes forward from
+  where its edge showed as it goes, rising, widening and brightening into its place while its words
+  fade in, and each edge behind moves up one.
   One whose time is up rises and fades instead, and takes no turn.
+  A front card taller than the next lends it its height until it is mostly out, so the list never
+  cuts it off.
 - The lock's parts hang from each other: the time leads and gives a little as it lands, and the date,
   the field and the rest are pulled along behind it. Out of the bar
   they fall together, never passing each other. Once there they stand still; only what is

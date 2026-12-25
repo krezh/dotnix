@@ -93,9 +93,8 @@ fn rows(exit: &Exit, total: usize) -> Block {
                 y,
                 height,
                 opacity: shown,
-                from_bottom: false,
                 drawn: Some(ROW_H),
-                cut: (0.0, 0.0),
+                covers: Default::default(),
                 leaving: false,
             };
             blocks.push((place, row(&slot.item)));

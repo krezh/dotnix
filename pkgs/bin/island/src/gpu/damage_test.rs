@@ -1,5 +1,5 @@
 use super::*;
-use crate::gpu::renderer::{NO_CHAIN, NO_CLIP, NO_EDGES, SHAPE};
+use crate::gpu::renderer::{Covers, NO_CHAIN, NO_CLIP, NO_EDGES, SHAPE};
 
 fn shape(rect: [f32; 4]) -> Sprite {
     Sprite {
@@ -9,6 +9,7 @@ fn shape(rect: [f32; 4]) -> Sprite {
         params: [0.0, SHAPE, 2.0, 0.0],
         clip: NO_CLIP,
         edges: NO_EDGES,
+        covers: Covers::NONE,
     }
 }
 

@@ -10,7 +10,7 @@ use super::{Battery, Feed, Islands, Osd, PanelCx, Suggestion, WidgetCx};
 use crate::{
     bar_widget::BarWidget,
     cli::Client,
-    components::measure::Measure,
+    components::{measure::Measure, pieces::Piece},
     control::{Command, Reply, Report, Row},
     key::{Key, Modifier},
     panel::{ActionTile, Block, Mark, PanelView, Warning},
@@ -210,6 +210,15 @@ pub trait Surface: Feature {
     /// Takes the bar's place while [`Local::popup`] says so; the pointer leaving does not close it.
     fn popup<'a>(&self, _: &Self::State, _: &PanelCx<'a>) -> Option<PanelView> {
         None
+    }
+
+    /// That pop-up as pieces of glass standing on their own, all of it one unless it says otherwise.
+    /// One taking the middle of the screen stays a panel.
+    fn pieces<'a>(&self, state: &Self::State, p: &PanelCx<'a>) -> Vec<Piece> {
+        self.popup(state, p)
+            .map(|view| Piece::new(Self::NAME, view.blocks))
+            .into_iter()
+            .collect()
     }
 
     /// Called when [`Local::due`] comes.

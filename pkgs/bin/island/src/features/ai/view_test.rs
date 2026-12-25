@@ -251,25 +251,87 @@ fn unverified_reset_changes_at_the_boundary_without_claiming_a_new_window() {
     }
 }
 
+fn questions() -> Vec<Question> {
+    ["Where?", "What?", "How often?"]
+        .into_iter()
+        .map(|text| Question {
+            header: String::new(),
+            text: text.to_owned(),
+            multi: text == "What?",
+            options: ["a", "b", "c"]
+                .map(|label| (label.to_owned(), String::new()))
+                .to_vec(),
+        })
+        .collect()
+}
+
 #[test]
 fn questions_move_on_with_a_pick_or_skipped() {
+    let asker = Asker::Session(7);
     let mut view = View::default();
-    view.pick(7, 1, false);
-    view.pick(7, 2, false);
-    assert_eq!(view.picks(7).chosen, vec![vec![2]]);
-    view.next_question(7);
-    assert_eq!(view.picks(7).step, 1);
+    view.picks_mut(&asker).pick(0, 1, false);
+    view.picks_mut(&asker).pick(0, 2, false);
+    assert_eq!(view.picks(&asker).answers(&questions())[0], ["c"]);
+    view.next_question(&asker);
+    assert_eq!(view.picks(&asker).step, 1);
 
-    view.next_question(7);
-    assert_eq!(view.picks(7).step, 1, "a double click moves on once");
+    view.next_question(&asker);
+    assert_eq!(view.picks(&asker).step, 1, "a double click moves on once");
     view.moved = Instant::now().checked_sub(STEADY);
-    view.next_question(7);
-    assert_eq!(view.picks(7).step, 2);
+    view.next_question(&asker);
+    assert_eq!(view.picks(&asker).step, 2);
+}
 
-    view.pick(7, 0, true);
-    view.pick(7, 2, true);
-    view.pick(7, 0, true);
-    assert_eq!(view.picks(7).chosen, vec![vec![2], vec![], vec![2]]);
+#[test]
+fn answers_come_as_listed_with_your_own_words_last() {
+    let mut picks = Picks::default();
+    assert!(!picks.answered());
+    picks.pick(1, 2, true);
+    picks.write(1, "mine".to_owned(), true);
+    picks.pick(1, 0, true);
+    assert_eq!(picks.count(1), 3);
+    assert_eq!(
+        picks.answers(&questions()),
+        [
+            vec![],
+            vec!["a".to_owned(), "c".to_owned(), "mine".to_owned()],
+            vec![]
+        ]
+    );
+    picks.erase(1);
+    picks.pick(1, 0, true);
+    picks.pick(1, 2, true);
+    assert!(!picks.answered());
+}
+
+#[test]
+fn a_single_choice_takes_either_a_pick_or_your_own_words() {
+    let mut picks = Picks::default();
+    picks.pick(0, 1, false);
+    picks.write(0, "mine".to_owned(), false);
+    assert_eq!(picks.answers(&questions())[0], ["mine"]);
+    picks.pick(0, 0, false);
+    assert_eq!(picks.answers(&questions())[0], ["a"]);
+}
+
+#[test]
+fn the_chats_picks_stay_apart_from_the_sessions_and_go_with_its_question() {
+    let chat = Asker::Chat("one".to_owned());
+    let mut view = View::default();
+    view.picks_mut(&chat).pick(0, 1, false);
+    view.picks_mut(&Asker::Session(7)).pick(0, 2, false);
+    view.set_pending(Vec::new());
+    assert_eq!(view.picks(&chat).count(0), 1);
+    assert_eq!(view.picks(&Asker::Session(7)).count(0), 0);
+    view.panel_closed();
+    assert_eq!(
+        view.picks(&chat).count(0),
+        1,
+        "kept while the panel is closed"
+    );
+    assert_eq!(view.picks(&Asker::Chat("two".to_owned())).count(0), 0);
+    view.sync(&State::default(), false);
+    assert_eq!(view.picks(&chat).count(0), 0, "nothing waits any more");
 }
 
 fn request(id: u64) -> Request {
@@ -291,7 +353,7 @@ fn request(id: u64) -> Request {
 }
 
 #[test]
-fn an_answered_card_keeps_its_place_and_holds_presses_back() {
+fn an_answered_card_holds_presses_back() {
     let mut state = State {
         requests: Arc::new(vec![request(1), request(2)]),
         ..State::default()
@@ -304,12 +366,6 @@ fn an_answered_card_keeps_its_place_and_holds_presses_back() {
 
     state.requests = Arc::new(vec![request(2)]);
     view.sync(&state, false);
-    let cards: Vec<_> = view
-        .cards(&state)
-        .iter()
-        .map(|(request, leaving)| (request.id, *leaving))
-        .collect();
-    assert_eq!(cards, [(1, true), (2, false)]);
     view.moved = Instant::now().checked_sub(STEADY);
-    assert!(!view.steady(), "the first is still sliding out");
+    assert!(!view.steady(), "the first is still on its way out");
 }

@@ -2,7 +2,7 @@
 //! the shadows and light lines drawn round a shape's fill.
 
 use super::{renderer::Sprite, widget::tinted};
-use crate::theme::{CRUST, TINT};
+use crate::theme::{CARD_UNDER_ALPHA, CRUST, TINT};
 
 /// The track's fill.
 pub const TRACK_ALPHA: u8 = 0x57;
@@ -21,6 +21,11 @@ const CARD_FAR: f32 = 0.6;
 const CARD_FAR_SIGMA: f32 = 7.0;
 const CARD_FAR_DROP: f32 = 5.0;
 const CARD_NEAR: f32 = 0.67;
+/// How far a card's light reaches across and down.
+const GLOW_REACH: (f32, f32) = (250.0, 130.0);
+/// The light down what lies on glass of its own, at its top and its foot.
+const LIT_TOP: f32 = 0.075;
+const LIT_FOOT: f32 = 0.02;
 const BUTTON_SHADOW: f32 = 0.3;
 const BUTTON_LIGHT_ALPHA: u8 = 0x17;
 const BEAD_SHADOW: f32 = 0.5;
@@ -37,11 +42,21 @@ pub enum Depth {
     Raised([f32; 4]),
     /// A small tag standing a little off what it sits on.
     Proud,
-    /// A solid card in this fill and edge, casting a shadow unless it lies behind another.
+    /// A card of glass this strong, as a share of a card's, in this edge at its top and at its foot.
     Card {
-        fill: [f32; 4],
-        edge: [f32; 4],
-        casts: bool,
+        glass: f32,
+        edge: ([f32; 4], [f32; 4]),
+        /// How strong its shadow is: none for one lying behind another.
+        casts: f32,
+        /// Light in this color, premultiplied, from this far in from its left and top.
+        glow: Option<([f32; 4], (f32, f32))>,
+    },
+    /// What lies on a piece of glass of its own, which gives it its shape: only a light down it, and
+    /// an edge in this color when it has one.
+    Lit {
+        edge: Option<[f32; 4]>,
+        /// As a card's.
+        glow: Option<([f32; 4], (f32, f32))>,
     },
     /// Something small in a solid color, such as a check box, lit along its top.
     Bead,
@@ -76,21 +91,46 @@ impl Depth {
                 NEAR_SIGMA,
                 1.0,
             )],
-            Self::Card { fill, casts, .. } => {
-                let mut under = Vec::with_capacity(3);
-                if casts {
+            Self::Card {
+                glass, casts, glow, ..
+            } => {
+                let mut under = Vec::with_capacity(5);
+                if casts > 0.0 {
                     under.extend([
                         Sprite::drop_shadow(
                             rect,
-                            black(CARD_FAR),
+                            black(CARD_FAR * casts),
                             radius,
                             CARD_FAR_SIGMA,
                             CARD_FAR_DROP,
                         ),
-                        Sprite::drop_shadow(rect, black(CARD_NEAR), radius, NEAR_SIGMA, 1.0),
+                        Sprite::drop_shadow(
+                            rect,
+                            black(CARD_NEAR * casts),
+                            radius,
+                            NEAR_SIGMA,
+                            1.0,
+                        ),
                     ]);
                 }
-                under.push(Sprite::shape(rect, fill, radius, 2.0));
+                under.extend([
+                    Sprite::shape(rect, tinted(CRUST, CARD_UNDER_ALPHA), radius, 2.0),
+                    Sprite::shape(rect, [0.0; 4], radius, 2.0)
+                        .carded(tinted(TINT, 0xff).map(|channel| channel * glass), false),
+                ]);
+                if let Some((color, at)) = glow {
+                    under.push(Sprite::wash_from(rect, color, radius, at, GLOW_REACH));
+                }
+                under
+            }
+            Self::Lit { glow, .. } => {
+                let light = tinted(TINT, 0xff).map(|channel| channel * LIT_TOP);
+                let mut under = vec![
+                    Sprite::shape(rect, light, radius, 2.0).fading_down(1.0 - LIT_FOOT / LIT_TOP),
+                ];
+                if let Some((color, at)) = glow {
+                    under.push(Sprite::wash_from(rect, color, radius, at, GLOW_REACH));
+                }
                 under
             }
             Self::Bead => vec![Sprite::drop_shadow(
@@ -111,7 +151,19 @@ impl Depth {
                 Sprite::ring(rect, tinted(CRUST, TRACK_RING_ALPHA), radius, 2.0),
             ],
             Self::Raised(_) => Vec::new(),
-            Self::Card { edge, .. } => vec![Sprite::ring(rect, edge, radius, 2.0)],
+            Self::Card {
+                edge: (top, foot), ..
+            } => {
+                let mut over = vec![Sprite::ring(rect, foot, radius, 2.0)];
+                if top != foot {
+                    over.push(Sprite::ring(rect, top, radius, 2.0).fading_down(1.0));
+                }
+                over
+            }
+            Self::Lit { edge, .. } => edge
+                .map(|edge| Sprite::ring(rect, edge, radius, 2.0))
+                .into_iter()
+                .collect(),
             Self::Proud => vec![Sprite::inner_shadow(
                 rect,
                 tinted(TINT, BUTTON_LIGHT_ALPHA),

@@ -44,6 +44,7 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
                 glyph: None,
                 count: Some(count.to_string().into()),
                 dot: None,
+                done: false,
             })
             .collect(),
         selected: picker.tab,
@@ -57,6 +58,7 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
                 glyph: p.glyph(glyph),
                 count: None,
                 dot: None,
+                done: false,
             })
             .collect(),
         selected: VIEWS.iter().position(|shown| *shown == view).unwrap_or(0),

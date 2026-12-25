@@ -14,6 +14,7 @@ use crate::{
         depth::Depth,
         node::{self, Node, SEMIBOLD, div, glyph, moving, text},
         panel::{Easing, PulseKind, beside_anchor},
+        renderer::Covers,
         widget::tinted,
     },
     math::color,
@@ -87,11 +88,7 @@ impl Blocks<'_, '_> {
             .into_iter()
             .enumerate()
             .filter_map(|(index, (place, block))| {
-                let top = if place.from_bottom {
-                    placed.height - place.y - place.height
-                } else {
-                    place.y
-                };
+                let top = place.y;
                 if let Some((from, to)) = shown
                     && (top + place.height < from || top > to)
                 {
@@ -99,8 +96,10 @@ impl Blocks<'_, '_> {
                     return None;
                 }
                 let inner = self.block(block, &format!("{at}-{index}"));
-                let cut = place.cut;
-                let cuts = cut != (0.0, 0.0);
+                let covers = Covers {
+                    rects: place.covers.map(|cover| cover.rect),
+                    by: [place.covers[0].by, place.covers[1].by, 0.0, 0.0],
+                };
                 let content = match place.drawn {
                     Some(drawn) => div()
                         .absolute()
@@ -110,24 +109,18 @@ impl Blocks<'_, '_> {
                         .h(drawn)
                         .flex()
                         .child(inner.flex_1().min_w(0.0)),
-                    None if cuts => div()
-                        .absolute()
-                        .left(-cut.0)
-                        .right(-cut.1)
-                        .top(0.0)
-                        .h(place.height)
-                        .child(inner),
                     None => div().w_full().when(listed, Node::joins).child(inner),
                 };
                 Some(
                     div()
                         .absolute()
-                        .left(place.inset + place.offset + cut.0)
-                        .right(place.inset - place.offset + cut.1)
+                        .left(place.inset + place.offset)
+                        .right(place.inset - place.offset)
                         .top(top)
                         .h(place.height)
                         .opacity(place.opacity.clamp(0.0, 1.0))
-                        .when(place.drawn.is_some() || cuts, Node::clip)
+                        .when(place.drawn.is_some(), Node::clip)
+                        .under(covers)
                         .when(place.leaving, Node::inert)
                         .when(listed, Node::joins)
                         .flex()
@@ -265,8 +258,8 @@ impl Blocks<'_, '_> {
             .min_h(HEADER_H)
             .flex()
             .items_center()
-            .justify_between()
-            .gap(16.0)
+            .when(!views.centered, |row| row.justify_between().gap(16.0))
+            .when(views.centered, Node::justify_center)
             .child(
                 div()
                     .min_w(0.0)

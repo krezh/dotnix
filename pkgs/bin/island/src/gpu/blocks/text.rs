@@ -73,6 +73,7 @@ pub(in crate::gpu) fn text_block(content: &Text) -> Node {
                 .line(line)
                 .text_size(size)
                 .when(reading, |prose| prose.weight(400))
+                .when_some(content.color, Node::color)
                 .when_some(content.lines, |body, most| {
                     body.max_h(line * most as f32).clip()
                 })

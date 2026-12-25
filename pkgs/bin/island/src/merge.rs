@@ -14,6 +14,42 @@ const THREAD_BLEND: f32 = 6.0;
 /// The most droplets out at once; the shader takes this many.
 pub const MAX_DROPS: usize = 6;
 
+/// The most pieces of glass and threads out at once; the shader takes this many.
+pub const MAX_PIECES: usize = 16;
+/// How a piece of glass joins those before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Join {
+    /// Blends into the piece before it, or the bar for the first.
+    #[default]
+    Piece,
+    /// As [`Join::Piece`], as two flat edges do: less towards its sides.
+    Film,
+    /// As [`Join::Piece`], and the next one still blends into the piece before this one.
+    Aside,
+    /// Blends into everything so far, such as a thread between two of them.
+    All,
+}
+
+/// A piece of the bar's glass standing on its own, or a thread between two.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Piece {
+    /// Left, top, width and height.
+    pub rect: [f32; 4],
+    pub radius: f32,
+    /// How softly it blends into what it joins; none at 0.
+    pub blend: f32,
+    pub join: Join,
+}
+
+/// The whole pixels inside `pieces`, as rows a region takes, which may overlap. What only blends
+/// between two is left out.
+pub fn piece_rows(pieces: &[Piece], power: f32) -> Vec<[i32; 4]> {
+    pieces
+        .iter()
+        .flat_map(|piece| region(pixels_within(piece.rect), (piece.radius, power)))
+        .collect()
+}
+
 /// What hangs from the bar, and how softly the two blend.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Merge {

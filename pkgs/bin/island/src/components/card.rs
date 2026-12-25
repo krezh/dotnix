@@ -41,9 +41,35 @@ pub enum Look {
     /// Its own outlined surface, filling the space it is given, such as a message; urgent ones
     /// have a red outline.
     Raised { urgent: bool },
-    /// As raised, in one even color with a clear edge, so it covers what it lies on, such as a
-    /// message in a stack; `behind` counts how many lie over it, each a little darker.
-    Solid { urgent: bool, behind: usize },
+    /// As raised, with a clear edge lit from above and a deeper shadow, such as a message in a
+    /// stack.
+    Layered(Layer),
+}
+
+/// How a layered frame looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Layer {
+    pub urgent: bool,
+    /// Lies on a piece of the island's glass of its own, which gives it its shape and shadow, so it
+    /// draws none.
+    pub on_glass: bool,
+    /// How many lie over it, each making it a little darker; between two as it moves forward.
+    pub behind: f32,
+    /// Its surface stops this far in from its sides, what it holds staying where it is.
+    pub drawn_in: f32,
+    /// How far what it holds has faded, 0 to 1.
+    pub faded: f32,
+    pub glow: Option<Glow>,
+}
+
+/// Light on a surface round the middle of a mark on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    pub color: u32,
+    /// How far in from the left the mark's middle is.
+    pub x: f32,
+    /// How far down it is.
+    pub y: f32,
 }
 
 pub struct FrameView {
@@ -83,15 +109,13 @@ impl FrameView {
     }
 }
 
-/// How a frame comes and goes, for one that is not placed and moved by its owner.
+/// How a frame comes, for one that is not placed and moved by its owner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Motion {
     #[default]
     Still,
     /// Rises in the first time it is drawn.
     Appear,
-    /// Fades out, such as one just answered; its owner keeps it drawn for [`reveal::LEAVE`].
-    Leave,
 }
 
 pub const WIDTH: f32 = 270.0;

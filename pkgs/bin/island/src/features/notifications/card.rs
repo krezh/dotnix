@@ -1,9 +1,9 @@
 //! Notifications as the panel shows them: each a raised frame holding an item, its text and its
-//! actions, laid out as a stack of toasts, the missed list, or earlier ones by day.
+//! actions, laid out as pop-ups, the missed list, or earlier ones by day.
 
 use std::{
     path::PathBuf,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use chrono::Local;
@@ -13,15 +13,16 @@ use super::{
     earlier_list::{EarlierList, Entry as EarlierEntry},
     missed_list::{Body, MissedList},
     notification::{DEFAULT_ACTION, Notification, Reason, Signal},
-    toasts::Toasts,
+    toasts::Card as Toast,
 };
 use crate::{
     components::measure::Measure,
     components::{
-        card::{self, Look as FrameLook},
+        card::{self, Glow, Layer, Look as FrameLook},
         empty::PANEL_W,
         item::{self, Item, Lead, Tint, Trail, TrailButton},
-        stack::{self, Card as StackCard, Empty, Note, Peeks, Scroll, Stack},
+        pieces,
+        stack::{self, Card as StackCard, Empty, Peeks, Scroll, Stack},
         text,
     },
     features::PanelCx,
@@ -31,13 +32,13 @@ use crate::{
         self, Block, ButtonRow, Countdown, EmptyView, FrameView, Handler, IconButton, Mark, Text,
         TextStyle, Tone,
     },
-    theme::{CRITICAL, PEACH, SAPPHIRE, SUBTEXT1, app_color},
-    ui::{CONTROL_H, TIGHT_INSET},
+    theme::{CRITICAL, PEACH, SAPPHIRE, SUBTEXT0, SUBTEXT1, app_color},
+    ui::CONTROL_H,
     units,
 };
 
 /// A pop-up's width.
-pub const MIN_W: f32 = 520.0;
+pub const MIN_W: f32 = pieces::WIDEST;
 /// The panel's lists, filling a panel 760 wide.
 pub const LIST_W: f32 = PANEL_W;
 /// The most lines of what a card says, in the panel's lists and pop-ups alike.
@@ -116,12 +117,7 @@ pub(super) fn invoke(
 impl Notifications {
     /// One that timed out settles once no island shows it; any other goes from every island.
     pub(super) fn dismiss_card(&self, cards: &mut Cards, card: u64, reason: Reason) {
-        let dismissed = if reason == Reason::Dismissed {
-            cards.toasts.send_off(card)
-        } else {
-            cards.toasts.dismiss(card)
-        };
-        let Some(notification) = dismissed else {
+        let Some(notification) = cards.toasts.dismiss(card, Instant::now()) else {
             return;
         };
         if reason == Reason::Expired {
@@ -194,10 +190,6 @@ pub fn missed_height(notification: &Notification, lines: usize) -> f32 {
     )
 }
 
-pub fn toasts_height(heights: &[f32], footer: bool) -> f32 {
-    stack::height(heights, footer) + 2.0 * TIGHT_INSET
-}
-
 fn received_label(received: SystemTime) -> String {
     let minutes = received
         .elapsed()
@@ -242,6 +234,7 @@ fn body(body: &str, lines: usize) -> Text {
         spans,
         links,
         lines: Some(lines),
+        color: Some(SUBTEXT0),
         ..Text::new(Tone::Body, parsed.text)
     }
 }
@@ -266,12 +259,26 @@ fn redacted(notification: &Notification) -> Notification {
     }
 }
 
-fn message(
-    kind: Kind,
-    notification: &Notification,
-    look: Look,
+/// How a card stands in its list.
+struct Standing {
+    height: f32,
+    /// Shows only its top, this tall.
     shown_height: Option<f32>,
-) -> Block {
+    /// How far it is behind the front of its group.
+    behind: f32,
+}
+
+impl Standing {
+    fn front(height: f32) -> Self {
+        Self {
+            height,
+            shown_height: None,
+            behind: 0.0,
+        }
+    }
+}
+
+fn message(kind: Kind, notification: &Notification, look: Look, standing: Standing) -> Block {
     let hidden;
     let notification = if look.hidden {
         hidden = redacted(notification);
@@ -329,6 +336,11 @@ fn message(
         (None, None, Some(app)) => Mark::Picture(app.clone(), false),
         (None, None, None) => Mark::Letter(notification.app.clone().into(), tint),
     };
+    let glow = if notification.critical {
+        CRITICAL
+    } else {
+        mark.color().unwrap_or(tint)
+    };
     let mark = match look.corner {
         Some(glyph) => Mark::Marked(Box::new(mark), glyph, SAPPHIRE, 0.5),
         None => mark,
@@ -341,6 +353,7 @@ fn message(
             ..Default::default()
         }),
         overline: Some(overline.into()),
+        overline_color: Some(SUBTEXT0),
         title: markdown::parse(&notification.summary).text.into(),
         title_color: notification.critical.then_some(CRITICAL),
         tinted,
@@ -373,6 +386,11 @@ fn message(
                 .map_or_else(|| panel::on(|_| {}), |(_, handler)| handler.clone()),
         })
         .collect();
+    let foot = if buttons.is_empty() {
+        0.0
+    } else {
+        card::RAISED_GAP + CONTROL_H
+    };
     let mut blocks = vec![Block::Item(item, under)];
     if !buttons.is_empty() {
         blocks.push(Block::Buttons(ButtonRow {
@@ -388,18 +406,26 @@ fn message(
     }
     let frame = FrameView {
         id: frame_id,
-        look: FrameLook::Solid {
+        look: FrameLook::Layered(Layer {
             urgent: notification.critical,
-            behind: 0,
-        },
+            on_glass: matches!(kind, Kind::Toast(_)),
+            behind: standing.behind,
+            drawn_in: stack::drawn_in(standing.behind),
+            faded: standing.behind * standing.behind,
+            glow: Some(Glow {
+                color: glow,
+                x: card::RAISED_PAD + ICON / 2.0,
+                y: (standing.height - foot) / 2.0,
+            }),
+        }),
         on_click: Some(look.activate),
         on_hover: None,
         on_dismiss: Some(look.dismiss),
         countdown: look.countdown,
         selected: false,
-        // Placed and moved by the toast stack itself.
+        // Placed and moved by what holds it.
         motion: card::Motion::Still,
-        shown_height,
+        shown_height: standing.shown_height,
         min_height: None,
     };
     Block::Frame(frame, blocks)
@@ -475,7 +501,7 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
         }
     });
     let mut looks: Vec<Option<RowLook>> = looks.into_iter().map(Some).collect();
-    let drawn = rows.drawn_y();
+    let drawn = rows.drawn();
     let mut order: Vec<usize> = (0..rows.rows().len()).collect();
     order.sort_by_key(|&index| {
         let row = &rows.rows()[index];
@@ -488,7 +514,12 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
         let Some(look) = looks.get_mut(index).and_then(Option::take) else {
             continue;
         };
-        let shown_height = row.clip;
+        let behind = row.behind();
+        let (y, lent) = drawn[index];
+        let height = row.drawn_height() + lent;
+        let shown_height = row
+            .clip
+            .or_else(|| (height != row.height()).then_some(height));
         let peeks = row
             .notification()
             .filter(|_| row.depth == 0)
@@ -496,22 +527,16 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
                 id: format!("missed-{}", notification.id).into(),
                 out: row.edges.map(|edge| edge.value().clamp(0.0, 1.0)),
             });
-        // The next of a folded group shows only where the front, sliding off it, no longer is.
-        let covered = row
-            .notification()
-            .filter(|_| !row.leaving && row.depth == 0)
-            .and_then(|card| {
-                rows.rows()[..index].iter().rev().find(|over| {
-                    over.uncovers && over.notification().is_some_and(|over| over.app == card.app)
-                })
-            })
-            .map(|over| over.exit.offset());
         let block = match (&row.body, look) {
             (Body::Card(notification), RowLook::Card(look)) => message(
                 Kind::Missed(notification.id),
                 notification,
                 look,
-                shown_height,
+                Standing {
+                    height: row.height(),
+                    shown_height,
+                    behind,
+                },
             ),
             (
                 Body::Head {
@@ -525,12 +550,12 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
             _ => continue,
         };
         cards.push(StackCard {
-            y: drawn[index],
-            height: shown_height.unwrap_or(row.height()),
+            y,
+            height,
+            behind,
             offset: row.exit.offset(),
             opacity: alpha * row.exit.opacity(),
             peeks,
-            covered,
             leaving: row.leaving,
             block,
         });
@@ -544,7 +569,6 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
             still: rows.full_height(),
         }),
         empty,
-        footer: None,
     })
 }
 
@@ -578,17 +602,22 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
             (EarlierEntry::Day(day), _) => Block::heading(day_label(*day)),
             (EarlierEntry::Card(kept), Some(look)) => {
                 let (session, id) = kept.key();
-                message(Kind::Earlier(session, id), &kept.notification, look, None)
+                message(
+                    Kind::Earlier(session, id),
+                    &kept.notification,
+                    look,
+                    Standing::front(row.height()),
+                )
             }
             (EarlierEntry::Card(_), None) => continue,
         };
         cards.push(StackCard {
             y: drawn[index],
             height: row.height(),
+            behind: 0.0,
             offset: row.exit.offset(),
             opacity: row.alpha.value().clamp(0.0, 1.0) * row.exit.opacity(),
             peeks: None,
-            covered: None,
             leaving: row.leaving,
             block,
         });
@@ -602,46 +631,17 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
             still: list.full_height(),
         }),
         empty,
-        footer: None,
     })
 }
 
-/// `looks` is in the order of `stack.cards()`. The newest is drawn on top, and the count of those
-/// that do not fit keeps to the island's bottom edge.
-pub fn toasts(stack: &Toasts, looks: Vec<Look>) -> Block {
-    let mut looks: Vec<Option<Look>> = looks.into_iter().map(Some).collect();
-    let all = stack.cards();
-    let drawn = stack.drawn_y();
-    let mut cards = Vec::new();
-    for index in (0..all.len()).rev() {
-        let shown = &all[index];
-        let alpha = shown.alpha.value().clamp(0.0, 1.0);
-        let Some(look) = looks.get_mut(index).and_then(Option::take) else {
-            continue;
-        };
-        // One whose time is up rises back the way it came as it fades.
-        cards.push(StackCard {
-            y: drawn[index] - shown.lift(),
-            height: shown.height(),
-            offset: shown.exit.offset(),
-            opacity: alpha * shown.exit.opacity(),
-            peeks: None,
-            covered: None,
-            leaving: shown.leaving,
-            block: message(Kind::Toast(shown.id), &shown.notification, look, None),
-        });
-    }
-    stack::stack(Stack {
-        width: MIN_W,
-        cards,
-        height: stack.height() - 2.0 * TIGHT_INSET,
-        scroll: None,
-        empty: None,
-        footer: Some(Note {
-            text: format!("+{} more", stack.footer_count()).into(),
-            opacity: stack.footer.value().clamp(0.0, 1.0),
-        }),
-    })
+/// One as a pop-up, lying on a piece of the island's glass of its own.
+pub fn toast(shown: &Toast, look: Look) -> Block {
+    message(
+        Kind::Toast(shown.id),
+        &shown.notification,
+        look,
+        Standing::front(shown.height()),
+    )
 }
 
 #[cfg(test)]

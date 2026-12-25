@@ -181,6 +181,7 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                 glyph: None,
                 count: None,
                 dot: None,
+                done: false,
             })
             .collect(),
         selected: usize::from(shown.oldest_first),

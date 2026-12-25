@@ -5,7 +5,10 @@ use crate::features::ai::state::Source;
 fn defaults_keep_read_only_web_permissions() {
     let settings = Settings::default();
     assert_eq!(settings.claude.command, "claude");
-    assert_eq!(settings.claude.permissions.tools, ["WebSearch", "WebFetch"]);
+    assert_eq!(
+        settings.claude.permissions.tools,
+        ["WebSearch", "WebFetch", "AskUserQuestion"]
+    );
     assert_eq!(settings.claude.permissions.allow, ["WebSearch", "WebFetch"]);
     assert!(settings.claude.permissions.deny.is_empty());
 
@@ -55,7 +58,10 @@ fn partial_provider_overrides_keep_other_defaults() {
     .unwrap();
     check(&value).unwrap();
     let settings: Settings = value.try_into().unwrap();
-    assert_eq!(settings.claude.permissions.tools, ["WebSearch", "WebFetch"]);
+    assert_eq!(
+        settings.claude.permissions.tools,
+        ["WebSearch", "WebFetch", "AskUserQuestion"]
+    );
     assert_eq!(settings.claude.permissions.deny, ["Bash(rm *)"]);
     assert!(settings.is_limit_disabled(Source::Claude, "anthropic", "five_hour"));
     assert!(!settings.is_limit_disabled(Source::Claude, "anthropic", "seven_day"));

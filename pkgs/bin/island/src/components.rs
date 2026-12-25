@@ -28,6 +28,7 @@ pub mod meter;
 pub mod motion;
 pub mod overscroll;
 pub mod picks;
+pub mod pieces;
 pub mod player;
 pub mod popover;
 pub mod prompt;

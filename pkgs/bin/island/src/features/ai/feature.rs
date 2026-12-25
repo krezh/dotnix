@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{
     cli::Client,
+    components::pieces::Piece,
     control::{Command, Group, Report, Row, Takes, Value, form},
     features::{
         Feature, Feed, GlyphSpec, IslandInfo, Islands, Outcome, PanelCx, Surface, WidgetCx,
@@ -137,8 +138,8 @@ impl Surface for Ai {
         panel::panel(self, state, p)
     }
 
-    fn popup(&self, state: &State, p: &PanelCx<'_>) -> Option<PanelView> {
-        panel::popup(state, p)
+    fn pieces<'a>(&self, state: &State, p: &PanelCx<'a>) -> Vec<Piece> {
+        panel::pieces(state, p)
     }
 
     fn panel_opened(&self) -> Option<Box<dyn Any>> {

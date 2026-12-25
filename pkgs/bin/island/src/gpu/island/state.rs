@@ -16,7 +16,10 @@ use wayland_protocols::{
     },
 };
 
-use super::sizes::{DEFAULT_FRAME_TIME, RETIP_EVERY, TIP_DELAY};
+use super::{
+    pieces::Kept,
+    sizes::{DEFAULT_FRAME_TIME, RETIP_EVERY, TIP_DELAY},
+};
 use crate::{
     bar::TabStrip,
     bar_widget::Press,
@@ -39,10 +42,10 @@ use crate::{
         widget::Drawn,
     },
     menu::MenuNode,
-    merge::{Merge, Split},
+    merge::{Merge, Piece, Split},
     panel::{Handler, SharedString},
     spring::Spring,
-    stage::{CONTENT_IN, Panel, SHAPE_SPRING, SURFACE_H, Stage},
+    stage::{CONTENT_IN, Panel, SHAPE_SPRING, SURFACE_H, Stage, Wanted},
     tooltip::Tooltip,
 };
 
@@ -260,6 +263,18 @@ pub struct Island {
     pub(super) aura_shown: Option<([f32; 4], Instant, [f32; 2])>,
     /// The menu hanging from the bar as last drawn, blended into it.
     pub(super) merge: Option<Merge>,
+    /// The pop-ups standing on their own as last drawn, blended into each other and the bar.
+    pub(super) glass: Vec<Piece>,
+    /// What each of those holds.
+    pub(super) pieces: HashMap<SharedString, Kept>,
+    /// Those last asked for.
+    pub(super) wanted: Vec<Wanted>,
+    /// They were at rest when last painted.
+    pub(super) pieces_rest: bool,
+    /// The bar is as wide as what is on it at every moment, rather than on its way there.
+    pub(super) in_step: bool,
+    /// How far the island's corners are those of a piece rather than its own.
+    pub(super) rounding: Spring,
     /// How far each dropdown or menu has grown from what opens it.
     pub(super) growing: HashMap<SharedString, Growing>,
     /// What was chosen on each dropdown when it last stood open.
@@ -406,6 +421,12 @@ impl Island {
             row: Vec::new(),
             aura_shown: None,
             merge: None,
+            glass: Vec::new(),
+            pieces: HashMap::new(),
+            wanted: Vec::new(),
+            pieces_rest: false,
+            in_step: false,
+            rounding: Spring::new(0.0, SHAPE_SPRING, 0.001),
             growing: HashMap::new(),
             chosen: HashMap::new(),
             cramped: HashMap::new(),

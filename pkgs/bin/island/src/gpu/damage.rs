@@ -2,7 +2,7 @@
 
 use wgpu::Rect;
 
-use super::renderer::{Chain, MERGED_FILL, MERGED_GLOW, MERGED_SHADOW, Sprite, View};
+use super::renderer::{MERGED_FILL, MERGED_GLOW, MERGED_SHADOW, Sprite, View};
 use crate::merge::MAX_DROPS;
 
 /// Pixels added around what is covered, for edges the shader softens past a sprite's rect.
@@ -40,7 +40,7 @@ pub fn covered(sprites: &[Sprite], view: &View, pixels: [u32; 2]) -> Option<Rect
     let mut low = [f32::INFINITY; 2];
     let mut high = [f32::NEG_INFINITY; 2];
     for sprite in sprites {
-        let [left, top, right, bottom] = bounds(sprite, &view.chain);
+        let [left, top, right, bottom] = bounds(sprite, view);
         if right <= left || bottom <= top {
             continue;
         }
@@ -73,7 +73,7 @@ fn is_merged(kind: f32) -> bool {
 
 /// Left, top, right and bottom of what `sprite` may touch, as the shader's `vs` and `shade` bound
 /// it.
-fn bounds(sprite: &Sprite, chain: &Chain) -> [f32; 4] {
+fn bounds(sprite: &Sprite, view: &View) -> [f32; 4] {
     let [x, y, w, h] = sprite.rect;
     let kind = sprite.params[1];
     if is_merged(kind) {
@@ -84,17 +84,21 @@ fn bounds(sprite: &Sprite, chain: &Chain) -> [f32; 4] {
         let [u, v, uw, vh] = sprite.uv;
         let mut low = [x.min(u) - reach, y.min(v) - reach];
         let mut high = [(x + w).max(u + uw) + reach, (y + h).max(v + vh) + reach];
-        for drop in chain.iter().step_by(2).take(MAX_DROPS) {
+        for drop in view.chain.iter().step_by(2).take(MAX_DROPS) {
             if drop[1] > 0.5 {
                 low[0] = low[0].min(drop[0] - reach);
                 high[0] = high[0].max(drop[0] + drop[1] + reach);
             }
         }
-        let drip = chain[2 * MAX_DROPS];
+        let drip = view.chain[2 * MAX_DROPS];
         if drip[2] > 0.01 {
             let spread = drip[2] + reach;
             low = [low[0].min(drip[0] - spread), low[1].min(drip[1] - spread)];
             high = [high[0].max(drip[0] + spread), high[1].max(drip[1] + spread)];
+        }
+        for [x, y, w, h] in view.pieces.rows.iter().step_by(2).take(view.pieces.count) {
+            low = [low[0].min(x - reach), low[1].min(y - reach)];
+            high = [high[0].max(x + w + reach), high[1].max(y + h + reach)];
         }
         return [low[0], low[1], high[0], high[1]];
     }

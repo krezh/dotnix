@@ -405,7 +405,7 @@ impl Blocks<'_, '_> {
             Block::Accordion(view) => self.accordion(view, at),
             Block::Unfolding(view) => self.unfolding(view, at),
             Block::Heading(view) => self.heading(view),
-            Block::Picks(view) => accordion::picks(view),
+            Block::Picks(view) => accordion::picks(view, self.check.as_ref()),
             Block::Swatches(view) => accordion::swatches(view),
             Block::Frame(view, blocks) => {
                 let held = self.all(blocks, at);
@@ -458,7 +458,7 @@ impl Blocks<'_, '_> {
             Block::Gallery(view) => gallery(view),
             Block::Input(view) => input(view),
             Block::Code(view) => records::code(view),
-            Block::Transcript(view) => records::transcript(view),
+            Block::Transcript(view) => self.transcript(view, at),
             Block::Timeline(view) => records::timeline(view),
             Block::Route(stops) => route(stops),
             Block::Ledger(view) => records::ledger(view, at),

@@ -162,18 +162,9 @@ impl Island {
         let Mode::Open(panel) = self.stage.mode else {
             return;
         };
-        let changed = std::mem::take(&mut self.changed);
-        if !self.stale
-            && changed
-                .iter()
-                .any(|name| self.stage.shows_feature(name, glyphs))
-        {
-            self.stale = true;
-        }
-        if !self.stale {
+        if self.stage.in_pieces() || !self.outdated(glyphs) {
             return;
         }
-        self.stale = false;
         self.stage.lent.borrow_mut().clear();
         self.refreshed = self.shown_at;
         self.redraw.set(None);
@@ -418,6 +409,34 @@ impl Island {
         let mut built = painting.built;
         self.layouts.insert(panel.layer(), (measured, kept));
         built.grow = grow;
+        self.stale = sliding || refits;
+        // Laid out again on the next frame, so once one view has passed to the next it is laid
+        // out without the passing, rather than waiting for something else to draw.
+        if sliding || refits {
+            self.dirty = true;
+        }
+        built.width = width.ceil();
+        built.height = height.ceil();
+        let shape = Shape {
+            w: built.width,
+            h: built.height,
+        };
+        self.stage.morph.frozen[panel.layer()] = Some((key, shape));
+        self.adopt(panel.layer(), built);
+    }
+
+    /// What is open has to be laid out again, which it is once this has said so.
+    pub(super) fn outdated(&mut self, glyphs: &Glyphs) -> bool {
+        let changed = std::mem::take(&mut self.changed);
+        std::mem::take(&mut self.stale)
+            || changed
+                .iter()
+                .any(|name| self.stage.shows_feature(name, glyphs))
+    }
+
+    /// Shows `built` on `layer` from now on, what eases, rises or grows in it carrying on from
+    /// what showed there before.
+    pub(super) fn adopt(&mut self, layer: usize, mut built: Built) {
         for area in &built.scrolling {
             // The wheel carries on from where its owner scrolled it.
             if area.fixed {
@@ -427,25 +446,11 @@ impl Island {
             }
         }
         built.rescroll(&self.offsets);
-        self.stale = sliding || refits;
-        // Laid out again on the next frame, so once one view has passed to the next it is laid
-        // out without the passing, rather than waiting for something else to draw.
-        if sliding || refits {
-            self.dirty = true;
-        }
-        built.width = width.ceil();
-        built.height = height.ceil();
         let now = Instant::now();
         for countdown in &built.countdowns {
             self.countdowns.entry(countdown.key.clone()).or_insert(now);
         }
-        let shape = Shape {
-            w: built.width,
-            h: built.height,
-        };
-        self.stage.morph.frozen[panel.layer()] = Some((key, shape));
-        self.texts
-            .insert(panel.layer(), std::mem::take(&mut built.texts));
+        self.texts.insert(layer, std::mem::take(&mut built.texts));
         for surface in &mut built.surfaces {
             let growing = self
                 .growing
@@ -471,40 +476,37 @@ impl Island {
             }
             surface.live = growing.is_live();
         }
-        let risen = self.rises.entry(panel.layer()).or_default();
+        let risen = self.rises.entry(layer).or_default();
         risen.retain(|key, _| built.rises.iter().any(|rise| rise.key == *key));
         for rise in &built.rises {
             risen.entry(rise.key).or_insert_with(|| {
-                let (from, to, config) = if rise.leaving {
-                    (1.0, 0.0, CONTENT_OUT)
-                } else {
-                    (0.0, 1.0, CONTENT_IN)
-                };
-                if !rise.leaving && panel::stays(&built, rise) {
-                    return Spring::new(to, config, FILL_EPSILON);
+                if panel::stays(&built, rise) {
+                    return Spring::new(1.0, CONTENT_IN, FILL_EPSILON);
                 }
-                let mut spring = Spring::new(from, config, FILL_EPSILON);
+                let mut spring = Spring::new(0.0, CONTENT_IN, FILL_EPSILON);
                 if rise.delay.is_zero() {
-                    spring.retarget(to, config);
+                    spring.retarget(1.0, CONTENT_IN);
                 } else {
-                    spring.retarget_at(to, config, Instant::now() + rise.delay);
+                    spring.retarget_at(1.0, CONTENT_IN, Instant::now() + rise.delay);
                 }
                 spring
             });
         }
-        let shown = self.built.contains_key(&panel.layer());
+        let shown = self.built.contains_key(&layer);
         let held = self.held.as_ref().map(|grip| grip.rect);
-        let springs = self.eases.entry(panel.layer()).or_default();
+        let springs = self.eases.entry(layer).or_default();
         springs.retain(|key, _| built.eases.iter().any(|ease| ease.key == *key));
         for ease in &built.eases {
             match springs.get_mut(&ease.key) {
                 Some(spring) if shown && (held.is_none() || ease.follows != held) => {
                     match ease.easing {
-                        Easing::Edge { right } if ease.value != spring.target() => {
-                            let leads = (ease.value > spring.value()) == right;
+                        Easing::Edge { right: far } | Easing::Down { bottom: far }
+                            if ease.value != spring.target() =>
+                        {
+                            let leads = (ease.value > spring.value()) == far;
                             spring.retarget(ease.value, glide(leads));
                         }
-                        Easing::Edge { .. } => {}
+                        Easing::Edge { .. } | Easing::Down { .. } => {}
                         _ => spring.retarget(ease.value, ease.config),
                     }
                 }
@@ -514,6 +516,6 @@ impl Island {
                 }
             }
         }
-        self.built.insert(panel.layer(), built);
+        self.built.insert(layer, built);
     }
 }

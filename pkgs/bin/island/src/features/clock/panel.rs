@@ -136,9 +136,8 @@ fn place(shift: f32, drop: f32, height: f32, opacity: f32) -> Place {
         y: drop,
         height,
         opacity,
-        from_bottom: false,
         drawn: None,
-        cut: (0.0, 0.0),
+        covers: Default::default(),
         leaving: false,
     }
 }
@@ -177,12 +176,14 @@ fn views(calendar: &Arc<Calendar>, view: &View, p: &PanelCx<'_>) -> Views {
                 glyph: None,
                 count: None,
                 dot: None,
+                done: false,
             },
             TabLabel {
                 label: "Calendars".into(),
                 glyph: None,
                 count: (count > 0).then(|| count.to_string().into()),
                 dot: None,
+                done: false,
             },
         ],
         selected: usize::from(view.page == Page::Calendars),
@@ -210,6 +211,7 @@ fn views(calendar: &Arc<Calendar>, view: &View, p: &PanelCx<'_>) -> Views {
         passing: None,
         back: None,
         status: None,
+        centered: false,
     }
 }
 

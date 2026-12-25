@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::{
+    asked::{Asked, Outcome},
     cite::{self, Cited},
     context::{self, Look as Marked, Offer},
     conversation::{
@@ -11,6 +12,7 @@ use super::{
 use crate::features::ai::{
     Ai, keys,
     providers::harness,
+    questions::{self, Asker, Form},
     state::{self, State},
     view::View,
 };
@@ -28,7 +30,8 @@ use crate::{
         Dropdown, Entry, IconButton, InputView, Item, Lead, Mark, Piece, SharedString, Source,
         Table, TableRow, Text, TextStyle, Tone, Transcript, Turn, Width, on,
     },
-    theme::{BLUE, OVERLAY2, PEACH, RED, SUBTEXT0, TEAL, TEXT},
+    theme::{BLUE, OVERLAY1, OVERLAY2, PEACH, RED, SUBTEXT0, TEAL, TEXT, YELLOW},
+    ui::TEXT_SIZE,
     units::plural,
 };
 
@@ -203,16 +206,138 @@ fn detail(steps: &Steps, p: &PanelCx<'_>) -> Option<Detail> {
     })
 }
 
-/// Who answered, and how long it took or that it is still writing; and, said fainter, that it
-/// was stopped.
-fn overline(line: &Line, streaming: bool, activity: Option<&str>) -> (String, Option<String>) {
+/// The question showing, with that it takes several answers at the end of its line.
+fn asked_words(asked: &Asked, at: usize) -> Block {
+    let question = &asked.questions[at];
+    let id = format!("ai-chat-asked-{}-{at}", asked.id);
+    let trail = if question.multi {
+        vec![Trail::Text("Pick any".into(), OVERLAY2)]
+    } else {
+        Vec::new()
+    };
+    Block::Frame(
+        FrameView {
+            // Named for its question, so the next one rises in.
+            motion: Motion::Appear,
+            ..FrameView::new(id.clone(), Look::Row { pad: 0.0 })
+        },
+        vec![Block::Item(
+            Item {
+                id: format!("{id}-words").into(),
+                title: question.text.clone().into(),
+                title_size: Some(TEXT_SIZE),
+                wrap: true,
+                trail,
+                ..Item::default()
+            },
+            Vec::new(),
+        )],
+    )
+}
+
+/// What was asked: the form while it waits for you, then what you answered. `showing` is the id of
+/// the one waiting now; others wait unseen for their turn.
+fn asked_piece(
+    asked: &Asked,
+    showing: Option<&str>,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> Option<Piece> {
+    let faint = |words: String| {
+        Piece::Quote(Text {
+            color: Some(OVERLAY1),
+            ..Text::new(Tone::Body, words)
+        })
+    };
+    let count = asked.questions.len();
+    match &asked.outcome {
+        Outcome::Waiting => {
+            if showing != Some(asked.id.as_str()) {
+                return None;
+            }
+            let asker = Asker::Chat(asked.id.clone());
+            let at = questions::step(&view.picks(&asker), &asked.questions);
+            let id = asked.id.clone();
+            let form = Form {
+                asker,
+                questions: &asked.questions,
+                narrow: None,
+                past: (
+                    "Don’t answer".into(),
+                    p.on_local::<Ai>(move |ai, _| ai.chat_answer(id.clone(), None)),
+                ),
+                before: Some(asked_words(asked, at)),
+            };
+            let name = format!("ai-chat-{}", asked.id);
+            Some(Piece::Blocks(vec![questions::form(form, &name, view, p)]))
+        }
+        Outcome::Answered(answers) => Some(Piece::Pairs(
+            asked
+                .questions
+                .iter()
+                .enumerate()
+                .map(|(index, question)| {
+                    let name = question.text.clone().into();
+                    match answers.get(index).filter(|answer| !answer.is_empty()) {
+                        Some(answer) => (name, answer.join(", ").into(), TEXT),
+                        None => (name, "Skipped".into(), OVERLAY1),
+                    }
+                })
+                .collect(),
+        )),
+        Outcome::Declined => Some(faint(format!(
+            "Didn’t answer {}",
+            plural(count, "question", "questions")
+        ))),
+        Outcome::Unanswered => Some(faint(format!(
+            "{}, not answered",
+            plural(count, "question", "questions")
+        ))),
+    }
+}
+
+/// A reply's words, with what it asked where that came.
+fn replied(
+    line: &Line,
+    body: &str,
+    cited: &[Cited],
+    showing: Option<&str>,
+    view: &View,
+    p: &PanelCx<'_>,
+) -> Vec<Piece> {
+    let mut shown = Vec::new();
+    let mut from = 0;
+    for asked in &line.asked {
+        let to = asked.at.min(body.len()).max(from);
+        shown.extend(pieces(&body[from..to], cited));
+        shown.extend(asked_piece(asked, showing, view, p));
+        from = to;
+    }
+    shown.extend(pieces(&body[from..], cited));
+    shown
+}
+
+/// Who answered, and how long it took or that it is still writing; and, in a color of its own, that
+/// it was stopped or waits for you.
+fn overline(
+    line: &Line,
+    streaming: bool,
+    waiting: bool,
+    activity: Option<&str>,
+) -> (String, Option<(String, u32)>) {
     let model = format!("{} · {}", model_name(line.model), effort_name(line.effort));
+    if waiting {
+        return (
+            format!("{model} ·"),
+            Some(("waiting for you".to_owned(), YELLOW)),
+        );
+    }
     match (streaming, line.stopped, line.took_ms) {
         (true, _, _) => (
             format!("{model} · {}…", activity.unwrap_or("writing")),
             None,
         ),
-        (false, true, _) => (format!("{model} ·"), Some("stopped".to_owned())),
+        (false, true, _) => (format!("{model} ·"), Some(("stopped".to_owned(), OVERLAY2))),
         (false, false, Some(took)) => (format!("{model} · {:.1}s", took as f64 / 1000.0), None),
         (false, false, None) => (model, None),
     }
@@ -244,6 +369,7 @@ fn mine(chat: &Chat, view: &View, index: usize, line: &Line, p: &PanelCx<'_>) ->
 
 fn turns(chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Turn> {
     let count = chat.lines.len();
+    let showing = chat.waiting().map(|asked| asked.id.as_str());
     let mut turns: Vec<Turn> = chat
         .lines
         .iter()
@@ -253,9 +379,11 @@ fn turns(chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Turn> {
                 return mine(chat, view, index, line, p);
             }
             let last = index + 1 == count;
-            let streaming = chat.busy && last;
+            let coming = chat.busy && last;
+            let waiting = coming && showing.is_some();
+            let streaming = coming && !waiting;
             let mut actions = Vec::new();
-            if !streaming {
+            if !coming {
                 actions.push(("Copy".into(), copier(markdown::plain(&line.text))));
                 if last && chat.error.is_some() {
                     actions.push(("Retry".into(), p.call::<Ai>(Ai::chat_retry)));
@@ -275,12 +403,12 @@ fn turns(chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Turn> {
                     }
                 })
                 .collect();
-            let (said, faint) = overline(line, streaming, chat.activity.as_deref());
+            let (said, after) = overline(line, streaming, waiting, chat.activity.as_deref());
             Turn::Theirs {
                 overline: said.into(),
-                faint: faint.map(Into::into),
+                after: after.map(|(words, tint)| (words.into(), tint)),
                 detail: detail(&line.steps, p),
-                pieces: pieces(body, &cited),
+                pieces: replied(line, body, &cited, showing, view, p),
                 streaming,
                 actions,
                 sources,
@@ -574,15 +702,30 @@ pub(in crate::features::ai) fn panel(
         blocks
     };
     let (_, _, name) = backend_look(model_backend(chat.model));
-    let ready = !chat.busy && !view.draft.trim().is_empty();
+    let written = !view.draft.trim().is_empty();
+    let waiting = chat.waiting();
+    // While it waits for you there is nothing to watch or stop, only something to answer.
+    let working = chat.busy && waiting.is_none();
+    let on_send = match waiting {
+        _ if working || !written => None,
+        Some(asked) => {
+            let asked = asked.clone();
+            Some(p.on_local::<Ai>(move |ai, view| keys::reply(ai, view, &asked)))
+        }
+        None => Some(p.on_local::<Ai>(keys::send)),
+    };
     blocks.push(Block::Input(InputView {
         text: typed(view, p).into(),
-        placeholder: format!("Ask {name}…").into(),
+        placeholder: if waiting.is_some() {
+            "Or type your own answer…".into()
+        } else {
+            format!("Ask {name}…").into()
+        },
         max_lines: INPUT_LINES,
         send_glyph: p.glyph("ai-send"),
-        on_send: ready.then(|| p.on_local::<Ai>(keys::send)),
-        busy: chat.busy,
-        on_stop: chat.busy.then(|| p.call::<Ai>(Ai::chat_stop)),
+        on_send,
+        busy: working,
+        on_stop: working.then(|| p.call::<Ai>(Ai::chat_stop)),
         focused: true,
         on_focus: None,
         ..Default::default()

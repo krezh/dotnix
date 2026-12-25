@@ -1,9 +1,14 @@
 //! Rows opening in place, and what they are set with: check boxes, picks and color dots.
 
-use std::f32::consts::{FRAC_PI_4, PI};
+use std::{
+    f32::consts::{FRAC_PI_4, PI},
+    path::PathBuf,
+};
 
 use super::{
-    blocks::{BADGE_RADIUS, Blocks, GROUP_RADIUS, PILL, ROW_RADIUS, chip, control},
+    blocks::{
+        BADGE_RADIUS, Blocks, GROUP_RADIUS, PILL, PILL_BASE_ALPHA, ROW_RADIUS, chip, control,
+    },
     depth::Depth,
     node::{BOLD, Node, Rest, SEMIBOLD, div, glyph, moving, text},
     panel::Easing,
@@ -15,15 +20,19 @@ use crate::{
         button::FILL_SPRING,
         heading::Heading,
         item::TURN_SPRING,
-        picks::{Pick, Picks, Share},
+        picks::{Pick, Picks, Rows, Share},
         swatches::Swatches,
+        tabs::PILL_SPRING,
         tick::Tick,
     },
     math::color,
     panel::SharedString,
     stage::CONTENT_IN,
-    theme::{ACCENT, CRUST, ON_ACCENT, OVERLAY0, OVERLAY2, SUBTEXT1, TEXT, TINT, lifted},
-    ui::{CONTROL_RADIUS, SMALL_SIZE, TEXT_SIZE},
+    theme::{
+        ACCENT, CRUST, ON_ACCENT, OVERLAY0, OVERLAY1, OVERLAY2, SUBTEXT1, SURFACE1, TEXT, TINT,
+        lifted,
+    },
+    ui::{CONTROL_RADIUS, SMALL_SIZE, STRIP_PAD, TEXT_SIZE},
 };
 
 const ROW_H: f32 = 42.0;
@@ -48,6 +57,17 @@ const PICK_H: f32 = 28.0;
 const PICK_GAP: f32 = 4.0;
 const PICK_BODY: (u8, f32) = (0x13, 0.28);
 const PICKED_BODY: (u8, f32) = (0x42, 0.46);
+/// A row of picks: its words' line, what is around them, and the mark before or after them.
+const PICK_LINE: f32 = 18.0;
+const PICK_PAD_X: f32 = 10.0;
+const PICK_PAD_Y: f32 = 8.0;
+const PICK_ROW_GAP: f32 = 2.0;
+const PICK_MARK: f32 = 16.0;
+const PICK_BOX_RADIUS: f32 = 5.0;
+const PICK_BOX_GLYPH: f32 = 11.0;
+const PICK_BOX_ALPHA: u8 = 0xb3;
+/// The most of a row its label takes from the detail beside it.
+const PICK_LABEL_SHARE: f32 = 0.5;
 const SWATCH: f32 = 22.0;
 const DOT: f32 = 14.0;
 const CHOSEN_DOT: f32 = 12.0;
@@ -103,7 +123,11 @@ fn groove() -> Node {
         )
 }
 
-pub(super) fn picks(view: Picks) -> Node {
+/// `check` marks a picked row.
+pub(super) fn picks(view: Picks, check: Option<&PathBuf>) -> Node {
+    if let Share::Rows(rows) = &view.share {
+        return pick_rows(rows, &view.picks, check);
+    }
     let even = view.share == Share::Even;
     let line = if even {
         div().grid(view.picks.len())
@@ -112,6 +136,128 @@ pub(super) fn picks(view: Picks) -> Node {
     };
     line.gap(PICK_GAP)
         .children(view.picks.into_iter().map(|each| pick(each, even)))
+}
+
+fn pick_box(on: bool, check: Option<&PathBuf>) -> Node {
+    div()
+        .size(PICK_MARK)
+        .flex_none()
+        .child(
+            layer()
+                .outline(tinted(OVERLAY1, PICK_BOX_ALPHA), PICK_BOX_RADIUS)
+                .eases(Easing::Strength, strength(!on), CONTENT_IN),
+        )
+        .child(
+            layer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(color(ACCENT), PICK_BOX_RADIUS)
+                .depth(Depth::Bead, PICK_BOX_RADIUS)
+                .children(check.map(|path| glyph(path, PICK_BOX_GLYPH, ON_ACCENT)))
+                .eases(Easing::Strength, strength(on), CONTENT_IN),
+        )
+}
+
+fn pick_row(pick: &Pick, rows: &Rows, check: Option<&PathBuf>) -> Node {
+    let label = div()
+        .min_w(0.0)
+        .weight(SEMIBOLD)
+        .color(TEXT)
+        .child(text(pick.label.clone()));
+    let detail = (!pick.detail.is_empty()).then(|| {
+        div()
+            .min_w(0.0)
+            .color(OVERLAY2)
+            .child(text(pick.detail.clone()))
+    });
+    let words = div().flex_1().min_w(0.0);
+    let words = if rows.under {
+        words.col().child(label).children(detail)
+    } else {
+        let label = match &detail {
+            Some(_) => label.flex_none().max_w_share(PICK_LABEL_SHARE),
+            None => label,
+        };
+        words
+            .flex()
+            .gap(PICK_PAD_X)
+            .child(label)
+            .children(detail.map(Node::flex_1))
+    };
+    // Level with the label when the detail is under it, and with the whole row otherwise.
+    let level = |mark: Node| mark.when(rows.under, |mark| mark.mt((PICK_LINE - PICK_MARK) / 2.0));
+    let mark = (!rows.many).then(|| {
+        div()
+            .size(PICK_MARK)
+            .flex_none()
+            .children(check.map(|path| glyph(path, PICK_MARK, TEXT)))
+            .eases(Easing::Strength, strength(pick.picked), CONTENT_IN)
+    });
+    div()
+        .flex()
+        .when(!rows.under, Node::items_center)
+        .when(rows.under, Node::items_start)
+        .gap(PICK_PAD_X)
+        .px(PICK_PAD_X)
+        .py(PICK_PAD_Y)
+        .text_size(SMALL_SIZE)
+        .line(PICK_LINE)
+        .children(rows.many.then(|| level(pick_box(pick.picked, check))))
+        .child(words)
+        .children(mark.map(level))
+}
+
+fn pick_rows(rows: &Rows, picks: &[Pick], check: Option<&PathBuf>) -> Node {
+    let picked = picks
+        .iter()
+        .position(|pick| pick.picked)
+        .filter(|_| !rows.many);
+    // Under the rows rather than in one, so it passes behind their words: the same rows again,
+    // unseen, put it where the picked one is however they wrap.
+    let pill = picked.map(|at| {
+        div()
+            .absolute()
+            .left(STRIP_PAD)
+            .right(STRIP_PAD)
+            .top(STRIP_PAD)
+            .col()
+            .gap(PICK_ROW_GAP)
+            .children(
+                picks[..at]
+                    .iter()
+                    .map(|pick| pick_row(pick, rows, check).unseen()),
+            )
+            .child(
+                div()
+                    .named(&format!("{}-picked", rows.id))
+                    .depth(Depth::Raised(tinted(SURFACE1, PILL_BASE_ALPHA)), ROW_RADIUS)
+                    .chosen_glass(ROW_RADIUS)
+                    .rises()
+                    .eases(Easing::Down { bottom: false }, 0.0, PILL_SPRING)
+                    .eases(Easing::Down { bottom: true }, 0.0, PILL_SPRING)
+                    .child(pick_row(&picks[at], rows, check).unseen()),
+            )
+    });
+    let list = div()
+        .col()
+        .gap(PICK_ROW_GAP)
+        .glides()
+        .children(picks.iter().enumerate().map(|(index, pick)| {
+            pick_row(pick, rows, check)
+                .hover(ROW_RADIUS)
+                .when(picked == Some(index), Node::unlit)
+                .on_click(pick.on_click.clone())
+        }));
+    div()
+        .named(&rows.id)
+        .p(STRIP_PAD)
+        .when_some(rows.min_width, Node::min_w)
+        .bg(tinted(CRUST, WELL_ALPHA), GROUP_RADIUS)
+        .depth(Depth::Sunken, GROUP_RADIUS)
+        .children(pill)
+        .child(list)
+        .rises()
 }
 
 /// A control's glass with more body, how much of `tint` and how far that fades down it, so it

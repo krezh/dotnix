@@ -133,7 +133,11 @@ pub(in crate::features::ai) struct ClaudePermissions {
 impl Default for ClaudePermissions {
     fn default() -> Self {
         Self {
-            tools: vec!["WebSearch".to_owned(), "WebFetch".to_owned()],
+            tools: vec![
+                "WebSearch".to_owned(),
+                "WebFetch".to_owned(),
+                "AskUserQuestion".to_owned(),
+            ],
             allow: vec!["WebSearch".to_owned(), "WebFetch".to_owned()],
             deny: Vec::new(),
         }

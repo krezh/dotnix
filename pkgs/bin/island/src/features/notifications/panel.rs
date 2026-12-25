@@ -276,12 +276,14 @@ impl Notifications {
                     count: (!state.missed.is_empty())
                         .then(|| state.missed.len().to_string().into()),
                     dot: None,
+                    done: false,
                 },
                 TabLabel {
                     label: "Earlier".into(),
                     glyph: None,
                     count: None,
                     dot: None,
+                    done: false,
                 },
             ],
             selected: usize::from(cards.earlier),
@@ -296,6 +298,7 @@ impl Notifications {
             passing: None,
             back: None,
             status: None,
+            centered: false,
         });
         let mut blocks = vec![views];
         let troubles: Vec<Block> = cards

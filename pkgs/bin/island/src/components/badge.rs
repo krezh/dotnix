@@ -10,7 +10,7 @@ use std::{
 
 use crate::panel::SharedString;
 
-use crate::{components::icon::Picture, drawing::Drawing, theme::app_color};
+use crate::{components::icon::Picture, drawing::Drawing, picture, theme::app_color};
 
 #[derive(Clone)]
 pub enum Mark {
@@ -28,8 +28,9 @@ pub enum Mark {
     /// Whether an option is picked: a check box when `many` may be, a radio dot when only one.
     /// `key` names its animation, so it fills and empties in place.
     Choice { picked: bool, many: bool },
-    /// Drawn by its owner at the side it is given, and answering the pointer itself.
-    Drawn(Rc<dyn Fn(f32) -> Drawing>),
+    /// Drawn by its owner at the side it is given, mostly in the color, and answering the pointer
+    /// itself.
+    Drawn(Rc<dyn Fn(f32) -> Drawing>, u32),
     /// A ring filled part way round, with a short value in it, such as a battery's charge. `key`
     /// names its animation, so it glides to a new value in place.
     Ring {
@@ -49,6 +50,20 @@ impl Mark {
         match icon {
             Some(path) => Self::Image(path.to_path_buf()),
             None => Self::Letter(name.to_owned().into(), app_color(name)),
+        }
+    }
+
+    /// The color it shows most of, for one that has any.
+    pub fn color(&self) -> Option<u32> {
+        match self {
+            Self::Glyph(_, color)
+            | Self::Letter(_, color)
+            | Self::Key(_, color)
+            | Self::Drawn(_, color)
+            | Self::Ring { color, .. } => Some(*color),
+            Self::Image(path) | Self::Picture(Picture::File(path), _) => picture::file_color(path),
+            Self::Marked(mark, ..) | Self::Pulsing(mark) => mark.color(),
+            Self::Picture(..) | Self::Choice { .. } => None,
         }
     }
 }

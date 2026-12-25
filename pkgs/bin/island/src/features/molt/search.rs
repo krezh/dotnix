@@ -262,6 +262,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
                     glyph: None,
                     count: None,
                     dot: None,
+                    done: false,
                 })
                 .collect(),
             selected: shown.scope,

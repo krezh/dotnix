@@ -20,7 +20,7 @@ pub use crate::components::{
     item::{Field, Item, Lead, Tint, Trail, TrailButton},
     keycap::{Keycap, Keys},
     meter::{Meter, Shape as MeterShape},
-    picks::{Pick, Picks, Share},
+    picks::{Pick, Picks, Rows, Share},
     player::PlayerView,
     prompt::{Change, PromptView, Reveal},
     route::{Progress as RouteProgress, Stop, StopState},
@@ -39,9 +39,9 @@ pub use crate::components::{
 };
 
 pub use model::{
-    ActionTile, Block, Button, ButtonRow, ChartView, Glass, Grow, Handler, Header, HeaderLead,
-    HeaderStatus, Hero, IconButton, Listed, Pages, PanelView, Passing, Place, Placed, Point,
-    RowLead, Seek, Segments, Split, Views, Warning, on,
+    ActionTile, Block, Button, ButtonRow, ChartView, Cover, Glass, Grow, Handler, Header,
+    HeaderLead, HeaderStatus, Hero, IconButton, Listed, Pages, PanelView, Passing, Place, Placed,
+    Point, RowLead, Seek, Segments, Split, Views, Warning, on,
 };
 pub use smol_str::SmolStr as SharedString;
 pub use ui::Ui;

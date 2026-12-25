@@ -480,24 +480,6 @@ async fn identity(connection: &Connection, player: &str) -> Option<String> {
     .ok()
 }
 
-/// The color of the art in `path`, worked out once for each picture.
-fn tint(path: &Path) -> Option<u32> {
-    type Seen = (PathBuf, Option<(SystemTime, u64)>);
-    static KNOWN: Mutex<Option<HashMap<Seen, Option<u32>>>> = Mutex::new(None);
-    let seen = (path.to_owned(), picture::stamp(path));
-    if let Some(known) = lock(&KNOWN).get_or_insert_default().get(&seen) {
-        return *known;
-    }
-    let tint = picture::decode(path).as_ref().and_then(picture::main_color);
-    let mut known = lock(&KNOWN);
-    let known = known.get_or_insert_default();
-    if known.len() >= KEPT_ART {
-        known.clear();
-    }
-    known.insert(seen, tint);
-    tint
-}
-
 /// What the worker keeps between readings to choose the player island follows.
 #[derive(Default)]
 struct Following {
@@ -562,7 +544,7 @@ fn players(connection: &Connection, following: &mut Following, changed: &Sender<
     for mut track in read {
         if !track.stopped {
             track.art = track.art_url.as_deref().and_then(|url| art(url, changed));
-            track.tint = track.art.as_deref().and_then(tint);
+            track.tint = track.art.as_deref().and_then(picture::file_color);
             following.last.insert(track.player.clone(), track.clone());
             all.push(track);
         } else if let Some(last) = following.last.get(&track.player) {

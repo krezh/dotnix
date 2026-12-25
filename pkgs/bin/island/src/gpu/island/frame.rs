@@ -19,13 +19,15 @@ use crate::{
         laps::Laps,
         menu::Menu,
         paint::Painter,
-        renderer::{Gpu, Presented, Sprite, View},
+        renderer::{Gpu, Presented, Sprite, View, pieces_of},
     },
     spring::rubber,
     stage::{COLLAPSED_LAYER, Mode, Panel, SHAPE_SPRING, collapsed_width},
 };
 
 const MAX_STEP: Duration = Duration::from_millis(50);
+/// How near the bar's width comes to that of what is on it before it goes with it.
+const IN_STEP: f32 = 3.0;
 const SLOW_FRAME: Duration = Duration::from_millis(3);
 const GAP: Duration = Duration::from_millis(12);
 
@@ -151,6 +153,7 @@ impl Island {
         self.forget_unsettled();
         laps.lap("measure");
         self.refresh_panel(glyphs, painter, gpu);
+        self.refresh_pieces(glyphs, painter, gpu);
         if std::mem::take(&mut self.reenter)
             && let Some(at) = self.pointer.filter(|&at| !self.bubble.covers(at))
         {
@@ -166,14 +169,23 @@ impl Island {
         self.sync_menu_icons();
         self.sync_droplets();
         self.retarget();
+        self.round();
+        self.rounding.advance(dt, now);
         self.aim_flight();
-        if self.stage.mode == Mode::Collapsed
+        let folds = self.stage.mode == Mode::Collapsed
             && !self.stage.hidden()
             && !self.stage.fullscreen
-            && !self.stage.held.is_settled()
-        {
+            && self.stage.morph.h.is_settled();
+        if !folds {
+            self.in_step = false;
+        } else if self.stage.held.is_settled() {
+            self.in_step |= self.stage.morph.w.is_settled();
+        } else {
             let width = collapsed_width(self.bar_width(false), self.stage.hovered);
-            self.stage.morph.w.reset(width);
+            self.in_step |= (self.stage.morph.w.value() - width).abs() < IN_STEP;
+            if self.in_step {
+                self.stage.morph.w.reset(width);
+            }
         }
         self.stand.aim(
             self.stage.stance(),
@@ -183,7 +195,7 @@ impl Island {
         );
         laps.lap("aim");
         let mut sprites = self.compose(glyphs, painter, gpu);
-        let radius = self.look.corner.0.min(self.body[3] / 2.0);
+        let radius = self.body_radius();
         self.stand
             .dress(&mut sprites, self.body, radius, self.scale, self.shown_at);
         laps.lap("compose");
@@ -211,6 +223,7 @@ impl Island {
         let active = self.stage.active_layer();
         self.built.retain(|layer, _| {
             Some(*layer) == active
+                || *layer == Panel::Popups.layer() && !self.stage.pieces.is_empty()
                 || morph.layers[*layer].value() > 0.001
                 || !morph.slides[*layer].is_settled()
         });
@@ -227,7 +240,7 @@ impl Island {
         });
         self.rises.retain(|layer, _| built.contains_key(layer));
         self.texts.retain(|layer, _| built.contains_key(layer));
-        let settled = self.still(|local| local.is_settled());
+        let settled = self.still(|local| local.is_settled()) && self.rounding.is_settled();
         tracing::trace!(
             target: "island::frames",
             settled,
@@ -315,6 +328,7 @@ impl Island {
         };
         let view = View {
             chain: self.chain,
+            pieces: pieces_of(&self.glass),
             ..self.stand.view(self.scale)
         };
         match gpu.draw_in(surface, sprites, self.scale, view, &mut self.damage) {

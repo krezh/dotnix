@@ -144,6 +144,8 @@ pub struct Views {
     pub back: Option<Handler>,
     /// Words before the buttons saying how the view stands, such as what it is busy with.
     pub status: Option<HeaderStatus>,
+    /// A page's row stands in the middle, such as tabs alone over what they switch.
+    pub centered: bool,
 }
 
 pub struct HeaderStatus {
@@ -224,6 +226,8 @@ pub enum RowLead {
     Chip(Chip),
     /// Quiet words, such as what the buttons are about.
     Note(SharedString),
+    /// Apart from the others, such as a way past what they do.
+    Button(IconButton),
     /// What the buttons act on, as an item with what it holds, such as a name with its source.
     Item(Box<Item>, Vec<Block>),
 }
@@ -255,21 +259,26 @@ pub struct ChartView {
     pub phase: Option<Phase>,
 }
 
+/// Something lying over a placed block.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Cover {
+    /// Left, top, width and height, from the block's own top left.
+    pub rect: [f32; 4],
+    /// How much of what is under it it hides, from 0 to 1.
+    pub by: f32,
+}
+
 /// Where a block sits in a [`Block::Placed`], and how faded.
 pub struct Place {
     /// From both sides.
     pub inset: f32,
     /// Moved this far right, such as a card sliding out.
     pub offset: f32,
-    /// Cut off its left and right, what it holds staying where it is, such as a card another is
-    /// sliding off.
-    pub cut: (f32, f32),
+    /// What lies over it, which it does not show through.
+    pub covers: [Cover; 2],
     pub y: f32,
     pub height: f32,
     pub opacity: f32,
-    /// `y` counts up from where the island ends, such as a footer that keeps to the bottom as
-    /// the island grows.
-    pub from_bottom: bool,
     /// Drawn this tall, its bottom at the place's, and cut to the place, such as the edge of a
     /// card showing below another.
     pub drawn: Option<f32>,
@@ -609,10 +618,18 @@ impl Block {
             }
             // Those as wide as their words wrap, so what they say decides how many lines they take.
             Block::Picks(view) => {
-                view.share.hash(hasher);
-                if view.share == Share::Words {
-                    for pick in &view.picks {
-                        pick.label.hash(hasher);
+                discriminant(&view.share).hash(hasher);
+                match view.share {
+                    Share::Even => {}
+                    Share::Words => {
+                        for pick in &view.picks {
+                            pick.label.hash(hasher);
+                        }
+                    }
+                    Share::Rows(_) => {
+                        for pick in &view.picks {
+                            (&pick.label, &pick.detail).hash(hasher);
+                        }
                     }
                 }
             }
@@ -811,6 +828,16 @@ impl Block {
                                         }
                                     }
                                     Piece::Code(code) => code.lines.len().hash(hasher),
+                                    Piece::Pairs(pairs) => {
+                                        for (name, value, _) in pairs {
+                                            (name, value).hash(hasher);
+                                        }
+                                    }
+                                    Piece::Blocks(blocks) => {
+                                        for block in blocks {
+                                            block.hash_shape(hasher);
+                                        }
+                                    }
                                 }
                             }
                         }

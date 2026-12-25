@@ -1,5 +1,6 @@
 mod card;
 mod cards;
+mod chime;
 mod commands;
 mod earlier_list;
 mod events;
@@ -17,6 +18,7 @@ mod rows;
 mod runtime;
 mod server;
 mod settings;
+mod speaker;
 mod state;
 mod suggest;
 mod toasts;

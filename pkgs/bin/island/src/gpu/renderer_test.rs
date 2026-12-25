@@ -1,4 +1,4 @@
-use super::{SHADER, Sprite};
+use super::{Covers, SHADER, Sprite};
 
 #[test]
 fn the_shader_parses_and_validates() {
@@ -7,6 +7,28 @@ fn the_shader_parses_and_validates() {
     naga::valid::Validator::new(flags, naga::valid::Capabilities::default())
         .validate(&module)
         .expect("the shader validates");
+}
+
+#[test]
+fn what_lies_over_a_sprite_has_a_cards_corners_and_moves_with_it() {
+    let radius = format!("COVER_RADIUS: f32 = {:.1}", crate::ui::PANEL_RADIUS);
+    assert!(SHADER.contains(&radius));
+    let covers = Covers {
+        rects: [[1.0, 2.0, 30.0, 40.0], [0.0; 4]],
+        by: [1.0, 0.0, 0.0, 0.0],
+    };
+    let moved = Sprite::shape([0.0, 0.0, 10.0, 10.0], [1.0; 4], 2.0, 2.0)
+        .under(covers)
+        .moved(5.0, 6.0);
+    assert_eq!(moved.covers.rects[0], [6.0, 8.0, 30.0, 40.0]);
+}
+
+#[test]
+fn a_ring_fades_down_without_changing_its_width() {
+    let ring = Sprite::ring([0.0, 0.0, 10.0, 10.0], [1.0; 4], 2.0, 2.0).fading_down(0.5);
+    assert_eq!(ring.uv, [0.0, 0.5, 0.0, 0.0]);
+    let shape = Sprite::shape([0.0, 0.0, 10.0, 10.0], [1.0; 4], 2.0, 2.0).fading_down(0.5);
+    assert_eq!(shape.uv, [0.5, 0.0, 0.0, 0.0]);
 }
 
 #[test]

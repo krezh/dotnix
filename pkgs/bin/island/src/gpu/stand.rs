@@ -104,6 +104,9 @@ pub fn folded(
         sprite.edges[0] = y(sprite.edges[0]);
         sprite.edges[2] = y(sprite.edges[2]);
     }
+    for rect in &mut sprite.covers.rects {
+        *rect = [x(rect[0]), y(rect[1]), rect[2] * sx, rect[3] * sy];
+    }
     sprite.params[0] *= sx.min(sy);
     sprite.color = sprite.color.map(|channel| mix(channel, 1.0, white));
     sprite

@@ -1,38 +1,38 @@
-use std::time::{Duration, Instant};
+//! The notifications one island shows as pop-ups, newest first, and how long each stays.
 
-use super::{
-    card,
-    exit::{Exit, Turns},
-    notification::Notification,
-    rows::ENTER_DRIFT,
+use std::{
+    cmp::Reverse,
+    time::{Duration, Instant},
 };
+
+use super::{card, notification::Notification};
 use crate::{
-    components::{measure::Measure, stack},
+    components::measure::Measure,
     panel::Countdown,
-    spring::Spring,
-    stage::{CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
+    stage::{MOST, PIECE_TURN as TURN},
     theme::app_color,
 };
 
-pub const MAX_VISIBLE: usize = 3;
-/// How long a card shows when its app leaves it to the server.
-const DURATION: Duration = Duration::from_millis(4500);
+/// How much longer one whose app leaves its time to the server shows for each line past the first.
+const LINE: Duration = Duration::from_secs(1);
+/// What a card takes to come out, on top of its time, so it can be read for all of that.
+const ARRIVAL: Duration = Duration::from_millis(400);
 /// The least time a card gets once the pointer leaves, so one paused near its end does not vanish
 /// the moment the pointer does.
 const RESUME_AT_LEAST: Duration = Duration::from_millis(1000);
+/// Those that came together go together: one with no more than this left goes with one that is due.
+const TOGETHER: Duration = Duration::from_millis(150);
+/// Those that come this soon after the first come with it.
+const OPENING: Duration = Duration::from_millis(100);
 
 pub struct Card {
     pub id: u64,
     pub notification: Notification,
-    pub lines: Option<usize>,
-    pub y: Spring,
-    pub exit: Exit,
-    pub alpha: Spring,
-    pub leaving: bool,
-    pub visible: bool,
-    /// When the card times out; set once it is visible while the pop-up shows, and cleared while
-    /// the countdown is paused.
-    pub due: Option<Instant>,
+    /// How long it shows when its app leaves that to the server.
+    fallback: Duration,
+    lines: Option<usize>,
+    /// When the card times out; set once it shows, and cleared while the countdown is paused.
+    due: Option<Instant>,
     lifetime: Option<Duration>,
     paused: Option<Duration>,
     /// Counts each pause and resume, so its countdown bar animates afresh from where it is.
@@ -49,21 +49,6 @@ impl Card {
             self.lines.unwrap_or(1),
             self.notification.buttons().next().is_some(),
         )
-    }
-
-    /// The room a leaving card still takes from those below it: all of it until it is mostly
-    /// out of the way, then closing.
-    fn folding(&self) -> f32 {
-        if self.leaving {
-            (self.height() + stack::GAP) * self.exit.room()
-        } else {
-            0.0
-        }
-    }
-
-    /// How far it has risen as it leaves, back up the way it came in.
-    pub fn lift(&self) -> f32 {
-        self.exit.faded() * ENTER_DRIFT
     }
 
     /// `None` while it is not counting down, such as a critical one, which stays until dismissed.
@@ -90,6 +75,29 @@ impl Card {
         self.round += 1;
     }
 
+    /// How long it shows in all, or `None` for one that stays until dismissed.
+    fn time(&self) -> Option<Duration> {
+        let more = self.lines.unwrap_or(1).saturating_sub(1) as u32;
+        Some(self.notification.timeout(self.fallback + LINE * more)? + ARRIVAL)
+    }
+
+    /// Its time follows how much it says, once that is known.
+    fn stretch(&mut self, now: Instant) {
+        let (Some(time), Some(before)) = (self.time(), self.lifetime) else {
+            return;
+        };
+        let more = time.saturating_sub(before);
+        if more.is_zero() {
+            return;
+        }
+        self.lifetime = Some(time);
+        if let Some(due) = self.due {
+            self.count_from(now, due.saturating_duration_since(now) + more);
+        } else if let Some(left) = &mut self.paused {
+            *left += more;
+        }
+    }
+
     fn stop(&mut self) {
         self.due = None;
         self.paused = None;
@@ -104,37 +112,21 @@ fn fraction(left: Duration, lifetime: Duration) -> f32 {
     (left.as_secs_f32() / lifetime.as_secs_f32()).clamp(0.0, 1.0)
 }
 
+#[derive(Default)]
 pub struct Toasts {
     cards: Vec<Card>,
+    /// Those whose turn to come in is still ahead, oldest first.
+    coming: Vec<Card>,
     next_id: u64,
-    height: f32,
-    /// The most the island may take while cards fold away: what it took when the first of them
-    /// was dismissed, so one rising from below comes in at its bottom edge rather than growing it.
-    ceiling: Option<f32>,
-    overflow: usize,
-    footer_count: usize,
-    turns: Turns,
-    pub footer: Spring,
     shown: bool,
+    /// When the first of those showing came.
+    opened: Option<Instant>,
+    /// When the next one may come or go, after one that just did.
+    turn: Option<Instant>,
+    /// The last one that came was critical.
+    urgent: bool,
     /// Over the island, which pauses the countdowns.
     pointer: bool,
-}
-
-impl Default for Toasts {
-    fn default() -> Self {
-        Self {
-            cards: Vec::new(),
-            next_id: 0,
-            height: card::toasts_height(&[card::height(1, false)], false),
-            ceiling: None,
-            overflow: 0,
-            footer_count: 0,
-            turns: Turns::default(),
-            footer: Spring::new(0.0, CONTENT_OUT, 0.002),
-            shown: false,
-            pointer: false,
-        }
-    }
 }
 
 impl Toasts {
@@ -142,189 +134,208 @@ impl Toasts {
         &self.cards
     }
 
-    /// Grows by what folding cards still take, so the island closes with them.
-    pub fn height(&self) -> f32 {
-        let height = self.height + self.cards.iter().map(Card::folding).sum::<f32>();
-        self.ceiling.map_or(height, |ceiling| height.min(ceiling))
-    }
-
-    /// Where each card is drawn, in the order of [`Self::cards`]: below every card folding away
-    /// above it by what that one still takes, so they follow its edge up.
-    pub fn drawn_y(&self) -> Vec<f32> {
-        let mut above = 0.0;
-        self.cards
-            .iter()
-            .map(|card| {
-                let y = card.y.value() + above;
-                above += card.folding();
-                y
-            })
-            .collect()
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.cards.iter().all(|card| card.leaving)
+        self.cards.is_empty()
     }
 
-    /// Whether there is anything to show them for: any card, or the last one until it has slid off.
-    pub fn is_showing(&self) -> bool {
-        !self.is_empty() || self.shown && self.cards.iter().any(|card| card.exit.is_sliding_off())
+    /// Every one it has, those still to come in too.
+    pub fn all(&self) -> impl Iterator<Item = &Card> {
+        self.cards.iter().chain(&self.coming)
     }
 
     fn card_mut(&mut self, id: u64) -> Option<&mut Card> {
-        self.cards.iter_mut().find(|card| card.id == id)
+        let coming = self.coming.iter_mut();
+        self.cards
+            .iter_mut()
+            .chain(coming)
+            .find(|card| card.id == id)
+    }
+
+    /// Lets in those whose turn it is: all while the pop-ups open, otherwise one at a time, each
+    /// moving those older than it down by one. A critical one goes first and waits only for another
+    /// such. Of more than fit, only the newest pass through; the others wait in the count right away.
+    pub fn admit(&mut self, now: Instant) {
+        while !self.coming.is_empty() {
+            let urgent = self
+                .coming
+                .iter()
+                .position(|card| card.notification.critical);
+            let opening = self.opened.is_some_and(|at| now < at + OPENING);
+            let together = !self.shown || self.cards.is_empty() || opening;
+            if !together {
+                let ahead = urgent.is_some() && !self.urgent;
+                if !ahead && self.turn.is_some_and(|turn| turn > now) {
+                    break;
+                }
+                if urgent.is_none() && self.cards.len() >= MOST {
+                    let past = self.coming.len().saturating_sub(MOST);
+                    self.cards.extend(self.coming.drain(..past));
+                }
+            }
+            if self.cards.is_empty() {
+                self.opened = Some(now);
+            }
+            let next = self.coming.remove(urgent.unwrap_or(0));
+            let older = self.cards.iter().position(|card| card.id < next.id);
+            let place = older.unwrap_or(self.cards.len());
+            if !together && place < MOST {
+                self.turn = Some(now + TURN);
+                self.urgent = urgent.is_some();
+            }
+            self.cards.insert(place, next);
+            if let Some(waiting) = self.cards.get_mut(MOST..) {
+                waiting.sort_by_key(|card| Reverse(card.id));
+            }
+        }
+        self.keep_time(now);
     }
 
     pub fn live_card_for(&self, notification: u32) -> Option<u64> {
-        self.cards
-            .iter()
-            .find(|card| !card.leaving && card.notification.id == notification)
+        self.all()
+            .find(|card| card.notification.id == notification)
             .map(|card| card.id)
     }
 
-    /// In place of its card if it has one, otherwise as a new card on top.
-    pub fn show(&mut self, notification: Notification) {
+    /// In place of its card if it has one, otherwise as a new card on top; for `fallback` when its
+    /// app leaves that to the server.
+    pub fn show(&mut self, notification: Notification, fallback: Duration, now: Instant) {
         match self
             .live_card_for(notification.id)
             .and_then(|id| self.card_mut(id))
         {
             Some(card) => {
                 card.notification = notification;
+                card.fallback = fallback;
                 card.lines = None;
                 card.stop();
             }
             None => {
                 let id = self.next_id;
                 self.next_id += 1;
-                self.cards.insert(
-                    0,
-                    Card {
-                        id,
-                        notification,
-                        lines: None,
-                        y: Spring::new(-ENTER_DRIFT, SHAPE_SPRING, 0.1),
-                        exit: Exit::new(card::MIN_W),
-                        alpha: Spring::new(0.0, CONTENT_IN, 0.002),
-                        leaving: false,
-                        visible: false,
-                        due: None,
-                        lifetime: None,
-                        paused: None,
-                        round: 0,
-                        round_from: (1.0, Duration::ZERO),
-                    },
-                );
+                self.coming.push(Card {
+                    id,
+                    notification,
+                    fallback,
+                    lines: None,
+                    due: None,
+                    lifetime: None,
+                    paused: None,
+                    round: 0,
+                    round_from: (1.0, Duration::ZERO),
+                });
             }
         }
-        // A new card may grow the island even while others fold away.
-        self.ceiling = None;
-        self.layout();
+        self.admit(now);
     }
 
-    pub fn close(&mut self, notification: u32) -> Option<Notification> {
-        self.dismiss(self.live_card_for(notification)?)
+    pub fn close(&mut self, notification: u32, now: Instant) -> Option<Notification> {
+        self.dismiss(self.live_card_for(notification)?, now)
     }
 
-    /// Rises and fades, as one whose time is up.
-    pub fn dismiss(&mut self, id: u64) -> Option<Notification> {
-        self.remove(id, |exit, _| exit.fade(CONTENT_OUT))
+    pub fn dismiss(&mut self, id: u64, now: Instant) -> Option<Notification> {
+        let gone = match self.cards.iter().position(|card| card.id == id) {
+            Some(index) => self.cards.remove(index),
+            None => {
+                let index = self.coming.iter().position(|card| card.id == id)?;
+                self.coming.remove(index)
+            }
+        };
+        self.admit(now);
+        Some(gone.notification)
     }
 
-    /// Slides off sideways, as one the user is done with.
-    pub fn send_off(&mut self, id: u64) -> Option<Notification> {
-        self.remove(id, |exit, turns| exit.slide(turns, Instant::now()))
-    }
-
-    fn remove(&mut self, id: u64, go: impl FnOnce(&mut Exit, &mut Turns)) -> Option<Notification> {
-        let index = self
+    /// Those whose turn it is to go: all at once when none is left after them, otherwise the topmost,
+    /// the next a moment later, so those below move up and one waiting comes out for each.
+    pub fn expired(&mut self, now: Instant) -> Vec<u64> {
+        if self.next_out().is_none_or(|due| due > now) {
+            return Vec::new();
+        }
+        let is_due = |card: &&Card| card.due.is_some_and(|due| due <= now + TOGETHER);
+        let mut gone: Vec<u64> = self
             .cards
             .iter()
-            .position(|card| card.id == id && !card.leaving)?;
-        self.ceiling = Some(self.height());
-        let card = &mut self.cards[index];
-        card.leaving = true;
-        card.stop();
-        let notification = card.notification.clone();
-        if card.visible {
-            go(&mut card.exit, &mut self.turns);
-            // Those below take their new places at once, and are drawn lower by what it still
-            // takes, so they rise with its edge.
-            let room = card.height() + stack::GAP;
-            for below in &mut self.cards[index + 1..] {
-                below.y.shift(-room);
-            }
-        } else {
-            card.exit.cut();
-        }
-        self.layout();
-        Some(notification)
-    }
-
-    pub fn expired(&self, now: Instant) -> Vec<u64> {
-        self.cards
-            .iter()
-            .filter(|card| card.due.is_some_and(|due| due <= now))
+            .filter(is_due)
             .map(|card| card.id)
-            .collect()
+            .collect();
+        if gone.len() < self.all().count() {
+            gone.truncate(1);
+            self.turn = Some(now + TURN);
+        }
+        gone
     }
 
-    pub fn postpone(&mut self, id: u64, until: Instant) {
+    pub fn postpone(&mut self, id: u64, until: Instant, now: Instant) {
         if let Some(card) = self.card_mut(id) {
-            let now = Instant::now();
             card.count_from(now, until.saturating_duration_since(now));
         }
     }
 
+    /// When one next comes in or times out.
     pub fn due(&self) -> Option<Instant> {
-        self.cards.iter().filter_map(|card| card.due).min()
+        let next_in = self.turn.filter(|_| !self.coming.is_empty());
+        next_in.into_iter().chain(self.next_out()).min()
     }
 
-    /// Cards start timing out once the island shows them, those waiting below the stack too, so
-    /// none waits forever behind ones that never time out; one that times out waits with what was
+    fn next_out(&self) -> Option<Instant> {
+        let due = self.cards.iter().filter_map(|card| card.due).min()?;
+        Some(self.turn.map_or(due, |turn| turn.max(due)))
+    }
+
+    /// Cards start timing out once the island shows them; one that times out waits with what was
     /// missed.
-    pub fn set_shown(&mut self, shown: bool) {
+    pub fn set_shown(&mut self, shown: bool, now: Instant) {
+        if shown && !self.shown {
+            self.opened = Some(now);
+        }
         self.shown = shown;
-        self.arm();
+        self.admit(now);
     }
 
     /// Countdowns pause while the pointer is over, and carry on from where they were once it leaves.
     pub fn set_pointer(&mut self, over: bool, now: Instant) {
         self.pointer = over;
-        for card in &mut self.cards {
-            match (over, card.due, card.paused) {
-                (true, Some(due), _) => {
+        self.keep_time(now);
+    }
+
+    /// Those out count down; those waiting in the count hold until they come out, unless every one
+    /// out stays until dismissed, so none waits forever.
+    fn keep_time(&mut self, now: Instant) {
+        let stuck = self
+            .cards
+            .iter()
+            .take(MOST)
+            .all(|card| card.time().is_none());
+        for (at, card) in self.cards.iter_mut().enumerate() {
+            let Some(time) = card.time() else {
+                continue;
+            };
+            let counts = !self.pointer && (at < MOST || stuck);
+            let begun = card.round > 0;
+            match (card.due, card.paused) {
+                (Some(due), _) if !counts => {
                     card.paused = Some(due.saturating_duration_since(now));
                     card.due = None;
                     card.round += 1;
                 }
-                (false, _, Some(left)) => card.count_from(now, left.max(RESUME_AT_LEAST)),
+                (None, Some(left)) if counts && begun => {
+                    card.count_from(now, left.max(RESUME_AT_LEAST));
+                }
+                (None, Some(left)) if counts && self.shown => card.count_from(now, left),
+                (None, None) if self.shown => {
+                    card.lifetime = Some(time);
+                    if counts {
+                        card.count_from(now, time);
+                    } else {
+                        card.paused = Some(time);
+                    }
+                }
                 _ => {}
             }
         }
     }
 
-    fn arm(&mut self) {
-        if !self.shown {
-            return;
-        }
-        let now = Instant::now();
-        for card in &mut self.cards {
-            if !card.leaving && card.lifetime.is_none() {
-                let Some(timeout) = card.notification.timeout(DURATION) else {
-                    continue;
-                };
-                card.lifetime = Some(timeout);
-                if self.pointer {
-                    card.paused = Some(timeout);
-                } else {
-                    card.count_from(now, timeout);
-                }
-            }
-        }
-    }
-
     /// True when any new card's body changed height.
-    pub fn measure(&mut self, measure: &Measure<'_>) -> bool {
+    pub fn measure(&mut self, measure: &Measure<'_>, now: Instant) -> bool {
         let mut measured = false;
         for card in self.cards.iter_mut().filter(|card| card.lines.is_none()) {
             card.lines = Some(card::body_lines(
@@ -333,76 +344,10 @@ impl Toasts {
                 card::BODY_LINES,
                 measure,
             ));
+            card.stretch(now);
             measured = true;
         }
-        if measured {
-            self.layout();
-        }
         measured
-    }
-
-    fn layout(&mut self) {
-        let mut y = 0.0;
-        let mut heights = Vec::with_capacity(MAX_VISIBLE);
-        let mut live = 0;
-
-        // Cards past the most shown keep their places below the others, newest on top, so the next
-        // one rises from the bottom as the stack moves up.
-        for card in self.cards.iter_mut().filter(|card| !card.leaving) {
-            live += 1;
-            let height = card.height();
-            card.y.retarget(y, SHAPE_SPRING);
-            y += height + stack::GAP;
-            if heights.len() == MAX_VISIBLE {
-                card.visible = false;
-                card.alpha.retarget(0.0, CONTENT_OUT);
-                continue;
-            }
-
-            card.alpha.retarget(1.0, CONTENT_IN);
-            card.visible = true;
-            heights.push(height);
-        }
-
-        self.overflow = live - heights.len();
-        self.height = if heights.is_empty() {
-            // What the last one still takes includes a gap it no longer has below it.
-            card::toasts_height(&[], false) - stack::GAP
-        } else {
-            card::toasts_height(&heights, self.overflow > 0)
-        };
-        if self.overflow > 0 {
-            self.footer_count = self.overflow;
-            self.footer.retarget(1.0, CONTENT_IN);
-        } else {
-            self.footer.retarget(0.0, CONTENT_OUT);
-        }
-        self.arm();
-    }
-
-    pub fn footer_count(&self) -> usize {
-        self.footer_count
-    }
-
-    pub fn advance(&mut self, dt: f32, now: Instant) {
-        for card in &mut self.cards {
-            card.y.advance(dt, now);
-            card.exit.advance(dt, now);
-            card.alpha.advance(dt, now);
-        }
-        self.footer.advance(dt, now);
-        self.cards
-            .retain(|card| !(card.leaving && card.exit.is_done()));
-        if !self.cards.iter().any(|card| card.leaving) {
-            self.ceiling = None;
-        }
-    }
-
-    pub fn is_settled(&self) -> bool {
-        self.footer.is_settled()
-            && self.cards.iter().all(|card| {
-                card.y.is_settled() && card.exit.is_settled() && card.alpha.is_settled()
-            })
     }
 }
 

@@ -61,7 +61,7 @@ pub fn mark(mark: &Mark, size: f32, fill: f32, key: &str) -> Node {
                     .unwrap_or_default(),
             )),
         Mark::Choice { picked, many, .. } => choice(*picked, *many, (picture * 0.9).round()),
-        Mark::Drawn(draw) => node::drawing(format!("{key}-mark"), draw(size)),
+        Mark::Drawn(draw, _) => node::drawing(format!("{key}-mark"), draw(size)),
         Mark::Ring {
             fraction,
             color: tint,
