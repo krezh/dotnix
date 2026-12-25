@@ -5,16 +5,16 @@
 (pkgs.buildGoModule.override { go = pkgs.go-bin.latestStable; }) (finalAttrs: {
   pname = "talswitcher";
   # renovate: datasource=github-releases depName=mirceanton/talswitcher
-  version = "2.2.46";
+  version = "2.2.47";
 
   src = pkgs.fetchFromGitHub {
     owner = "mirceanton";
     repo = "talswitcher";
     rev = "v${finalAttrs.version}";
-    hash = "sha256-qeRr1SYqKek+R7P99b+pqe8OBINDPqAAcSNIoL+livQ=";
+    hash = "sha256-hrT+TZraCTozfeRs1FV5URGZemhFE6VDToSxC2xx6UQ=";
   };
 
-  vendorHash = "sha256-YG9/y2iUdlAgbyKS3KMSNP0PSlM8DC84dUZx0oNZfm0=";
+  vendorHash = "sha256-sOwWMuLwefaHmyhfAVTNhzIoOvR4hHN54av5+vZ024k=";
 
   preBuild = ''
     export HOME="$TMPDIR"
