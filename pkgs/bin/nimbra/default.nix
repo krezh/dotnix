@@ -14,6 +14,10 @@ let
       version = "0.22.1";
       hash = "sha256-A+FW7TgC417v6JTvJnG8bIiTA9in4RC14bSPUEuRNi8=";
     };
+    cosmic-text = {
+      version = "0.19.0";
+      hash = "sha256-vhe2iFENk0zhP0iivrpwDhFYPigeD9qZwiuyVqFO2nM=";
+    };
     gpui = {
       version = "0.3.0";
       hash = "sha256-ksiSFijjmCE4BIo/dZ0VYECkQMopnJmXeoRy5MMRA1w=";
@@ -37,6 +41,10 @@ let
     gpui_renderer_d3d11 = {
       version = "0.3.0";
       hash = "sha256-RdF3qbtRss6OxAIJuJvuRj2VceTLaERUbuhFVRLgdEc=";
+    };
+    gpui_renderer_wgpu = {
+      version = "0.3.0";
+      hash = "sha256-ThjGHtb8jFh4ihTYRxOKYB+A41KYx6UcA+UGNiSrGmA=";
     };
   };
 
@@ -84,16 +92,16 @@ in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "nimbra";
   # renovate: datasource=github-releases depName=nimbra-mail/desktop
-  version = "0.1.84";
+  version = "0.1.86";
 
   src = pkgs.fetchFromGitHub {
     owner = "nimbra-mail";
     repo = "desktop";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-rxYFYZ441NIVpwXobZuTEfr0zVFHTHYW1yStcNt8nmg=";
+    hash = "sha256-gPiEwIkonn2x4rccCTmjJZReHfF/1sa1jeicvG4QB3Y=";
   };
 
-  cargoHash = "sha256-2Azzei+Ip2nAxuAaaKc3uvBlWqUTWwpN3BMRfJYUU9s=";
+  cargoHash = "sha256-zqnOH504TnSVpPOSHeNY0yhYwvFKQB/DKR8+nqY+G6s=";
 
   postPatch = ''
     mkdir -p third_party/gpui
