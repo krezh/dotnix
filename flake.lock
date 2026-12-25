@@ -23,11 +23,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798174940,
-        "narHash": "sha256-iZEPW/cEJhhDw6L/7Ox4+IcVH4rktZIRcG+yKdJEPgs=",
+        "lastModified": 1798176624,
+        "narHash": "sha256-6GekWLJPtwKHWWDrZdgehRh0ypTGHBFzY3qy1WU72Rw=",
         "owner": "ardia-browser",
         "repo": "ardia",
-        "rev": "2c3b729198709c92f0174193ef9f00b305e31f4e",
+        "rev": "9d240d3a45601056c29fee8e4fef8995b32c0a7e",
         "type": "github"
       },
       "original": {
@@ -975,11 +975,11 @@
         "systems": "systems_3"
       },
       "locked": {
-        "lastModified": 1798174299,
-        "narHash": "sha256-aGQyPltNMLEJgyuxLlly9WVzrRKeMmCSXa9qfttPlMU=",
+        "lastModified": 1798176884,
+        "narHash": "sha256-eXIjNgnNIg77/h1vZ5B5Cxs/3PxrNyDJ9GdYfEju8D4=",
         "owner": "nix-community",
         "repo": "nix4vscode",
-        "rev": "39a0c78a4d0737b590b1774c6bbc1414c2851914",
+        "rev": "f872fa8725a2a5e2d491cc7a2527a3d6bbf6480d",
         "type": "github"
       },
       "original": {
@@ -1543,11 +1543,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798138042,
-        "narHash": "sha256-+oKJgNmsaHHVgtRLyE0DbUx0FTk7XuuVZuap5cOvhPU=",
+        "lastModified": 1798175173,
+        "narHash": "sha256-jho5lDzgh1lDnLIHQGp7Oi9r8C/i5j9sDilL/T9KlgI=",
         "owner": "stubbedev",
         "repo": "xilo",
-        "rev": "e2ca88728a4bff9dcbc174700c59f336e77e1503",
+        "rev": "9ea3a980b41afcc4cc3321adedf9829f854a5f5b",
         "type": "github"
       },
       "original": {
