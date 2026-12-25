@@ -5,10 +5,10 @@
 let
   pname = "jayjay";
   # renovate: datasource=github-releases depName=hewigovens/jayjay
-  version = "0.3.25";
+  version = "0.3.26";
   src = pkgs.fetchurl {
     url = "https://github.com/hewigovens/jayjay/releases/download/v${version}/jayjay-gpui-x86_64.AppImage";
-    hash = "sha256-3ts8AyXfLp77IdJXjLBjV2+01jp41gdjMjmw3UZ5rKE=";
+    hash = "sha256-5unJDeL5RtAeYCax17ZzoAW00zblnirGzPlAyFwBZ30=";
   };
 
   appimageContents = pkgs.appimageTools.extract { inherit pname version src; };
