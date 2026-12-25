@@ -303,5 +303,9 @@ fn deep_headings_rules_and_longer_fences_are_read() {
 #[test]
 fn an_escaped_bar_stays_in_its_cell() {
     assert_eq!(table_row(r"| a \| b | c |"), ["a | b", "c"]);
+    assert_eq!(table_row(r"| a | b \|"), ["a", "b |"]);
+    assert_eq!(table_row(r"| a | b \||"), ["a", "b |"]);
+    assert_eq!(table_row(r"| a | b \| |"), ["a", "b |"]);
+    assert_eq!(table_row(r"| a | b \"), ["a", r"b \"]);
     assert_eq!(table_row("| a | |"), ["a", ""]);
 }

@@ -25,6 +25,16 @@ fn mistakes_say_what_is_missing() {
     );
     let text = asked("audio=debgu").unwrap_err();
     assert!(text.contains("Did you mean debug?"), "{text}");
+    assert!(parse(&[String::new()]).is_err());
+    let text = asked(",").unwrap_err();
+    assert!(text.contains("island logs level needs a level"), "{text}");
+}
+
+#[test]
+fn hyphenated_feature_names_set_their_level() {
+    for line in ["which-key=debug", "which_key=debug"] {
+        assert!(matches!(asked(line), Ok(Ask::Set(_))), "{line}");
+    }
 }
 
 #[test]

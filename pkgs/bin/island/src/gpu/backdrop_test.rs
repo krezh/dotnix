@@ -14,14 +14,15 @@ fn every_shader_parses_and_validates() {
 
 #[test]
 fn the_glass_is_told_as_much_however_many_drops_there_are() {
-    for drops in [0, 1, MOST_DROPS + 1] {
+    assert_eq!(MOST_DROPS, crate::merge::MAX_DROPS);
+    for drops in [0, 1, MOST_DROPS, MOST_DROPS + 1] {
         let scene = Scene {
             papers: &[],
             windows: &[],
             away: 0.0,
             sheet: Sheet {
                 body: [0.0; 4],
-                drops: vec![[1.0; 4]; drops],
+                drops: (0..drops).map(|index| [index as f32 + 1.0; 4]).collect(),
                 corner: (0.0, 0.0),
                 tint: 0.0,
                 color: [0.0; 3],
@@ -37,6 +38,13 @@ fn the_glass_is_told_as_much_however_many_drops_there_are() {
             alone: false,
             scale: 1.0,
         };
-        assert_eq!(scene.uniform().len(), NUMBERS);
+        let uniform = scene.uniform();
+        assert_eq!(uniform.len(), NUMBERS);
+        for index in 0..drops.min(MOST_DROPS) {
+            assert_eq!(
+                uniform[4 + index * 4..8 + index * 4],
+                [index as f32 + 1.0; 4]
+            );
+        }
     }
 }

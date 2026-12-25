@@ -400,7 +400,7 @@ pub(super) fn run(
                             .is_ok_and(|(_, _, owner)| owner.is_empty());
                     if gone {
                         world.objects.clear();
-                        lock(&asked).current = None;
+                        lock(&asked).clear();
                         true
                     } else if restarted {
                         // BlueZ came back: read it afresh and be its agent again.

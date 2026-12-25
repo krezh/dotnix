@@ -45,3 +45,15 @@ fn what_other_programs_are_told_reads_back_the_same() {
     let wrong = BTreeMap::from([("island".to_owned(), "loud".to_owned())]);
     assert_eq!(Spec::exactly(&wrong), None);
 }
+
+#[test]
+fn hyphenated_feature_names_match_their_module() {
+    for text in ["which-key=debug", "which_key=debug"] {
+        let spec = Spec::parse(text).unwrap();
+        assert_eq!(
+            spec.at("island::features::which_key::panel"),
+            LevelFilter::DEBUG
+        );
+        assert!(spec.filter().is_ok());
+    }
+}

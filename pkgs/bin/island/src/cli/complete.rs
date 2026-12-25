@@ -40,6 +40,10 @@ fn options(opts: &[Opt]) -> Vec<(String, String)> {
         .collect()
 }
 
+fn takes_options(before: &[String]) -> bool {
+    before.first().is_none_or(|first| first != "level")
+}
+
 /// After `token`, an option of `opts` or a word that is not one: where the next word goes, or
 /// `None` when `token` is not an option.
 fn after_option(opts: &[Opt], token: &str, here: At) -> Option<At> {
@@ -122,14 +126,16 @@ fn step(at: At, token: &str, resume: &mut Option<At>) -> At {
             None => At::Done,
         },
         At::Words(words, mut before) => {
-            match after_option(words.options, token, At::Done) {
-                Some(At::OptionValue(kind)) => {
+            if takes_options(&before)
+                && let Some(next) = after_option(words.options, token, At::Done)
+            {
+                if let At::OptionValue(kind) = next {
                     *resume = Some(At::Words(words, before));
                     return At::OptionValue(kind);
                 }
-                Some(_) => {}
-                None => before.push(token.to_owned()),
+                return At::Words(words, before);
             }
+            before.push(token.to_owned());
             At::Words(words, before)
         }
         At::OptionValue(_) => resume.take().unwrap_or(At::Done),
@@ -166,10 +172,13 @@ fn offered(at: At, current: &str) -> Answer {
             .collect(),
         At::Views(views) | At::One(views) => views.iter().map(|view| word(view, "")).collect(),
         At::Options(opts) => options(opts),
-        At::Words(words, before) => (words.complete)(&before, current)
-            .into_iter()
-            .chain(options(words.options))
-            .collect(),
+        At::Words(words, before) => {
+            let mut offered = (words.complete)(&before, current);
+            if takes_options(&before) {
+                offered.extend(options(words.options));
+            }
+            offered
+        }
         At::OptionValue(Kind::Path) => return Answer::Files,
         At::OptionValue(Kind::OneOf(values)) => {
             values.iter().map(|value| word(value, "")).collect()
@@ -189,7 +198,7 @@ fn attached(at: &At, current: &str) -> Option<Answer> {
     let opts = match at {
         At::Island => program::ISLAND,
         At::Options(opts) => opts,
-        At::Words(words, _) => words.options,
+        At::Words(words, before) if takes_options(before) => words.options,
         _ => return None,
     };
     let (_, kind) = opts.iter().find(|opt| opt.is(name))?.value?;

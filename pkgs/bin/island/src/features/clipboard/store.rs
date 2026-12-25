@@ -108,7 +108,13 @@ fn write_preview(path: &Path, data: Option<&[u8]>, file: Option<&Path>) -> Optio
     let size = (picture.width(), picture.height());
     if !path.exists() {
         let preview = picture.thumbnail(PREVIEW_W, PREVIEW_H);
-        if let Err(error) = preview.save_with_format(path, ImageFormat::Png) {
+        let unfinished = path.with_extension(format!("{}.part", Uuid::new_v4().simple()));
+        let written = preview
+            .save_with_format(&unfinished, ImageFormat::Png)
+            .map_err(|error| error.to_string())
+            .and_then(|()| fs::rename(&unfinished, path).map_err(|error| error.to_string()));
+        if let Err(error) = written {
+            let _ = fs::remove_file(&unfinished);
             debug!("cannot write a clipboard preview: {error}");
         }
     }
@@ -272,7 +278,7 @@ impl Store {
         let mut statement = self.db.prepare(
             "SELECT id, hash, kind, mime, substr(text, 1, ?1), length(text), size, width, height, used,
                 pinned
-             FROM clipboard ORDER BY used DESC",
+             FROM clipboard ORDER BY used DESC, id DESC",
         )?;
         let rows = statement.query_map(params![SEARCHED as i64], |row| {
             let hash: String = row.get(1)?;
@@ -318,7 +324,7 @@ impl Store {
     pub(super) fn newest(&self) -> rusqlite::Result<Option<i64>> {
         self.db
             .query_row(
-                "SELECT id FROM clipboard ORDER BY used DESC LIMIT 1",
+                "SELECT id FROM clipboard ORDER BY used DESC, id DESC LIMIT 1",
                 [],
                 |row| row.get(0),
             )
@@ -383,7 +389,7 @@ impl Store {
     pub(super) fn prune(&self, settings: &Settings) -> rusqlite::Result<()> {
         let rows: Vec<(i64, i64)> = self
             .db
-            .prepare("SELECT id, size FROM clipboard WHERE pinned = 0 ORDER BY used DESC")?
+            .prepare("SELECT id, size FROM clipboard WHERE pinned = 0 ORDER BY used DESC, id DESC")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
         let budget = i64::try_from(settings.history.max_total_mb.saturating_mul(1024 * 1024))

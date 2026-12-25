@@ -1,4 +1,4 @@
-use crate::cli::{Line, Mistake, Tone};
+use crate::cli::{Line, Mistake, Tone, listed};
 
 use super::{
     complete::EVERY_LEVEL,
@@ -14,7 +14,19 @@ fn parse(words: &[String]) -> Result<Ask, Mistake> {
         [word] if word == RESET => return Ok(Ask::Reset),
         _ => {}
     }
-    for said in words::read(words, EVERY_LEVEL)? {
+    let said = words::read(words, EVERY_LEVEL)?;
+    if said.is_empty() {
+        return Err(Mistake::new(
+            Line::new()
+                .push(Tone::Command, "island logs level")
+                .plain(" needs a level, such as ")
+                .push(Tone::Command, "debug")
+                .plain(" or ")
+                .push(Tone::Command, "audio=debug"),
+        )
+        .hint(listed("Levels", EVERY_LEVEL)));
+    }
+    for said in said {
         if let Said::Module(name, None) = said {
             return Err(Mistake::new(
                 Line::new()

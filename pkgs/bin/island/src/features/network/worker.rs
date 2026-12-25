@@ -68,6 +68,7 @@ struct Glance {
     reachable: bool,
     wifi: Option<(bool, Option<String>, u8, bool)>,
     wired: Option<bool>,
+    on_cable: bool,
     vpn: bool,
     joining: Option<Joining>,
     internet: Internet,
@@ -87,6 +88,7 @@ impl Glance {
                 )
             }),
             wired: state.wired.as_ref().map(|wired| wired.active),
+            on_cable: state.on_cable(),
             vpn: state.active_vpn().is_some(),
             joining: state.joining.clone(),
             internet: state.internet,

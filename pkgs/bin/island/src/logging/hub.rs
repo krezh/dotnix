@@ -92,18 +92,7 @@ impl Hub {
     fn apply(&self) -> Result<(), String> {
         let levels = lock(&self.levels);
         let raised = lock(&self.raised);
-        let spec = Spec::parse(&levels.now)?;
-        let filters = FILTERS.get().ok_or("logging is not running")?;
-        let streaming = spec.raised(raised.values());
-        let streamed = streaming.filter()?;
-        if self.shares.load(Ordering::Relaxed) {
-            shared::write(&streaming);
-        }
-        filters
-            .written
-            .reload(spec.filter()?)
-            .and_then(|()| filters.streamed.reload(streamed))
-            .map_err(|error| error.to_string())
+        apply_locked(&levels.now, &raised, self.shares.load(Ordering::Relaxed))
     }
 
     pub fn share(&self) {
@@ -114,9 +103,15 @@ impl Hub {
     }
 
     pub fn set(&self, spec: &str) -> Result<(), String> {
-        Spec::parse(spec)?.filter()?;
-        spec.clone_into(&mut lock(&self.levels).now);
-        self.apply()?;
+        if spec.split(',').all(|part| part.trim().is_empty()) {
+            return Err("no log level given".to_owned());
+        }
+        {
+            let mut levels = lock(&self.levels);
+            let raised = lock(&self.raised);
+            apply_locked(spec, &raised, self.shares.load(Ordering::Relaxed))?;
+            spec.clone_into(&mut levels.now);
+        }
         info!(spec, "log filter changed");
         Ok(())
     }
@@ -145,8 +140,28 @@ impl Hub {
         if spec.is_empty() {
             return;
         }
-        lock(&self.raised).insert(client, spec);
-        if let Err(error) = self.apply() {
+        if let Err(error) = spec.filter() {
+            warn!("cannot raise the log level: {error}");
+            return;
+        }
+        let applied = {
+            let levels = lock(&self.levels);
+            let mut raised = lock(&self.raised);
+            let before = raised.insert(client, spec);
+            let applied = apply_locked(&levels.now, &raised, self.shares.load(Ordering::Relaxed));
+            if applied.is_err() {
+                match before {
+                    Some(previous) => {
+                        raised.insert(client, previous);
+                    }
+                    None => {
+                        raised.remove(&client);
+                    }
+                }
+            }
+            applied
+        };
+        if let Err(error) = applied {
             warn!("cannot raise the log level: {error}");
         }
     }
@@ -168,6 +183,23 @@ impl<S: Subscriber> Layer<S> for Rolling {
     }
 }
 
+fn apply_locked(now: &str, raised: &HashMap<u64, Spec>, shares: bool) -> Result<(), String> {
+    let spec = Spec::parse(now)?;
+    let written = spec.filter()?;
+    let streaming = spec.raised(raised.values());
+    let streamed = streaming.filter()?;
+    let filters = FILTERS.get().ok_or("logging is not running")?;
+    filters
+        .written
+        .reload(written)
+        .and_then(|()| filters.streamed.reload(streamed))
+        .map_err(|error| error.to_string())?;
+    if shares {
+        shared::write(&streaming);
+    }
+    Ok(())
+}
+
 pub fn configure(spec: &str) -> Result<(), String> {
     let spec = if spec.trim().is_empty() {
         DEFAULT
@@ -178,3 +210,7 @@ pub fn configure(spec: &str) -> Result<(), String> {
     HUB.begin(spec, Home::Config);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "hub_test.rs"]
+mod tests;

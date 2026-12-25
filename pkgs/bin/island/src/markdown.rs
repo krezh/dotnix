@@ -161,20 +161,25 @@ fn list_item(raw: &str) -> Option<(usize, Option<u64>, &str)> {
 fn table_row(line: &str) -> Vec<String> {
     let line = line.trim();
     let line = line.strip_prefix('|').unwrap_or(line);
-    let line = line.strip_suffix('|').unwrap_or(line);
+    let line = if line.ends_with("\\|") {
+        line
+    } else {
+        line.strip_suffix('|').unwrap_or(line)
+    };
     let mut cells = vec![String::new()];
-    for part in line.split('|') {
+    let mut parts = line.split('|').peekable();
+    while let Some(part) = parts.next() {
         let last = cells.len() - 1;
-        if let Some(escaped) = part.strip_suffix('\\') {
+        let has_next = parts.peek().is_some();
+        if has_next && let Some(escaped) = part.strip_suffix('\\') {
             cells[last].push_str(escaped);
             cells[last].push('|');
         } else {
             cells[last].push_str(part);
-            cells.push(String::new());
+            if has_next {
+                cells.push(String::new());
+            }
         }
-    }
-    if cells.len() > 1 {
-        cells.pop();
     }
     cells.iter().map(|cell| cell.trim().to_owned()).collect()
 }

@@ -196,6 +196,7 @@ fn resume(requests: Sender<Request>) {
                     ?error,
                     "cannot read the build whose switch restarted island"
                 );
+                pending::end();
                 return;
             }
         };

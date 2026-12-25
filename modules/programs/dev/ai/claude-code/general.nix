@@ -38,7 +38,10 @@
         settings = {
           theme = "dark";
           verbose = true;
-          attribution = false;
+          attribution = {
+            commit = "";
+            pr = "";
+          };
           autoMemoryEnabled = false;
           remoteControlAtStartup = false;
 

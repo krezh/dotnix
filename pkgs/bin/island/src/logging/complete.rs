@@ -54,6 +54,9 @@ pub fn complete(before: &[String], current: &str) -> Vec<(String, String)> {
     let word = |word: &str, about: &str| (word.to_owned(), about.to_owned());
     match before {
         [first, rest @ ..] if first == LEVEL => {
+            if current.starts_with('-') || rest.first().is_some_and(|word| word == RESET) {
+                return Vec::new();
+            }
             let mut words = Vec::new();
             if rest.is_empty() {
                 words.push(word(RESET, "Back to the usual level"));

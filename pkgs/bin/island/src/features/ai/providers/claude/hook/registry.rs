@@ -180,6 +180,7 @@ pub fn apply(sessions: &mut Vec<Session>, hook: &Hook, now: i64) {
         }
         Hook::Usage { .. } => return,
         Hook::Stop { from, .. }
+        | Hook::Halt { from, .. }
         | Hook::Tool {
             from, done: true, ..
         } if !sessions.iter().any(|known| known.id == from.session) => {

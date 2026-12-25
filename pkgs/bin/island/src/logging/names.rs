@@ -10,9 +10,11 @@ pub const OWN: &[&str] = &[
     "copy",
     "db",
     "dbus",
+    "feed",
     "frames",
     "gpu",
     "greet",
+    "instance",
     CRATE,
     "keyring",
     "launch",
@@ -22,6 +24,7 @@ pub const OWN: &[&str] = &[
     "output",
     "panic",
     "portrait",
+    "registry",
     "resume",
     "screensaver",
     "session_lock",
@@ -46,10 +49,27 @@ fn is_dependency(name: &str) -> bool {
         .any(|package| package.replace('-', "_") == name)
 }
 
+fn valid_segment(segment: &str) -> bool {
+    let mut chars = segment.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn known(name: &str) -> bool {
+    all()
+        .into_iter()
+        .any(|known| known.replace('-', "_") == name)
+        || is_dependency(name)
+}
+
 pub fn check(name: &str) -> Result<(), Mistake> {
     let path = module(name);
-    let first = path.split("::").next().unwrap_or(path);
-    if all().contains(&first) || is_dependency(first) {
+    let mut segments = path.split("::");
+    let first = segments.next().unwrap_or("");
+    let canonical = first.replace('-', "_");
+    if valid_segment(&canonical) && segments.all(valid_segment) && known(&canonical) {
         return Ok(());
     }
     Err(

@@ -435,6 +435,7 @@ fn mind(args: &[String]) -> Result<(), String> {
             Next::Stop => return Ok(()),
             Next::GiveUp => return Err("the screen could not be locked".to_owned()),
             Next::Again { plain: plainly } => {
+                drop(leaves.take());
                 // The first plain one comes at once, as nothing may be locked yet.
                 let pause = if plainly && !plain {
                     Duration::ZERO

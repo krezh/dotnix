@@ -64,6 +64,11 @@ fn changing_what_is_logged_completes_too() {
     assert_eq!(next("logs level res"), ["reset", "resume"]);
     assert_eq!(next("logs level audio=o"), ["audio=off"]);
     assert!(!next("logs level audio=debug ").contains(&"reset".to_owned()));
+    assert!(next("logs level --").is_empty());
+    assert!(!next("logs level ").contains(&"--since".to_owned()));
+    assert!(next("logs level --level=de").is_empty());
+    assert!(next("logs level reset ").is_empty());
+    assert!(next("logs level reset --").is_empty());
 }
 
 #[test]

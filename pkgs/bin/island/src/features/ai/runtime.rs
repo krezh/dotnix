@@ -718,7 +718,8 @@ fn work(
                 changed = true;
             }
             Ok(Message::Online) => {
-                if claude_wait.is_none() && claude_again.is_some() {
+                if claude_wait.is_none_or(|until| Instant::now() >= until) && claude_again.is_some()
+                {
                     claude_again = Some(Instant::now());
                 }
                 queued |= !state.issues.is_empty();

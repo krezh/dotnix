@@ -136,6 +136,23 @@ fn estimate_needs_three_finished_builds() {
 }
 
 #[test]
+fn no_estimate_once_only_downloads_are_left() {
+    let mut progress = NixBuildProgress::default();
+    for name in ["a", "b", "c"] {
+        progress.completed.insert(
+            format!("/nix/store/h-{name}.drv"),
+            Duration::from_secs(10),
+        );
+    }
+    progress.planned.insert("/nix/store/h-fetched".to_owned());
+    let mut plan = WorkPlan::default();
+    plan.update(&progress, Instant::now());
+    let summary = plan.summary();
+    assert!(summary.mean_build.is_some());
+    assert_eq!(remaining_estimate(&summary), None);
+}
+
+#[test]
 fn throughput_uses_a_sliding_window() {
     let start = Instant::now();
     let mut throughput = Throughput::default();

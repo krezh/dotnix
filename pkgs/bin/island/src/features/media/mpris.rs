@@ -340,15 +340,38 @@ fn host(url: &str) -> Option<String> {
 }
 
 fn led_on(url: &str, to: &str) -> Option<String> {
-    if !to.starts_with('/') {
+    if to.split(['/', '?', '#']).next()?.contains(':') {
         return Some(to.to_owned());
     }
     let (scheme, rest) = url.split_once("://")?;
     if to.starts_with("//") {
         return Some(format!("{scheme}:{to}"));
     }
-    let authority = rest.split(['/', '?', '#']).next()?;
-    Some(format!("{scheme}://{authority}{to}"))
+    let from = rest.split(['?', '#']).next()?;
+    let (authority, path) = from.split_once('/').unwrap_or((from, ""));
+    if to.starts_with('/') {
+        return Some(format!("{scheme}://{authority}{to}"));
+    }
+    if to.is_empty() || to.starts_with(['?', '#']) {
+        return Some(format!("{scheme}://{authority}/{path}{to}"));
+    }
+    let (steps, query) = to.split_at(to.find(['?', '#']).unwrap_or(to.len()));
+    let mut folders: Vec<&str> = path
+        .rsplit_once('/')
+        .map_or_else(Vec::new, |(folder, _)| folder.split('/').collect());
+    for step in steps.split('/') {
+        match step {
+            "." => {}
+            ".." => {
+                folders.pop();
+            }
+            _ => folders.push(step),
+        }
+    }
+    Some(format!(
+        "{scheme}://{authority}/{}{query}",
+        folders.join("/")
+    ))
 }
 
 fn download(url: &str, dir: &Path, path: &Path) -> Option<()> {

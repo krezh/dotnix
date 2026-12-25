@@ -13,11 +13,12 @@ pub fn check_level(text: &str) -> Result<LevelFilter, String> {
 }
 
 pub fn targets(name: &str) -> Vec<String> {
+    let name = name.replace('-', "_");
     if name == CRATE || name.starts_with("island::") {
-        return vec![name.to_owned()];
+        return vec![name];
     }
     vec![
-        name.to_owned(),
+        name.clone(),
         format!("{CRATE}::{name}"),
         format!("{CRATE}::features::{name}"),
     ]

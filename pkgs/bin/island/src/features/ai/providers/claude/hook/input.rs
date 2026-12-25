@@ -216,7 +216,11 @@ pub fn parse(event: &str, json: &str) -> Result<Hook, String> {
         },
         "StopFailure" => Hook::Halt {
             from,
-            error: text(&value, "last_assistant_message"),
+            error: ["last_assistant_message", "error_details", "error"]
+                .into_iter()
+                .map(|field| text(&value, field))
+                .find(|said| !said.is_empty())
+                .unwrap_or_default(),
         },
         "Interrupt" => Hook::Halt {
             from,

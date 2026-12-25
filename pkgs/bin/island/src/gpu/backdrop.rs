@@ -19,7 +19,7 @@ const SMALLER: u32 = 4;
 /// Windows told apart from what is behind them; past this they go with it.
 pub const MOST_WINDOWS: usize = 32;
 /// Shapes the glass is joined by, such as droplets beside it.
-pub const MOST_DROPS: usize = 4;
+pub const MOST_DROPS: usize = crate::merge::MAX_DROPS;
 
 /// How many numbers the glass is told.
 const NUMBERS: usize = 4 * (8 + MOST_DROPS);
@@ -158,7 +158,7 @@ const BLUR: &str = r"
 const GLASS: &str = r"
 struct Glass {
     body: vec4<f32>,
-    drops: array<vec4<f32>, 4>,
+    drops: array<vec4<f32>, 6>,
     // Its corners' radius, how round they are, how strong its tint is and how much of it there is.
     look: vec4<f32>,
     // How much of its edge is its own rather than the bar's, the bar's width, how many pixels make
@@ -192,7 +192,7 @@ fn edge_distance(at: vec2<f32>) -> f32 {
     let radius = glass.look.x;
     let power = glass.look.y;
     var d = corner_distance(at, glass.body, radius, power);
-    for (var i = 0; i < 4; i++) {
+    for (var i = 0; i < 6; i++) {
         if (glass.drops[i].z > 0.5) {
             d = min(d, corner_distance(at, glass.drops[i], radius, power));
         }

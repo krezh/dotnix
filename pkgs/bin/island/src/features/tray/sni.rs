@@ -210,19 +210,28 @@ struct Slot {
     number: u64,
     key: String,
     bus: String,
+    owner: Option<String>,
     path: String,
     entry: Option<Entry>,
     loading: bool,
     again: Option<bool>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum AfterLoad {
+    Done,
+    Again(usize, bool),
+    Dropped(String),
+}
+
 impl Slot {
-    fn new(bus: String, path: String) -> Self {
+    fn new(bus: String, path: String, owner: Option<String>) -> Self {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         Self {
             number: NUMBER.fetch_add(1, Ordering::Relaxed),
             key: format!("{bus}{path}"),
             bus,
+            owner,
             path,
             entry: None,
             loading: false,
@@ -231,11 +240,11 @@ impl Slot {
     }
 
     fn is_of(&self, owner: &str) -> bool {
-        self.bus == owner
-            || self
-                .entry
-                .as_ref()
-                .is_some_and(|entry| entry.owner == owner)
+        let current = self
+            .owner
+            .as_deref()
+            .or_else(|| self.entry.as_ref().map(|entry| entry.owner.as_str()));
+        self.bus == owner || current == Some(owner)
     }
 
     fn begin(&mut self, afresh: bool) -> bool {
@@ -276,6 +285,9 @@ impl Slot {
                         "tray item added"
                     );
                 }
+                if self.again.is_none() || self.owner.is_none() {
+                    self.owner = Some(entry.owner.clone());
+                }
                 self.entry = Some(*entry);
             }
             Err(error) if self.entry.is_some() => {
@@ -284,6 +296,34 @@ impl Slot {
             Err(error) => warn!(item = self.key, "cannot read a tray item: {error}"),
         }
         self.again.take()
+    }
+}
+
+fn register_slot(slots: &mut Vec<Slot>, service: &str, from: Option<String>) -> usize {
+    let (bus, path) = split(service, from.as_deref());
+    let key = format!("{bus}{path}");
+    if let Some(at) = slots.iter().position(|slot| slot.key == key) {
+        if from.is_some() {
+            slots[at].owner = from;
+        }
+        return at;
+    }
+    slots.push(Slot::new(bus, path, from));
+    slots.len() - 1
+}
+
+fn finish_load(
+    slots: &mut Vec<Slot>,
+    number: u64,
+    loaded: Result<Box<Entry>, String>,
+) -> Option<AfterLoad> {
+    let at = slots.iter().position(|slot| slot.number == number)?;
+    if let Some(afresh) = slots[at].loaded(loaded) {
+        Some(AfterLoad::Again(at, afresh))
+    } else if slots[at].entry.is_none() {
+        Some(AfterLoad::Dropped(slots.remove(at).key))
+    } else {
+        Some(AfterLoad::Done)
     }
 }
 
@@ -771,7 +811,7 @@ fn worker(
     if restarted {
         for service in registered(connection, items, own_watcher) {
             let (bus, path) = split(&service, None);
-            let mut slot = Slot::new(bus, path);
+            let mut slot = Slot::new(bus, path, None);
             slot.load(true, connection, sender);
             slots.push(slot);
         }
@@ -795,15 +835,7 @@ fn worker(
     for msg in receiver {
         let changed = match msg {
             Msg::Registered(service, from) => {
-                let (bus, path) = split(&service, from.as_deref());
-                let key = format!("{bus}{path}");
-                let at = slots
-                    .iter()
-                    .position(|slot| slot.key == key)
-                    .unwrap_or_else(|| {
-                        slots.push(Slot::new(bus, path));
-                        slots.len() - 1
-                    });
+                let at = register_slot(&mut slots, &service, from);
                 slots[at].load(true, connection, sender);
                 false
             }
@@ -817,11 +849,13 @@ fn worker(
                 false
             }
             Msg::Loaded(number, loaded) => {
-                let Some(slot) = slots.iter_mut().find(|slot| slot.number == number) else {
-                    continue;
-                };
-                if let Some(afresh) = slot.loaded(loaded) {
-                    slot.load(afresh, connection, sender);
+                match finish_load(&mut slots, number, loaded) {
+                    None => continue,
+                    Some(AfterLoad::Again(at, afresh)) => {
+                        slots[at].load(afresh, connection, sender);
+                    }
+                    Some(AfterLoad::Dropped(key)) => emit_unregistered(&key),
+                    Some(AfterLoad::Done) => {}
                 }
                 true
             }

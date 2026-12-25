@@ -21,7 +21,7 @@ impl Want {
             match said {
                 Said::Level(level) => self.level = Some(level),
                 Said::Module(name, level) => {
-                    self.modules.push((module(&name).to_owned(), level));
+                    self.modules.push((module(&name).replace('-', "_"), level));
                 }
             }
         }

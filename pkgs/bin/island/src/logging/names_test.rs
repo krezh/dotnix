@@ -41,7 +41,26 @@ fn a_slip_is_named_with_what_was_meant() {
 
 #[test]
 fn paths_and_dependencies_are_known() {
-    for name in ["audio::pulse", "island::launch", "tiny_skia", "wgpu"] {
+    for name in [
+        "audio::pulse",
+        "island::launch",
+        "tiny_skia",
+        "wgpu",
+        "feed",
+        "instance",
+        "registry",
+        "which-key",
+        "which_key",
+        "which-key::panel",
+        "which_key::panel",
+    ] {
         assert!(check(name).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn malformed_targets_are_refused() {
+    for name in ["audio::[", "audio::", "::audio", "island::", "audio::a b"] {
+        assert!(check(name).is_err(), "{name}");
     }
 }

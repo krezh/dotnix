@@ -40,7 +40,7 @@ diff -ruN a/src/layer/layer_surface.cpp b/src/layer/layer_surface.cpp
 diff -ruN a/src/output/live_picture.cpp b/src/output/live_picture.cpp
 --- a/src/output/live_picture.cpp	1970-01-01 01:00:00.000000000 +0100
 +++ b/src/output/live_picture.cpp	2026-12-24 08:50:04.803815041 +0100
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,152 @@
 +#include "output/live_picture.h"
 +
 +#include "wlr.h"
@@ -104,18 +104,22 @@ diff -ruN a/src/output/live_picture.cpp b/src/output/live_picture.cpp
 +      void operator()(drmModeFB2* framebuffer) const { drmModeFreeFB2(framebuffer); }
 +    };
 +
-+    uint32_t liveFramebuffer(int fd, uint32_t connectorId) {
++    using Crtc = std::unique_ptr<drmModeCrtc, CrtcDeleter>;
++
++    Crtc liveCrtc(int fd, uint32_t connectorId) {
 +      const std::unique_ptr<drmModeConnector, ConnectorDeleter> connector(drmModeGetConnectorCurrent(fd, connectorId));
 +      if (!connector || connector->encoder_id == 0) {
-+        return 0;
++        return nullptr;
 +      }
 +      const std::unique_ptr<drmModeEncoder, EncoderDeleter> encoder(drmModeGetEncoder(fd, connector->encoder_id));
 +      if (!encoder || encoder->crtc_id == 0) {
-+        return 0;
++        return nullptr;
 +      }
-+      const std::unique_ptr<drmModeCrtc, CrtcDeleter> crtc(drmModeGetCrtc(fd, encoder->crtc_id));
-+      // A picture larger than the mode is a framebuffer spanning displays, not this output's own.
-+      return crtc && crtc->mode_valid != 0 && crtc->x == 0 && crtc->y == 0 ? crtc->buffer_id : 0;
++      Crtc crtc(drmModeGetCrtc(fd, encoder->crtc_id));
++      if (!crtc || crtc->mode_valid == 0 || crtc->buffer_id == 0 || crtc->x != 0 || crtc->y != 0) {
++        return nullptr;
++      }
++      return crtc;
 +    }
 +
 +    bool exportFramebuffer(int fd, const drmModeFB2& framebuffer, wlr_dmabuf_attributes& dmabuf) {
@@ -161,12 +165,17 @@ diff -ruN a/src/output/live_picture.cpp b/src/output/live_picture.cpp
 +    if (fd < 0) {
 +      return nullptr;
 +    }
-+    const uint32_t id = liveFramebuffer(fd, wlr_drm_connector_get_id(output));
-+    if (id == 0) {
++    const Crtc crtc = liveCrtc(fd, wlr_drm_connector_get_id(output));
++    if (!crtc) {
 +      return nullptr;
 +    }
-+    const std::unique_ptr<drmModeFB2, FramebufferDeleter> framebuffer(drmModeGetFB2(fd, id));
++    const std::unique_ptr<drmModeFB2, FramebufferDeleter> framebuffer(drmModeGetFB2(fd, crtc->buffer_id));
 +    if (!framebuffer) {
++      return nullptr;
++    }
++    // A picture larger than the mode is a framebuffer spanning displays, not this output's own.
++    if (framebuffer->width != crtc->mode.hdisplay || framebuffer->height != crtc->mode.vdisplay) {
++      closeHandles(fd, *framebuffer);
 +      return nullptr;
 +    }
 +    auto* picture = new LivePicture{};

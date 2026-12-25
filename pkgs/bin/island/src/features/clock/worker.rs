@@ -1108,7 +1108,12 @@ impl<'a> Worker<'a> {
                 .filter(|reminder| !self.reminded.contains(&reminder.key()))
                 .collect();
         let passed_over = std::mem::take(&mut self.passed_over);
-        for reminder in reminders::late(&calendar.events, &self.leads, now) {
+        let late = if self.read_again.is_none() {
+            reminders::late(&calendar.events, &self.leads, now)
+        } else {
+            Vec::new()
+        };
+        for reminder in late {
             let key = reminder.key();
             if self.reminded.contains(&key)
                 || due.contains(&reminder)

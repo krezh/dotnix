@@ -47,3 +47,15 @@ fn searching_looks_in_the_message_and_its_details() {
     want.text = Some("gotify".to_owned());
     assert!(!want.wants(&found));
 }
+
+#[test]
+fn hyphenated_feature_names_watch_and_raise_the_module() {
+    for line in ["which-key=debug", "which_key=debug"] {
+        let want = want(line);
+        assert!(want.wants(&entry("DEBUG", "which_key::panel", "a")));
+        assert_eq!(
+            want.raises().into_iter().collect::<Vec<_>>(),
+            [("which_key".to_owned(), "debug".to_owned())]
+        );
+    }
+}

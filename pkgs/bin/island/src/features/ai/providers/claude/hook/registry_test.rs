@@ -170,6 +170,18 @@ fn a_turn_cut_short_leaves_the_session_idle() {
             "Stopped by an error",
             "API Error: Rate limit reached",
         ),
+        (
+            "StopFailure",
+            json!({ "error": "rate_limit", "error_details": "429 Too Many Requests" }),
+            "Stopped by an error",
+            "429 Too Many Requests",
+        ),
+        (
+            "StopFailure",
+            json!({ "error": "server_error" }),
+            "Stopped by an error",
+            "server_error",
+        ),
     ] {
         let mut sessions = Vec::new();
         apply(
@@ -195,4 +207,23 @@ fn a_turn_cut_short_leaves_the_session_idle() {
                 .all(|step| step.state == StepState::Done)
         );
     }
+}
+
+#[test]
+fn a_halt_for_an_unknown_session_starts_none() {
+    let mut sessions = Vec::new();
+    apply(
+        &mut sessions,
+        &hook("Interrupt", json!({ "source": "user" })),
+        1,
+    );
+    apply(
+        &mut sessions,
+        &hook(
+            "StopFailure",
+            json!({ "last_assistant_message": "API Error: Rate limit reached" }),
+        ),
+        2,
+    );
+    assert!(sessions.is_empty());
 }

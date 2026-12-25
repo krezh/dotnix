@@ -339,6 +339,9 @@ fn store_hash(path: &str) -> Option<&str> {
 /// Time left as the remaining builds, as many at once as now, times the mean finished one, once
 /// that mean exists.
 pub fn remaining_estimate(summary: &WorkSummary) -> Option<Duration> {
+    if summary.builds_left == 0 {
+        return None;
+    }
     let rounds = summary.builds_left.div_ceil(summary.building.max(1));
     Some(summary.mean_build? * u32::try_from(rounds).ok()?)
 }

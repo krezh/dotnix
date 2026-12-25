@@ -20,6 +20,19 @@ fn a_redirect_is_followed_from_where_it_was() {
         led_on(from, "http://c.org").as_deref(),
         Some("http://c.org")
     );
+    for (to, led) in [
+        ("art.png", "https://a.org/release/art.png"),
+        ("./art.png?s=2", "https://a.org/release/art.png?s=2"),
+        ("../art.png", "https://a.org/art.png"),
+        ("../../../art.png", "https://a.org/art.png"),
+        ("?size=large", "https://a.org/release/1?size=large"),
+    ] {
+        assert_eq!(led_on(from, to).as_deref(), Some(led));
+    }
+    assert_eq!(
+        led_on("https://a.org", "art.png").as_deref(),
+        Some("https://a.org/art.png")
+    );
 }
 
 #[test]

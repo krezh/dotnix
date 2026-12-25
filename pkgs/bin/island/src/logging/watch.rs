@@ -3,7 +3,7 @@ use std::{
     os::unix::net::UnixStream,
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::cli::{self, Mistake, Tone};
@@ -43,6 +43,22 @@ fn reach(ask: &Ask) -> Result<Island, Mistake> {
     Ok((backlog, reader))
 }
 
+fn replay(
+    backlog: impl IntoIterator<Item = Entry>,
+    latest: &mut i64,
+    to: &Sender<(From, Entry)>,
+) -> bool {
+    for entry in backlog {
+        if entry.time > *latest {
+            *latest = entry.time;
+            if to.send((From::Island, entry)).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn listen(mut link: Option<BufReader<UnixStream>>, ask: &Ask, to: &Sender<(From, Entry)>) {
     let mut latest = chrono::Utc::now().timestamp_micros();
     loop {
@@ -59,12 +75,99 @@ fn listen(mut link: Option<BufReader<UnixStream>>, ask: &Ask, to: &Sender<(From,
         }
         thread::sleep(RETRY);
         if let Ok((backlog, reader)) = reach(ask) {
-            for entry in backlog {
-                if entry.time > latest && to.send((From::Island, entry)).is_err() {
-                    return;
-                }
+            if !replay(backlog, &mut latest, to) {
+                return;
             }
             link = Some(reader);
+        }
+    }
+}
+
+fn merge(
+    journal: impl IntoIterator<Item = Entry>,
+    backlog: impl IntoIterator<Item = Entry>,
+    from: i64,
+    want: &Want,
+    most: Option<usize>,
+) -> Vec<(From, Entry)> {
+    let mut all: Vec<(From, Entry)> = journal
+        .into_iter()
+        .map(|entry| (From::Journal, entry))
+        .collect();
+    let before = all.len();
+    all.extend(
+        backlog
+            .into_iter()
+            .filter(|entry| entry.time >= from)
+            .filter(|entry| want.wants(entry) || entry.is_start())
+            .map(|entry| (From::Island, entry)),
+    );
+    if all.len() > before {
+        all.sort_by_key(|(_, entry)| entry.time);
+        let mut seen = Twins::default();
+        all.retain(|(source, entry)| seen.is_new(*source, entry));
+        if let Some(most) = most {
+            let mut kept = 0;
+            let mut start = all.len();
+            for (index, (_, entry)) in all.iter().enumerate().rev() {
+                if want.wants(entry) {
+                    if kept == most {
+                        break;
+                    }
+                    kept += 1;
+                    start = index;
+                } else if kept < most {
+                    start = index;
+                }
+            }
+            all.drain(..start);
+        }
+    }
+    all
+}
+
+fn follow_live<W: io::Write>(
+    arriving: &mpsc::Receiver<(From, Entry)>,
+    want: &Want,
+    twins: &mut Twins,
+    printer: &mut Printer<W>,
+    settled: Duration,
+) {
+    let mut flush_at: Option<Instant> = None;
+    loop {
+        let arrived = match flush_at {
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    Err(RecvTimeoutError::Timeout)
+                } else {
+                    arriving.recv_timeout(left)
+                }
+            }
+            None => arriving.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let shown = match arrived {
+            Ok((from, entry)) => {
+                if !twins.is_new(from, &entry) {
+                    continue;
+                }
+                let wanted = want.wants(&entry);
+                let result = printer.show(entry, wanted);
+                if !printer.holds() {
+                    flush_at = None;
+                } else if wanted || flush_at.is_none() {
+                    flush_at = Some(Instant::now() + settled);
+                }
+                result
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                flush_at = None;
+                printer.flush()
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        if shown.is_err() {
+            return;
         }
     }
 }
@@ -100,7 +203,7 @@ pub fn watch(request: &Request) -> Result<(), Mistake> {
     } else {
         Err(cli::not_running())
     };
-    let mut past = match (usable, &island) {
+    let past = match (usable, &island) {
         (true, _) => journal::past(&request.range, &request.want, request.lines)?,
         (false, Ok(_)) => journal::Past::default(),
         (false, Err(mistake)) => return Err(mistake.clone()),
@@ -110,27 +213,12 @@ pub fn watch(request: &Request) -> Result<(), Mistake> {
         Err(mistake) => (Vec::new(), None, Some(mistake)),
     };
     let from = ranged.and_then(|since| since.micros).unwrap_or(i64::MIN);
-    let merged = !backlog.is_empty();
-    past.entries.extend(
-        backlog
-            .into_iter()
-            .filter(|entry| entry.time >= from)
-            .filter(|entry| request.want.wants(entry) || entry.is_start()),
-    );
-    if merged {
-        past.entries
-            .make_contiguous()
-            .sort_by_key(|entry| entry.time);
-        if let Some(most) = request.lines {
-            let extra = past.entries.len().saturating_sub(most);
-            past.entries.drain(..extra);
-        }
-    }
+    let entries = merge(past.entries, backlog, from, &request.want, request.lines);
 
     let mut printer = Printer::new(io::stdout().lock(), look(request.json));
     let mut twins = Twins::default();
-    for entry in past.entries {
-        twins.is_new(From::Journal, &entry);
+    for (source, entry) in entries {
+        twins.is_new(source, &entry);
         let wanted = request.want.wants(&entry);
         if printer.show(entry, wanted).is_err() {
             return Ok(());
@@ -161,25 +249,10 @@ pub fn watch(request: &Request) -> Result<(), Mistake> {
         following
     });
     thread::spawn(move || listen(link, &ask, &to));
-    loop {
-        let arrived = if printer.holds() {
-            arriving.recv_timeout(SETTLED)
-        } else {
-            arriving.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        };
-        let shown = match arrived {
-            Ok((from, entry)) => {
-                if !twins.is_new(from, &entry) {
-                    continue;
-                }
-                let wanted = request.want.wants(&entry);
-                printer.show(entry, wanted)
-            }
-            Err(RecvTimeoutError::Timeout) => printer.flush(),
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
-        };
-        if shown.is_err() {
-            return Ok(());
-        }
-    }
+    follow_live(&arriving, &request.want, &mut twins, &mut printer, SETTLED);
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "watch_test.rs"]
+mod tests;
