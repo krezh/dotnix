@@ -1,7 +1,5 @@
 use std::{collections::HashMap, time::Instant};
 
-use wayland_client::Proxy;
-
 use super::state::{Cached, Island};
 use crate::{
     bar::{self},
@@ -110,7 +108,7 @@ impl Island {
             grouped: grouped && !droplet,
             started: self.started,
             before: self.widget_texts.get(&kind).unwrap_or(&nothing),
-            owner: format!("{}-{}", kind.0, self.output.id().protocol_id()),
+            owner: format!("{}-{}", kind.0, self.owner()),
         };
         let hover_inset = layout.hover_inset;
         let mut drawn = widget

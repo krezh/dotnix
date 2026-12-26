@@ -11,8 +11,8 @@ use molt_core::{
 use serde_json::json;
 
 use super::{
-    History, Msg, Opened, OpenedBuild, Shelf, Side, Unread, card, compared, counts, day, delta, outcome, output, range,
-    revision, view,
+    History, Msg, Opened, OpenedBuild, Shelf, Side, Unread, card, compared, counts, day, delta,
+    outcome, output, range, revision, view,
 };
 use crate::features::molt::history::{Entry, Failed, Fate, Saved};
 
@@ -251,10 +251,7 @@ fn a_build_tells_its_outcome_and_revision() {
     if let Some(revision) = &mut report.revision {
         revision.changed = true;
     }
-    assert_eq!(
-        revision(report.revision.as_ref()),
-        "0b09bd1d · changed"
-    );
+    assert_eq!(revision(report.revision.as_ref()), "0b09bd1d · changed");
 }
 
 #[test]

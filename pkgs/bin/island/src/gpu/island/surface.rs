@@ -4,7 +4,7 @@ use smithay_client_toolkit::{
     compositor::{CompositorState, Region},
     shell::wlr_layer::{Layer, LayerSurface},
 };
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1;
 
 use super::{sizes::DEFAULT_FRAME_TIME, state::Island};
@@ -25,6 +25,11 @@ impl Island {
             .map_or(DEFAULT_FRAME_TIME, |rate| {
                 Duration::from_nanos(1_000_000_000_000 / rate)
             });
+    }
+
+    /// Tells what it keeps in the atlas from what the islands on other outputs keep there.
+    pub(super) fn owner(&self) -> u32 {
+        self.output.id().protocol_id()
     }
 
     pub fn layer(&self) -> &LayerSurface {

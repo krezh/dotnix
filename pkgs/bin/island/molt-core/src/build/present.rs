@@ -975,7 +975,8 @@ pub fn mini(build: &Build, now: Instant, units: &dyn Units) -> Mini {
                         note.push_str(" · ↓ ");
                         note.push_str(&units.amount(downloaded));
                     }
-                    let share = (summary.total > 0).then_some(finished as f32 / summary.total as f32);
+                    let share =
+                        (summary.total > 0).then_some(finished as f32 / summary.total as f32);
                     (note, share)
                 }
                 BuildPhase::Compare => (

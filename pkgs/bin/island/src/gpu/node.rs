@@ -1484,6 +1484,8 @@ pub struct Painting<'a> {
     pub painter: &'a mut Painter,
     pub gpu: &'a Gpu,
     pub scale: f32,
+    /// Which output this is on, for what it keeps in the atlas.
+    pub owner: u32,
     pub built: Built,
     pub offsets: &'a HashMap<SharedString, f32>,
     /// Where what holds the node being painted is.
@@ -2112,7 +2114,7 @@ impl Painting<'_> {
             }
             Content::Drawing(key, drawing) => self.painter.drawing(
                 self.gpu,
-                key,
+                &format!("{}-{key}", self.owner),
                 drawing,
                 (x, y),
                 self.scale,

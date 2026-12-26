@@ -20,7 +20,11 @@ fn drawn(figures: &Figures, now: Instant) -> Vec<(char, f32, f32)> {
 
 fn settled(figures: &Figures, now: Instant) -> String {
     let pieces = drawn(figures, now);
-    assert!(pieces.iter().all(|(_, off, strength)| *off == 0.0 && *strength == 1.0));
+    assert!(
+        pieces
+            .iter()
+            .all(|(_, off, strength)| *off == 0.0 && *strength == 1.0)
+    );
     pieces.iter().map(|(glyph, ..)| glyph).collect()
 }
 
@@ -53,8 +57,15 @@ fn a_changed_digit_comes_from_below_as_the_old_one_leaves_upward() {
     let mut figures = Figures::new("18:11".into());
     figures.turn(&"18:12".into(), true, now);
     let start = drawn(&figures, now);
-    assert_eq!(start[..4].iter().map(|piece| piece.0).collect::<String>(), "18:1");
-    assert!(start[..4].iter().all(|piece| piece.1 == 0.0 && piece.2 == 1.0));
+    assert_eq!(
+        start[..4].iter().map(|piece| piece.0).collect::<String>(),
+        "18:1"
+    );
+    assert!(
+        start[..4]
+            .iter()
+            .all(|piece| piece.1 == 0.0 && piece.2 == 1.0)
+    );
     assert_eq!(start[4], ('1', 0.0, 1.0));
     assert_eq!(start[5], ('2', TRAVEL, 0.0));
     let midway = drawn(&figures, now + TURNING / 8);
@@ -81,7 +92,11 @@ fn a_digit_more_or_less_moves_what_is_beside_it_evenly() {
     let mut figures = Figures::new("Volume 9%".into());
     figures.turn(&"Volume 10%".into(), true, now);
     let start = figures.places(now, even);
-    assert_eq!(start.last(), Some(&80.0), "the percent sign starts where it was");
+    assert_eq!(
+        start.last(),
+        Some(&80.0),
+        "the percent sign starts where it was"
+    );
     assert_eq!(start[6], 60.0, "what comes before stays");
     let end = figures.places(now + TURNING, even);
     assert_eq!(end.last(), Some(&90.0));
@@ -121,5 +136,8 @@ fn digits_changing_quickly_take_less_time() {
     figures.turn(&"2".into(), true, now);
     let soon = now + Duration::from_millis(50);
     figures.turn(&"3".into(), true, soon);
-    assert_eq!(drawn(&figures, soon + SHORTEST).last(), Some(&('3', 0.0, 1.0)));
+    assert_eq!(
+        drawn(&figures, soon + SHORTEST).last(),
+        Some(&('3', 0.0, 1.0))
+    );
 }

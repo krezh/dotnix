@@ -79,8 +79,11 @@ let
     openssl
     pango
     sqlcipher
+    wayland
     webkitgtk_4_1
   ];
+
+  wpewebkit = import ./wpewebkit.nix { inherit lib pkgs; };
 
   toolchain = pkgs.rust-bin.stable.latest.default;
 
@@ -107,6 +110,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
     mkdir -p third_party/gpui
     ${unpackCrates}
     git apply --whitespace=nowarn patches/gpui.patch
+
+    substituteInPlace src/webview/wpe/sandbox.rs \
+      --replace-fail '["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]' \
+        '["${lib.getExe pkgs.bubblewrap}", "${lib.getExe pkgs.xdg-dbus-proxy}"]' \
+      --replace-fail 'const FOLDERS: [&str; 7] = [' \
+        'const FOLDERS: [&str; 8] = [ "${builtins.storeDir}",'
   '';
 
   nativeBuildInputs = [
@@ -118,11 +127,14 @@ rustPlatform.buildRustPackage (finalAttrs: {
   buildInputs = libraries ++ [
     pkgs.aws-lc
     pkgs.glib-networking
+    wpewebkit
   ];
 
   doCheck = false;
 
   postInstall = ''
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/libnimbra_wpe.so \
+      -t "$out/lib/nimbra"
     install -Dm644 linux/${id}.desktop -t "$out/share/applications"
     install -Dm644 linux/${id}.metainfo.xml -t "$out/share/metainfo"
     for icon in linux/icons/*/${id}.png; do
@@ -137,6 +149,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
       --suffix LD_LIBRARY_PATH : /run/opengl-driver/lib
     )
   '';
+
+  passthru = { inherit wpewebkit; };
 
   meta = {
     description = "Native email client written in Rust";

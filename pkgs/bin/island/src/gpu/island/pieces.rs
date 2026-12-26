@@ -82,6 +82,7 @@ impl Island {
             painter,
             gpu,
             scale: self.scale,
+            owner: self.owner(),
             built: Built::default(),
             offsets: &self.offsets,
             holder_rect: [0.0; 4],

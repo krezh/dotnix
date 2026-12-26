@@ -340,8 +340,8 @@ fn numbers(text: &str) -> Vec<f64> {
 pub fn rises(old: &str, new: &str) -> bool {
     let (from, to) = (numbers(old), numbers(new));
     let midnight = from.starts_with(&[23.0, 59.0]) && to.starts_with(&[0.0, 0.0]);
-    let below_nothing = old.trim_start().starts_with(['-', '−'])
-        && new.trim_start().starts_with(['-', '−']);
+    let below_nothing =
+        old.trim_start().starts_with(['-', '−']) && new.trim_start().starts_with(['-', '−']);
     midnight || (to >= from) != below_nothing
 }
 

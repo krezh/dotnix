@@ -10,7 +10,9 @@ use std::{
 
 use molt_core::{
     build::{Target, failure::Failure},
-    protocol::ActivationMode, report::Report};
+    protocol::ActivationMode,
+    report::Report,
+};
 use rusqlite::{Connection, params};
 use tracing::warn;
 

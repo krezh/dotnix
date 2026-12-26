@@ -139,10 +139,9 @@ fn estimate_needs_three_finished_builds() {
 fn no_estimate_once_only_downloads_are_left() {
     let mut progress = NixBuildProgress::default();
     for name in ["a", "b", "c"] {
-        progress.completed.insert(
-            format!("/nix/store/h-{name}.drv"),
-            Duration::from_secs(10),
-        );
+        progress
+            .completed
+            .insert(format!("/nix/store/h-{name}.drv"), Duration::from_secs(10));
     }
     progress.planned.insert("/nix/store/h-fetched".to_owned());
     let mut plan = WorkPlan::default();

@@ -31,10 +31,7 @@ fn backlog_entries_do_not_hide_a_matching_live_entry() {
     }
     let live = at(1_100_000, "INFO", "audio", "muted");
     assert!(twins.is_new(From::Island, &live));
-    assert!(!twins.is_new(
-        From::Journal,
-        &at(1_000_050, "INFO", "audio", "muted")
-    ));
+    assert!(!twins.is_new(From::Journal, &at(1_000_050, "INFO", "audio", "muted")));
 }
 
 #[test]
