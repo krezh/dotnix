@@ -1537,9 +1537,9 @@ dependencies = [
 
 [[package]]
 name = "leptonica-sys"
-version = "0.4.10"
+version = "0.4.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6348a5408e64d2c31db4b4b6cb256546fbbef8a662f9475672d69bd28f387b7e"
+checksum = "993b3b4be7363306f42172f7d97f9a74056b79e990fe317542d0e4207e9bcb45"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -2873,9 +2873,9 @@ dependencies = [
 
 [[package]]
 name = "tesseract-sys"
-version = "0.6.4"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f38bef293dfebeea23cbe6c1813dd9aa109a87aebeb912c5dd30d210034d8e3"
+checksum = "9ebc21bad847558c1c39cc2b08ac5a0400d52b808ec335eec9561b1de87c8d18"
 dependencies = [
  "bindgen",
  "leptonica-sys",
