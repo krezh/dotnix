@@ -242,7 +242,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2851,9 +2851,9 @@ dependencies = [
 
 [[package]]
 name = "tesseract"
-version = "0.16.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "112bcdec9cc517251272b2ead653006b5764078477890ebe32347efca7579b7b"
+checksum = "17010870981ebd64099a774672db1ab0849ddf7b149666829ac7287a58b58607"
 dependencies = [
  "tesseract-plumbing",
  "tesseract-sys",
