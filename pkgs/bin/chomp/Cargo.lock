@@ -1526,9 +1526,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "leptonica-plumbing"
-version = "1.4.1"
+version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee89c187ccbc8a51cb8b990959f5915da0c965bc5b89b0de14393162d0604f8e"
+checksum = "175937b94f1ce27db0e618ef805462bf96d8b90e02091fdddf48efa6038dd66d"
 dependencies = [
  "leptonica-sys",
  "libc",
@@ -2873,9 +2873,9 @@ dependencies = [
 
 [[package]]
 name = "tesseract-sys"
-version = "0.6.5"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ebc21bad847558c1c39cc2b08ac5a0400d52b808ec335eec9561b1de87c8d18"
+checksum = "76ca90333d0facee45d4a05c88454d8eed96d63ae85722db8e95ed5264ff2e8f"
 dependencies = [
  "bindgen",
  "leptonica-sys",
