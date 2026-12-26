@@ -1,7 +1,7 @@
 //! A running feature: its [`Instance`], [`AnyFeature`] to reach it without knowing which it is, and
 //! starting one.
 
-use std::{any::Any, cell::RefCell, rc::Rc};
+use std::{any::Any, cell::RefCell, path::PathBuf, rc::Rc};
 
 use futures::{
     StreamExt,
@@ -115,6 +115,7 @@ pub trait AnyFeature {
     fn rims(&self, local: &dyn AnyLocal) -> Vec<Rim>;
     fn rim_scrolled(&self, delta: f32);
     fn panel<'a>(&self, p: &mut PanelCx<'a>) -> Option<PanelView>;
+    fn row_icons(&self) -> Vec<PathBuf>;
     fn panel_opened(&self) -> Option<Box<dyn Any>>;
     fn local_opened(&self, local: &mut dyn AnyLocal);
     fn dashboard_opened(&self) -> Option<Box<dyn Any>>;
@@ -203,6 +204,10 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
         F::PANEL?;
         p.instance = Some(self.clone());
         self.feature.panel(&self.state.borrow(), p)
+    }
+
+    fn row_icons(&self) -> Vec<PathBuf> {
+        F::row_icons(&self.state.borrow())
     }
 
     fn panel_opened(&self) -> Option<Box<dyn Any>> {

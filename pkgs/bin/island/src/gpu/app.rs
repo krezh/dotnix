@@ -60,6 +60,7 @@ use wayland_protocols::{
 };
 
 use super::{
+    blocks::SEARCH_ICON,
     cover::Cover,
     island::{Cursor, Island, PIXELS_PER_NOTCH},
     laps::Laps,
@@ -126,6 +127,8 @@ struct App {
     gpu: Option<Gpu>,
     painter: Painter,
     islands: Vec<Island>,
+    /// The scales rows' icons are made at ahead of being shown.
+    icon_scales: Vec<f32>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
@@ -521,6 +524,30 @@ impl App {
         feature.want_live(glows || shown());
     }
 
+    fn make_row_icons(&mut self, name: &str) {
+        let Some(feature) = self.features.get(name) else {
+            return;
+        };
+        let icons = feature.row_icons();
+        for scale in &self.icon_scales {
+            self.painter.make_ahead(&icons, SEARCH_ICON, *scale);
+        }
+    }
+
+    fn sync_icon_scales(&mut self) {
+        let mut scales: Vec<f32> = self.islands.iter().map(|island| island.scale).collect();
+        scales.sort_by(f32::total_cmp);
+        scales.dedup();
+        if scales == self.icon_scales {
+            return;
+        }
+        self.icon_scales = scales;
+        let features = self.features.clone();
+        for feature in features.iter() {
+            self.make_row_icons(feature.name());
+        }
+    }
+
     fn sync_before_sleep(&mut self) {
         if !self.loaded.config.lock.before_sleep {
             self.before_sleep = None;
@@ -654,6 +681,7 @@ impl Frontend for App {
         if let Some(feature) = self.features.get(name) {
             self.measure_live(feature);
         }
+        self.make_row_icons(name);
         if self.followed {
             let _ = self.changes.unbounded_send(name);
         }
@@ -1144,6 +1172,7 @@ pub fn run(
         gpu: None,
         painter: Painter::new(),
         islands: Vec::new(),
+        icon_scales: Vec::new(),
         pointer: None,
         keyboard: None,
         modifiers: Modifiers::default(),
@@ -1249,6 +1278,7 @@ pub fn run(
                 island.set_scale(scale, gpu);
             }
         }
+        app.sync_icon_scales();
 
         let now = Instant::now();
         if let Some(mut repeat) = app.repeat.take() {

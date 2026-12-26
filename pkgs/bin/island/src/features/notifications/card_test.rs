@@ -251,13 +251,15 @@ fn clearing_closes_down_to_the_empty_state_as_the_cards_go() {
         let occupied = layout(&rows).visible.unwrap();
         rows.sync(&[], true, now);
         let empty_height = layout(&MissedList::default()).visible.unwrap();
-        assert!(empty_height > 0.0 && empty_height != occupied);
+        assert!(empty_height > 0.0 && empty_height <= occupied);
         assert!(rows.rows().iter().any(|row| row.leaving));
-        let mut before = occupied.max(empty_height);
+        let mut before = occupied;
         for frame in 0..=120 {
             let visible = layout(&rows).visible.unwrap();
             assert!(
-                visible <= before + 0.01 && before - visible < 80.0,
+                visible <= before + 0.01
+                    && before - visible < 80.0
+                    && visible >= empty_height,
                 "frame {frame} goes from {before} to {visible}"
             );
             before = visible;

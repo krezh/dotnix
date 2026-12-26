@@ -102,6 +102,8 @@ Always format through `units.rs`, so a value reads the same everywhere.
 - A panel with nothing to show is one `Block::empty_panel` centred straight on the panel, under its
   header and any controls, never in a card. It keeps the notification list's width and height there.
   Only a titled card or tile that is one part of a panel holds its own, centred under its title.
+- A panel never gets smaller than the least it can show, such as its empty state, so it does not
+  shrink only to grow back as its last item goes.
 - A search with nothing to list shows it across the whole room under the field, in place of the
   preview too.
 - No visible scrollbars. Scrolling regions use soft edge fades (`components::edges`) instead.

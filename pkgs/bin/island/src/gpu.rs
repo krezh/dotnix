@@ -25,6 +25,7 @@ mod node;
 mod paint;
 mod panel;
 mod records;
+mod raster_cache;
 mod renderer;
 mod rim;
 mod shapes;

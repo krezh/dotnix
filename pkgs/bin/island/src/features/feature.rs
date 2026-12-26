@@ -3,6 +3,7 @@
 
 use std::{
     any::Any,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -205,6 +206,11 @@ pub trait Surface: Feature {
 
     fn panel<'a>(&self, _: &Self::State, _: &PanelCx<'a>) -> Option<PanelView> {
         None
+    }
+
+    /// Icons any row of its panel can show, made before a row first does.
+    fn row_icons(_: &Self::State) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     /// Takes the bar's place while [`Local::popup`] says so; the pointer leaving does not close it.

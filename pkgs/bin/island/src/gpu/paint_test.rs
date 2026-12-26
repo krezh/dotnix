@@ -80,3 +80,46 @@ fn a_symbol_is_the_mean_of_what_was_drawn_at_twice_its_size() {
         [[255; 4], [0; 4], [0; 4], [191; 4]].concat()
     );
 }
+
+#[test]
+fn pictures_made_ahead_are_kept_without_drawing_anything_again() {
+    let mut painter = Painter::new();
+    let paths = ["/nix/store/first.png", "/nix/store/second.png"].map(PathBuf::from);
+    painter.make_ahead(&paths, 30.0, 1.5);
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while painter.rasters.len() < paths.len() {
+        assert!(Instant::now() < deadline);
+        assert!(!painter.receive(&mut cx));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for path in &paths {
+        let key = file_key(path, Framing::Contain, (45, 45));
+        assert!(painter.rasters.contains_key(&key));
+    }
+    assert!(painter.ahead.is_empty());
+}
+
+#[test]
+fn a_picture_made_ahead_is_left_on_disk_rather_than_in_memory() {
+    let path = std::env::temp_dir().join(format!("island-ahead-{}.png", std::process::id()));
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+        .save(&path)
+        .unwrap();
+    let mut painter = Painter::new();
+    let key = file_key(&path, Framing::Contain, (4, 4));
+    painter.make_ahead(std::slice::from_ref(&path), 4.0, 1.0);
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !painter.on_disk.contains(&key) {
+        assert!(Instant::now() < deadline);
+        assert!(!painter.receive(&mut cx));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert!(painter.rasters.is_empty());
+    assert_eq!(
+        painter.cache.load(&key).unwrap(),
+        [255, 0, 0, 255].repeat(16)
+    );
+}

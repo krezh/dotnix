@@ -98,3 +98,30 @@ fn the_list_left_behind_scrolls_back_to_the_top_on_the_way_across() {
     );
     assert_eq!(rewind(0.0, false), Some(0.0));
 }
+
+#[test]
+fn a_scrolling_list_is_never_shorter_than_its_empty_state() {
+    let shown = |height: f32, empty: bool| {
+        let Block::Placed(placed) = stack(Stack {
+            width: 700.0,
+            cards: Vec::new(),
+            height,
+            scroll: Some(Scroll {
+                visible: height,
+                still: height,
+            }),
+            empty: empty.then(|| Empty {
+                view: EmptyView::new(None, "Nothing", ""),
+                opacity: 1.0,
+            }),
+        }) else {
+            panic!("one list");
+        };
+        (placed.height, placed.visible, placed.still)
+    };
+    let least = shown(0.0, true);
+    assert_eq!(least, (PANEL_H, Some(PANEL_H), PANEL_H));
+    assert_eq!(shown(60.0, false), least, "one short card");
+    assert_eq!(shown(60.0, true), least, "that card leaving");
+    assert_eq!(shown(300.0, false), (300.0, Some(300.0), 300.0));
+}

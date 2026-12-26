@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use super::{
     desktop::{self, App},
@@ -17,6 +17,10 @@ impl PartialEq for Apps {
 }
 
 impl Apps {
+    pub(super) fn icons(&self) -> Vec<PathBuf> {
+        self.0.iter().filter_map(|app| app.icon.clone()).collect()
+    }
+
     fn matching(&self, query: &str) -> Vec<usize> {
         desktop::search(&self.0, query, &history::ranks())
     }

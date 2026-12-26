@@ -1,10 +1,10 @@
 //! What widgets are drawn from: shaped text, and glyphs, pictures and drawings in the atlas.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Weak},
     task::Context,
@@ -19,9 +19,10 @@ use resvg::{tiny_skia, usvg};
 use tracing::{info, warn};
 
 use super::{
-    decode::{Decoder, Key, Source},
+    decode::{Decoder, Key, Made, Source},
     faces::spare,
     panel::{Before, Change, Fading, Laid, Slot, Turning},
+    raster_cache::RasterCache,
     renderer::{Gpu, MOST_ATLAS, Sprite, atlas_side},
     shapes::Shapes,
     wrap::{along, row_starts, shortened_line, shortened_rows},
@@ -31,6 +32,7 @@ use crate::{
     drawing::{Drawing, Shape},
     icons,
     panel::SharedString,
+    paths,
     picture::{self, Frame, Live, Picture},
     theme::{ACCENT, FONT, SURFACE1},
 };
@@ -144,6 +146,13 @@ pub struct Painter {
     rasters: HashMap<Key, Option<Vec<u8>>>,
     raster_bytes: usize,
     decoder: Decoder,
+    /// Pictures being made that something shown waits for.
+    awaited: HashSet<Key>,
+    /// Pictures to make while nothing else is being made.
+    ahead: VecDeque<(Key, PathBuf)>,
+    cache: RasterCache,
+    /// Pictures read from the disk cache as they are shown, rather than held in memory.
+    on_disk: HashSet<Key>,
     /// Each live picture's one place in the atlas, at a size, and which of its images is there.
     live: HashMap<(usize, u32, u32), LiveSlot>,
     drawings: HashMap<String, Entry>,
@@ -294,6 +303,12 @@ pub(super) fn framed_picture(
         }
         Source::Pixels(image) => Some(red_first(framed(image, size, framing))),
     }
+}
+
+fn file_key(path: &Path, framing: Framing, (width, height): (u32, u32)) -> Key {
+    let stamp = picture::stamp(path);
+    let name = format!("{}-{stamp:?}-{framing:?}", path.to_string_lossy());
+    (name, width, height)
 }
 
 fn upload(gpu: &Gpu, entry: Entry, rgba: &[u8]) {
@@ -554,6 +569,7 @@ fn paint_of([r, g, b, a]: [f32; 4]) -> tiny_skia::Paint<'static> {
 
 impl Painter {
     pub fn new() -> Self {
+        let cache = RasterCache::new(paths::cache().map(|cache| cache.join("icons")));
         Self {
             fonts: FontSystem::new(),
             swash: SwashCache::new(),
@@ -563,7 +579,11 @@ impl Painter {
             pictures: HashMap::new(),
             rasters: HashMap::new(),
             raster_bytes: 0,
-            decoder: Decoder::new(),
+            decoder: Decoder::new(cache.clone()),
+            awaited: HashSet::new(),
+            ahead: VecDeque::new(),
+            cache,
+            on_disk: HashSet::new(),
             live: HashMap::new(),
             drawings: HashMap::new(),
             lines: Shapes::new(MOST_LINES),
@@ -709,16 +729,46 @@ impl Painter {
         }
     }
 
-    /// Takes in the pictures made off the main thread. Whether any came, so what shows them is
-    /// laid out again.
+    /// Makes the pictures at `paths` in squares of `side`, unseen, so they are there once shown.
+    pub fn make_ahead(&mut self, paths: &[PathBuf], side: f32, scale: f32) {
+        let side = (side * scale).round() as u32;
+        self.ahead.extend(paths.iter().map(|path| {
+            let key = file_key(path, Framing::Contain, (side, side));
+            (key, path.clone())
+        }));
+        self.make_next();
+    }
+
+    fn make_next(&mut self) {
+        while self.decoder.is_idle()
+            && let Some((key, path)) = self.ahead.pop_front()
+        {
+            if self.on_disk.contains(&key) || self.rasters.contains_key(&key) {
+                continue;
+            }
+            if !self.decoder.keep(&key, path, Framing::Contain) {
+                self.ahead.clear();
+            }
+        }
+    }
+
+    /// Takes in the pictures made off the main thread. Whether any was waited for, so what shows
+    /// it is laid out again.
     #[tracing::instrument(level = "trace", skip_all)]
     pub fn receive(&mut self, cx: &mut Context<'_>) -> bool {
         let done = self.decoder.finished(cx);
-        let any = !done.is_empty();
+        let mut shown = false;
         for done in done {
-            self.keep_raster(done.key, done.rgba);
+            shown |= self.awaited.remove(&done.key);
+            match done.made {
+                Made::Kept => {
+                    self.on_disk.insert(done.key);
+                }
+                Made::Pixels(rgba) => self.keep_raster(done.key, rgba),
+            }
         }
-        any
+        self.make_next();
+        shown
     }
 
     /// Puts a kept picture in the atlas.
@@ -748,6 +798,16 @@ impl Painter {
         if let Some(entry) = self.pictures.get(&key) {
             return *entry;
         }
+        if self.on_disk.contains(&key) {
+            if let Some(rgba) = self.cache.load(&key) {
+                let entry = self.placed(gpu, key.1, key.2, &rgba, 0, 0);
+                if !self.full {
+                    self.pictures.insert(key, entry);
+                }
+                return entry;
+            }
+            self.on_disk.remove(&key);
+        }
         if !self.rasters.contains_key(&key) {
             let source = source();
             let small = matches!(
@@ -758,7 +818,10 @@ impl Painter {
                 source
             } else {
                 match self.decoder.ask(&key, source, framing) {
-                    Ok(()) => return None,
+                    Ok(()) => {
+                        self.awaited.insert(key);
+                        return None;
+                    }
                     Err(source) => source,
                 }
             };
@@ -1511,15 +1574,7 @@ impl Painter {
         }
         let entry = match picture {
             Picture::File(path) => {
-                let key = (
-                    format!(
-                        "{}-{:?}-{framing:?}",
-                        path.to_string_lossy(),
-                        picture::stamp(path)
-                    ),
-                    size.0,
-                    size.1,
-                );
+                let key = file_key(path, framing, size);
                 self.decoded(gpu, key, || Source::File(path.clone()), framing)
             }
             Picture::Pixels(image) => {
