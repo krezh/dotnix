@@ -1,5 +1,5 @@
 use super::{AgyStream, Streamed, chat_settings, question};
-use crate::features::ai::settings::{AgyPermissionMode, AgyPermissions};
+use crate::features::ai::providers::agy::settings::{AgyPermissionMode, AgyPermissions};
 
 #[test]
 fn a_question_is_one_user_event_line() {

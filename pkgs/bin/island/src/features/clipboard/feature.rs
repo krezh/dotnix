@@ -39,21 +39,7 @@ impl Feature for Clipboard {
 }
 
 impl Surface for Clipboard {
-    const GLYPHS: &'static [GlyphSpec] = &[
-        ("clipboard", &["clipboard"]),
-        ("clipboard-text", &["file-text"]),
-        ("clipboard-link", &["link"]),
-        ("clipboard-code", &["code"]),
-        ("clipboard-color", &["palette"]),
-        ("clipboard-image", &["image"]),
-        ("clipboard-files", &["folder"]),
-        ("clipboard-search", &["search"]),
-        ("clipboard-site", &["globe"]),
-        ("clipboard-paste", &["clipboard-paste"]),
-        ("clipboard-copy", &["copy"]),
-        ("clipboard-pin", &["pin"]),
-        ("clipboard-forget", &["trash-2"]),
-    ];
+    const GLYPHS: &'static [GlyphSpec] = super::details::GLYPHS;
 
     const PANEL: Option<&'static str> = Some("clipboard");
 

@@ -21,8 +21,6 @@ const CARD_FAR: f32 = 0.6;
 const CARD_FAR_SIGMA: f32 = 7.0;
 const CARD_FAR_DROP: f32 = 5.0;
 const CARD_NEAR: f32 = 0.67;
-/// How far a card's light reaches across and down.
-const GLOW_REACH: (f32, f32) = (250.0, 130.0);
 /// The light down what lies on glass of its own, at its top and its foot.
 const LIT_TOP: f32 = 0.075;
 const LIT_FOOT: f32 = 0.02;
@@ -48,16 +46,10 @@ pub enum Depth {
         edge: ([f32; 4], [f32; 4]),
         /// How strong its shadow is: none for one lying behind another.
         casts: f32,
-        /// Light in this color, premultiplied, from this far in from its left and top.
-        glow: Option<([f32; 4], (f32, f32))>,
     },
     /// What lies on a piece of glass of its own, which gives it its shape: only a light down it, and
     /// an edge in this color when it has one.
-    Lit {
-        edge: Option<[f32; 4]>,
-        /// As a card's.
-        glow: Option<([f32; 4], (f32, f32))>,
-    },
+    Lit { edge: Option<[f32; 4]> },
     /// Something small in a solid color, such as a check box, lit along its top.
     Bead,
 }
@@ -91,10 +83,8 @@ impl Depth {
                 NEAR_SIGMA,
                 1.0,
             )],
-            Self::Card {
-                glass, casts, glow, ..
-            } => {
-                let mut under = Vec::with_capacity(5);
+            Self::Card { glass, casts, .. } => {
+                let mut under = Vec::with_capacity(4);
                 if casts > 0.0 {
                     under.extend([
                         Sprite::drop_shadow(
@@ -118,20 +108,11 @@ impl Depth {
                     Sprite::shape(rect, [0.0; 4], radius, 2.0)
                         .carded(tinted(TINT, 0xff).map(|channel| channel * glass), false),
                 ]);
-                if let Some((color, at)) = glow {
-                    under.push(Sprite::wash_from(rect, color, radius, at, GLOW_REACH));
-                }
                 under
             }
-            Self::Lit { glow, .. } => {
+            Self::Lit { .. } => {
                 let light = tinted(TINT, 0xff).map(|channel| channel * LIT_TOP);
-                let mut under = vec![
-                    Sprite::shape(rect, light, radius, 2.0).fading_down(1.0 - LIT_FOOT / LIT_TOP),
-                ];
-                if let Some((color, at)) = glow {
-                    under.push(Sprite::wash_from(rect, color, radius, at, GLOW_REACH));
-                }
-                under
+                vec![Sprite::shape(rect, light, radius, 2.0).fading_down(1.0 - LIT_FOOT / LIT_TOP)]
             }
             Self::Bead => vec![Sprite::drop_shadow(
                 rect,
@@ -160,7 +141,7 @@ impl Depth {
                 }
                 over
             }
-            Self::Lit { edge, .. } => edge
+            Self::Lit { edge } => edge
                 .map(|edge| Sprite::ring(rect, edge, radius, 2.0))
                 .into_iter()
                 .collect(),

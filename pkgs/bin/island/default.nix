@@ -12,6 +12,7 @@ let
     root = ../.;
     fileset = lib.fileset.unions [
       (lib.fileset.fromSource (pkgs.craneLib.cleanCargoSource ./.))
+      ./src/features/ai/providers
       (pkgs.craneLib.fileset.commonCargoSources ../nix-changelog)
     ];
   };

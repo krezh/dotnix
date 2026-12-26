@@ -12,10 +12,7 @@ use super::{
     kept::Kept,
 };
 use crate::{
-    features::ai::{
-        providers,
-        settings::{AgySettings, ClaudeSettings},
-    },
+    features::ai::providers::{self, agy::settings::AgySettings, claude::settings::ClaudeSettings},
     launch::{self, Launch},
     paths, time,
 };
@@ -47,71 +44,11 @@ impl<'a> Programs<'a> {
     }
 }
 
-pub const MODELS: [Model; 9] = [
-    Model {
-        name: "Haiku",
-        alias: "haiku",
-        backend: Backend::Claude,
-        slug: "haiku",
-        efforts: 5,
-    },
-    Model {
-        name: "Sonnet",
-        alias: "sonnet",
-        backend: Backend::Claude,
-        slug: "sonnet",
-        efforts: 5,
-    },
-    Model {
-        name: "Opus",
-        alias: "opus",
-        backend: Backend::Claude,
-        slug: "opus",
-        efforts: 5,
-    },
-    Model {
-        name: "Hydrogen",
-        alias: "hydrogen",
-        backend: Backend::Agy,
-        slug: "gemini-4-hydrogen",
-        efforts: 4,
-    },
-    Model {
-        name: "Helium",
-        alias: "helium",
-        backend: Backend::Agy,
-        slug: "gemini-helium",
-        efforts: 4,
-    },
-    Model {
-        name: "Carbon",
-        alias: "carbon",
-        backend: Backend::Agy,
-        slug: "gemini-4-carbon",
-        efforts: 3,
-    },
-    Model {
-        name: "Neon",
-        alias: "neon",
-        backend: Backend::Agy,
-        slug: "gemini-4-neon",
-        efforts: 4,
-    },
-    Model {
-        name: "Sonnet 5.5",
-        alias: "agy-sonnet",
-        backend: Backend::Agy,
-        slug: "claude-sonnet-5-5",
-        efforts: 3,
-    },
-    Model {
-        name: "Opus 5.5",
-        alias: "agy-opus",
-        backend: Backend::Agy,
-        slug: "claude-opus-5-5",
-        efforts: 3,
-    },
-];
+pub static MODELS: std::sync::LazyLock<Vec<Model>> = std::sync::LazyLock::new(|| {
+    crate::features::ai::state::Source::ALL
+        .map(|source| source.info().models)
+        .concat()
+});
 
 /// Name and the level passed to `--effort` or appended to `agy` model slugs.
 pub const EFFORTS: [(&str, &str); 5] = [

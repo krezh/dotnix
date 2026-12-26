@@ -16,6 +16,7 @@ use crate::{
 
 pub trait Compositor: Send + Sync + Sized + 'static {
     const NAME: &'static str;
+    const DISPLAY_NAME: &'static str = Self::NAME;
 
     fn detect() -> bool;
 
@@ -104,7 +105,7 @@ pub trait Backend: Send + Sync {
     fn layers(&self) -> Result<Vec<Layer>, String>;
     fn exit(&self) -> Result<(), String>;
     fn window_changes(&self) -> Result<UnixStream, String>;
-    fn name(&self) -> &'static str;
+    fn display_name(&self) -> &'static str;
     fn keybinds(&self) -> Result<Vec<Keybind>, String>;
     fn run_keybind(&self, run: &str) -> Result<(), String>;
     fn power_screens(&self, on: bool) -> Result<(), String>;
@@ -159,8 +160,8 @@ impl<C: Compositor> Backend for C {
         Compositor::window_changes(self)
     }
 
-    fn name(&self) -> &'static str {
-        C::NAME
+    fn display_name(&self) -> &'static str {
+        C::DISPLAY_NAME
     }
 
     fn keybinds(&self) -> Result<Vec<Keybind>, String> {

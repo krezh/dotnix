@@ -1,4 +1,5 @@
-use super::{AgyPermissionMode, Settings, check};
+use super::{Settings, check};
+use crate::features::ai::providers::agy::settings::AgyPermissionMode;
 use crate::features::ai::state::Source;
 
 #[test]
@@ -31,8 +32,8 @@ fn defaults_keep_read_only_web_permissions() {
         ]
     );
 
-    assert_eq!(settings.omp.command, "omp");
-    assert!(settings.omp.disabled_limits.is_empty());
+    assert_eq!(settings.codex.command, "codex");
+    assert!(settings.codex.disabled_limits.is_empty());
 }
 
 #[test]
@@ -51,8 +52,9 @@ fn partial_provider_overrides_keep_other_defaults() {
         mode = "proceed-in-sandbox"
         ask = ["command(git push)"]
 
-        [omp.disabled_limits]
-        google-antigravity = ["3p-weekly:weekly"]
+        [codex]
+        command = "/run/current-system/sw/bin/codex"
+        disabled_limits = ["five_hour"]
         "#,
     )
     .unwrap();
@@ -63,8 +65,8 @@ fn partial_provider_overrides_keep_other_defaults() {
         ["WebSearch", "WebFetch", "AskUserQuestion"]
     );
     assert_eq!(settings.claude.permissions.deny, ["Bash(rm *)"]);
-    assert!(settings.is_limit_disabled(Source::Claude, "anthropic", "five_hour"));
-    assert!(!settings.is_limit_disabled(Source::Claude, "anthropic", "seven_day"));
+    assert!(settings.is_limit_disabled(Source::Claude, "five_hour"));
+    assert!(!settings.is_limit_disabled(Source::Claude, "seven_day"));
     assert_eq!(settings.agy.command, "/run/current-system/sw/bin/agy");
     assert_eq!(
         settings.agy.permissions.mode,
@@ -72,9 +74,10 @@ fn partial_provider_overrides_keep_other_defaults() {
     );
     assert_eq!(settings.agy.permissions.allow, ["read_url(*)"]);
     assert_eq!(settings.agy.permissions.ask, ["command(git push)"]);
-    assert!(settings.is_limit_disabled(Source::Agy, "google-antigravity", "3p-weekly"));
-    assert!(settings.is_limit_disabled(Source::Omp, "google-antigravity", "3p-weekly:weekly"));
-    assert!(!settings.is_limit_disabled(Source::Omp, "anthropic", "3p-weekly:weekly"));
+    assert!(settings.is_limit_disabled(Source::Agy, "3p-weekly"));
+    assert_eq!(settings.codex.command, "/run/current-system/sw/bin/codex");
+    assert!(settings.is_limit_disabled(Source::Codex, "five_hour"));
+    assert!(!settings.is_limit_disabled(Source::Codex, "seven_day"));
 }
 
 #[test]
@@ -93,8 +96,8 @@ fn rejects_invalid_agy_mode_empty_commands_and_empty_permission_entries() {
 command = " ""#,
         r#"[agy]
 command = """#,
-        r#"[omp]
-command = "  ""#,
+        r#"[codex]
+command = " ""#,
         r#"[claude.permissions]
 tools = [""]"#,
         r#"[claude.permissions]

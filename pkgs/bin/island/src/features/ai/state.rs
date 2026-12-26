@@ -4,27 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     chat::{Away, conversation::Chat},
+    providers::usage::history::Window,
     sessions::session::{Request, Session},
     settings::Mascot,
-    usage::history::Window,
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
-    Omp,
     Claude,
     Agy,
-}
-
-impl Source {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Omp => "omp",
-            Self::Claude => "Claude Code",
-            Self::Agy => "agy",
-        }
-    }
+    Codex,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]

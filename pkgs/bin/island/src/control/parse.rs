@@ -218,6 +218,26 @@ fn check_forms(
         ));
     };
     match (form.value, after) {
+        (Value::Arguments { positions, text }, args) => {
+            let missing = positions.iter().copied().chain(text).nth(args.len());
+            if let Some(field) = missing {
+                return Err(Mistake::new(
+                    Line::new()
+                        .push(Tone::Command, format!("{name} {word}"))
+                        .plain(format!(" needs <{field}>")),
+                )
+                .see_help(&help));
+            }
+            if text.is_none() && args.len() > positions.len() {
+                let (taken, extra) = rest.split_at(1 + positions.len());
+                return Err(too_much(
+                    command,
+                    format!("{name} {}", taken.join(" ")),
+                    extra,
+                ));
+            }
+            Ok(())
+        }
         (Value::Nothing | Value::MaybePercent, []) => Ok(()),
         (Value::Percent, []) => Err(Mistake::new(
             Line::new()

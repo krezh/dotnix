@@ -17,8 +17,8 @@ use serde_json::Value;
 use crate::{
     features::ai::{
         providers,
+        providers::{agy::settings::AgySettings, claude::settings::ClaudeSettings},
         sessions::session::Question,
-        settings::{AgySettings, ClaudeSettings},
         state::Source,
     },
     sync,
@@ -58,10 +58,7 @@ impl Backend {
     }
 
     fn program_name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Agy => "agy",
-        }
+        self.source().info().command
     }
 }
 

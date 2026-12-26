@@ -10,5 +10,6 @@
     {
       programs.claude-code.skills = sharedSkills;
       programs.antigravity-cli.skills = sharedSkills;
+      programs.codex.skills = sharedSkills;
     };
 }

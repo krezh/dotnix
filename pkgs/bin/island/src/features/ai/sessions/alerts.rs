@@ -4,8 +4,8 @@
 use crate::features::ai::{
     mascot::Feeling,
     providers::claude::hook::{Hook, Origin},
+    providers::usage::model::Notice,
     state::State,
-    usage::model::Notice,
 };
 use crate::markdown;
 

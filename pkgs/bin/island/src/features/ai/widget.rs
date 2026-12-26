@@ -4,11 +4,10 @@ use super::{
     Ai,
     chat::Away,
     mascot,
-    providers::logos,
+    providers::usage::format,
     sessions::session::Activity,
     settings::Display,
     state::{Provider, Severity, State},
-    usage::format,
     view::View,
 };
 use crate::{
@@ -112,16 +111,12 @@ pub(super) fn tooltip(ai: &Ai, state: &State) -> String {
 }
 
 fn account_icon(provider: &Provider, tint: u32, w: &WidgetCx<'_>) -> Part {
-    let key = format::glyph(provider);
-    let glyph = if key == "ai" {
-        None
-    } else {
-        w.glyph(key).or_else(|| logos::glyph(key))
-    };
-    match glyph {
-        Some(path) => Part::glyph(path, tint),
-        None => Part::plain(provider.name.chars().next().unwrap_or('A').to_string()),
-    }
+    let brand = provider.brand();
+    Part::glyph(
+        w.glyph(brand.glyph.0)
+            .unwrap_or_else(|| brand.logo.as_path()),
+        tint,
+    )
 }
 
 /// How many Claude Code requests wait on you, as a yellow count on a mark's corner; else a green

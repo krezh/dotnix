@@ -1,5 +1,6 @@
 mod class;
 mod commands;
+mod details;
 mod entry;
 mod feature;
 mod filter;

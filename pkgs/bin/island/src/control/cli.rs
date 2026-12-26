@@ -5,9 +5,28 @@ use crate::cli::{colour, print, print_error};
 
 const JSON: &str = "--json";
 
+/// A literal message can itself contain a word like --help or --json.
+fn options(args: Vec<String>) -> (Vec<String>, bool, bool) {
+    let mut json = false;
+    let mut help = false;
+    let mut words = Vec::new();
+    let mut args = args.into_iter();
+    for arg in args.by_ref() {
+        match arg.as_str() {
+            "--" => break,
+            JSON => json = true,
+            "-h" | "--help" => help = true,
+            _ => words.push(arg),
+        }
+    }
+    words.extend(args);
+    (words, json, help)
+}
+
 /// What the process exits with.
 pub fn run(args: Vec<String>) -> i32 {
-    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+    let (args, json, help) = options(args);
+    if help {
         let lines = match args.first().and_then(|word| spec::find(word)) {
             Some((_, command)) => help::command(command),
             None => help::overview(),
@@ -15,8 +34,6 @@ pub fn run(args: Vec<String>) -> i32 {
         print(&lines);
         return 0;
     }
-    let json = args.iter().any(|arg| arg == JSON);
-    let args: Vec<String> = args.into_iter().filter(|arg| arg != JSON).collect();
     if let Err(mistake) = parse(&args) {
         print_error(&mistake.lines());
         return 2;
@@ -44,3 +61,7 @@ pub fn run(args: Vec<String>) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "cli_test.rs"]
+mod tests;

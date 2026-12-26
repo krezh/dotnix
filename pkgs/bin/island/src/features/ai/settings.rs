@@ -1,5 +1,6 @@
-use std::collections::{HashMap, HashSet};
-
+use super::providers::{
+    agy::settings::AgySettings, claude::settings::ClaudeSettings, codex::settings::CodexSettings,
+};
 use serde::Deserialize;
 
 use super::{
@@ -40,155 +41,20 @@ pub(super) struct Settings {
     pub(super) chat: Chat,
     pub(in crate::features::ai) claude: ClaudeSettings,
     pub(in crate::features::ai) agy: AgySettings,
-    pub(in crate::features::ai) omp: OmpSettings,
+    pub(in crate::features::ai) codex: CodexSettings,
 }
 
 impl Settings {
     pub(in crate::features::ai) fn is_limit_disabled(
         &self,
         source: Source,
-        provider_id: &str,
         limit_id: &str,
     ) -> bool {
-        match source {
-            Source::Claude => self.claude.disabled_limits.contains(limit_id),
-            Source::Agy => self.agy.disabled_limits.contains(limit_id),
-            Source::Omp => self
-                .omp
-                .disabled_limits
-                .get(provider_id)
-                .is_some_and(|limits| limits.contains(limit_id)),
-        }
+        (source.info().settings)(self).1.contains(limit_id)
     }
 
     pub(in crate::features::ai) fn command(&self, source: Source) -> &str {
-        match source {
-            Source::Claude => &self.claude.command,
-            Source::Agy => &self.agy.command,
-            Source::Omp => &self.omp.command,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::features::ai) struct ClaudeSettings {
-    pub(in crate::features::ai) command: String,
-    pub(in crate::features::ai) disabled_limits: HashSet<String>,
-    pub(in crate::features::ai) permissions: ClaudePermissions,
-}
-
-impl Default for ClaudeSettings {
-    fn default() -> Self {
-        Self {
-            command: "claude".to_owned(),
-            disabled_limits: HashSet::new(),
-            permissions: ClaudePermissions::default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::features::ai) struct AgySettings {
-    pub(in crate::features::ai) command: String,
-    pub(in crate::features::ai) disabled_limits: HashSet<String>,
-    pub(in crate::features::ai) permissions: AgyPermissions,
-}
-
-impl Default for AgySettings {
-    fn default() -> Self {
-        Self {
-            command: "agy".to_owned(),
-            disabled_limits: HashSet::new(),
-            permissions: AgyPermissions::default(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::features::ai) struct OmpSettings {
-    pub(in crate::features::ai) command: String,
-    pub(in crate::features::ai) disabled_limits: HashMap<String, HashSet<String>>,
-}
-
-impl Default for OmpSettings {
-    fn default() -> Self {
-        Self {
-            command: "omp".to_owned(),
-            disabled_limits: HashMap::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::features::ai) struct ClaudePermissions {
-    pub(in crate::features::ai) tools: Vec<String>,
-    pub(in crate::features::ai) allow: Vec<String>,
-    pub(in crate::features::ai) deny: Vec<String>,
-}
-
-impl Default for ClaudePermissions {
-    fn default() -> Self {
-        Self {
-            tools: vec![
-                "WebSearch".to_owned(),
-                "WebFetch".to_owned(),
-                "AskUserQuestion".to_owned(),
-            ],
-            allow: vec!["WebSearch".to_owned(), "WebFetch".to_owned()],
-            deny: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub(in crate::features::ai) enum AgyPermissionMode {
-    #[default]
-    RequestReview,
-    ProceedInSandbox,
-    AlwaysProceed,
-    Strict,
-}
-
-impl AgyPermissionMode {
-    pub(in crate::features::ai) fn as_str(self) -> &'static str {
-        match self {
-            Self::RequestReview => "request-review",
-            Self::ProceedInSandbox => "proceed-in-sandbox",
-            Self::AlwaysProceed => "always-proceed",
-            Self::Strict => "strict",
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(default, deny_unknown_fields)]
-pub(in crate::features::ai) struct AgyPermissions {
-    pub(in crate::features::ai) mode: AgyPermissionMode,
-    pub(in crate::features::ai) allow: Vec<String>,
-    pub(in crate::features::ai) ask: Vec<String>,
-    pub(in crate::features::ai) deny: Vec<String>,
-}
-
-impl Default for AgyPermissions {
-    fn default() -> Self {
-        Self {
-            mode: AgyPermissionMode::RequestReview,
-            allow: vec!["read_url(*)".to_owned()],
-            ask: Vec::new(),
-            deny: vec![
-                "command(*)".to_owned(),
-                "write_file(*)".to_owned(),
-                "read_file(*)".to_owned(),
-                "mcp(*)".to_owned(),
-                "execute_url(*)".to_owned(),
-                "download_url(*)".to_owned(),
-            ],
-        }
+        (source.info().settings)(self).0
     }
 }
 
@@ -246,7 +112,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mascot: Mascot::Calm,
-            sources: vec![Source::Omp, Source::Claude, Source::Agy],
+            sources: Source::ALL.to_vec(),
             refresh_minutes: 5,
             widget: Widget::default(),
             alerts: Alerts::default(),
@@ -254,7 +120,7 @@ impl Default for Settings {
             chat: Chat::default(),
             claude: ClaudeSettings::default(),
             agy: AgySettings::default(),
-            omp: OmpSettings::default(),
+            codex: CodexSettings::default(),
         }
     }
 }
@@ -321,10 +187,12 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
         .iter()
         .find(|model| model.alias == settings.chat.model || model.slug == settings.chat.model)
     else {
-        return Err(
-            "chat.model must be haiku, sonnet, opus, hydrogen, helium, carbon, neon, agy-sonnet or agy-opus"
-                .to_owned(),
-        );
+        let choices = MODELS
+            .iter()
+            .map(|model| model.alias)
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("chat.model must be one of {choices}"));
     };
     let Some(effort) = EFFORTS
         .iter()
@@ -357,33 +225,16 @@ pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
     {
         return Err("each of chat.starters must have a nonempty label and fill".to_owned());
     }
-    for (name, command) in [
-        ("claude.command", &settings.claude.command),
-        ("agy.command", &settings.agy.command),
-        ("omp.command", &settings.omp.command),
-    ] {
-        if command.trim().is_empty() {
-            return Err(format!("{name} must not be empty"));
+    for source in Source::ALL {
+        if settings.command(source).trim().is_empty() {
+            return Err(format!(
+                "{}.command must not be empty",
+                source.info().command
+            ));
         }
     }
-    for (name, entries) in [
-        (
-            "claude.permissions.tools",
-            &settings.claude.permissions.tools,
-        ),
-        (
-            "claude.permissions.allow",
-            &settings.claude.permissions.allow,
-        ),
-        ("claude.permissions.deny", &settings.claude.permissions.deny),
-        ("agy.permissions.allow", &settings.agy.permissions.allow),
-        ("agy.permissions.ask", &settings.agy.permissions.ask),
-        ("agy.permissions.deny", &settings.agy.permissions.deny),
-    ] {
-        if entries.iter().any(|entry| entry.trim().is_empty()) {
-            return Err(format!("{name} entries must not be empty"));
-        }
-    }
+    settings.claude.permissions.check()?;
+    settings.agy.permissions.check()?;
     if !(5..=3600).contains(&settings.sessions.answer_seconds) {
         return Err("sessions.answer_seconds must be from 5 to 3600".to_owned());
     }

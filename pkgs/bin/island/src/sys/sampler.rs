@@ -6,19 +6,23 @@ use std::{
 };
 
 use super::{
-    sources::{
-        HISTORY, Mount, Probe, busy, cpu_ghz, cpu_model, discrete_gpu, drives, first_dir,
-        generation, gpu_name, hwmon_temp, mounts, os_name, parse_cpu_line, power_sources,
-        process_ticks, push, rate, read_disks, read_net, read_temp, read_text, read_u64, sensors,
-        statvfs, temp_input, uptime,
-    },
-    stats::{Gpu, Info, Partition, PowerSource, Process, Sensor, SysStats},
+    cpu::{self, cpu_ghz, cpu_model, update_cores},
+    disks::{Mount, drives, mounts, read_disks, statvfs},
+    gpu::{self, discrete_gpu, gpu_name},
+    memory,
+    network::read_net,
+    power::{self, power_sources, power_stats},
+    processes::process_ticks,
+    sensors::{Probe, first_dir, hwmon_temp, read_temp, sensors, temp_input},
+    sources::{HISTORY, generation, os_name, push, rate, read_text, uptime},
+    stats::{Gpu, Info, Partition, Process, Sensor, SysStats},
 };
 
 /// Clock ticks per second for /proc/<pid>/stat times; 100 on every Linux target island runs on.
 const TICKS: f64 = 100.0;
 
 const TOP_PROCESSES: usize = 5;
+
 /// Every process is read at most this often, rather than at each reading.
 const PROCESSES_EVERY: Duration = Duration::from_secs(3);
 const STORAGE_EVERY: Duration = Duration::from_secs(60);
@@ -83,30 +87,12 @@ impl Found {
             gpu,
         }
     }
-
-    /// A source for each power probe, keeping the history of one already known.
-    fn power_stats(&self, known: &mut Vec<PowerSource>) -> Vec<PowerSource> {
-        self.power
-            .iter()
-            .map(|probe| {
-                known
-                    .iter()
-                    .position(|source| source.label == probe.label)
-                    .map(|index| known.swap_remove(index))
-                    .unwrap_or_else(|| PowerSource {
-                        label: probe.label.clone(),
-                        watts: 0.0,
-                        history: Vec::with_capacity(HISTORY),
-                    })
-            })
-            .collect()
-    }
 }
 
 impl Default for Sampler {
     fn default() -> Self {
         let found = Found::look();
-        let power_stats = found.power_stats(&mut Vec::new());
+        let power_stats = power_stats(&found.power, &mut Vec::new());
         let Found {
             gpu,
             gpu_hwmon,
@@ -175,7 +161,7 @@ impl Sampler {
     /// renumbered; the histories of those still there are kept.
     pub(super) fn rediscover(&mut self) {
         let found = Found::look();
-        self.stats.power = found.power_stats(&mut self.stats.power);
+        self.stats.power = power_stats(&found.power, &mut self.stats.power);
         if found.disks != self.disks {
             self.prev_disk = None;
         }
@@ -277,12 +263,16 @@ impl Sampler {
     /// Point-in-time readings that have no history chart, taken only when the panel is open.
     pub(super) fn read_instant(&mut self) {
         if let Ok(stat) = fs::read_to_string("/proc/stat") {
-            self.update_cores(stat.lines().skip(1));
+            update_cores(&mut self.stats, &mut self.prev_cores, stat.lines().skip(1));
         }
         if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
-            self.update_mem(&meminfo, true);
+            memory::update(&mut self.stats, &meminfo, true);
         }
-        self.update_gpu_instant();
+        gpu::instant(
+            &mut self.stats,
+            self.gpu.as_deref(),
+            self.gpu_hwmon.as_deref(),
+        );
         self.update_load_and_uptime();
     }
 
@@ -297,136 +287,26 @@ impl Sampler {
         }
     }
 
-    fn update_cores<'a>(&mut self, lines: impl Iterator<Item = &'a str>) {
-        let cores: Vec<(u64, u64)> = lines
-            .take_while(|line| line.starts_with("cpu"))
-            .filter_map(parse_cpu_line)
-            .collect();
-        self.stats.cores.clear();
-        self.stats.cores.extend(
-            cores
-                .iter()
-                .zip(
-                    self.prev_cores
-                        .iter()
-                        .copied()
-                        .chain(std::iter::repeat((0, 0))),
-                )
-                .map(|(core, prev)| {
-                    if prev.1 == 0 {
-                        0.0
-                    } else {
-                        busy(*core, prev).unwrap_or(0.0)
-                    }
-                }),
-        );
-        self.prev_cores = cores;
-    }
-
-    fn update_mem(&mut self, meminfo: &str, watched: bool) {
-        let (mut mem_total, mut mem_avail, mut swap_total, mut swap_free) =
-            (None, None, None, None);
-        for line in meminfo.lines() {
-            let parse = |rest: &str| rest.split_whitespace().next()?.parse::<u64>().ok();
-            if let Some(rest) = line.strip_prefix("MemTotal:") {
-                mem_total = parse(rest);
-            } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                mem_avail = parse(rest);
-                if !watched && mem_total.is_some() {
-                    break;
-                }
-            } else if watched && let Some(rest) = line.strip_prefix("SwapTotal:") {
-                swap_total = parse(rest);
-            } else if watched && let Some(rest) = line.strip_prefix("SwapFree:") {
-                swap_free = parse(rest);
-            }
-            if mem_total.is_some()
-                && mem_avail.is_some()
-                && (!watched || (swap_total.is_some() && swap_free.is_some()))
-            {
-                break;
-            }
-        }
-        if let (Some(total), Some(available)) = (mem_total, mem_avail) {
-            self.stats.mem_total_kib = total;
-            self.stats.mem_used_kib = total.saturating_sub(available);
-        }
-        if let (Some(total), Some(free)) = (swap_total, swap_free) {
-            self.stats.swap_total_kib = total;
-            self.stats.swap_used_kib = total.saturating_sub(free);
-        }
-    }
-
-    fn update_gpu_instant(&mut self) {
-        let (Some(device), Some(gpu)) = (&self.gpu, &mut self.stats.gpu) else {
-            return;
-        };
-        gpu.vram_used = read_u64(&device.join("mem_info_vram_used")).unwrap_or(0);
-        gpu.vram_total = read_u64(&device.join("mem_info_vram_total")).unwrap_or(0);
-        gpu.fan_rpm = self
-            .gpu_hwmon
-            .as_deref()
-            .and_then(|dir| read_u64(&dir.join("fan1_input")))
-            .and_then(|rpm| u32::try_from(rpm).ok());
-    }
-
     /// Updates the history charts, and when `watched` also reads what only the open panel shows.
     pub fn sample(&mut self, watched: bool) {
         let now = Instant::now();
 
-        if let Ok(stat) = fs::read_to_string("/proc/stat") {
-            let mut lines = stat.lines();
-            if let Some(total) = lines.next().and_then(parse_cpu_line) {
-                if let Some(cpu) = self.prev_cpu.and_then(|prev| busy(total, prev)) {
-                    self.stats.cpu = cpu;
-                    push(&mut self.stats.cpu_history, cpu);
-                }
-                self.prev_cpu = Some(total);
-            }
-            if watched {
-                self.update_cores(lines);
-            }
-        }
-        self.stats.cpu_temp = self.cpu_temp.as_deref().and_then(read_temp);
-        if let Some(temp) = self.stats.cpu_temp {
-            push(&mut self.stats.cpu_temp_history, temp);
-        }
-
-        for (probe, source) in self.power.iter().zip(&mut self.stats.power) {
-            if let Some(microwatts) = read_u64(&probe.path) {
-                let watts = microwatts as f32 / 1_000_000.0;
-                source.watts = watts;
-                push(&mut source.history, watts);
-            }
-        }
-
-        if let (Some(device), Some(gpu)) = (&self.gpu, &mut self.stats.gpu) {
-            gpu.busy = read_u64(&device.join("gpu_busy_percent")).unwrap_or(0) as f32 / 100.0;
-            gpu.temp = self.gpu_temp.as_deref().and_then(read_temp);
-            gpu.power = self
-                .stats
-                .power
-                .iter()
-                .find(|source| source.label == "GPU")
-                .map(|source| source.watts);
-            push(&mut self.stats.gpu_history, gpu.busy);
-            if let Some(temp) = gpu.temp {
-                push(&mut self.stats.gpu_temp_history, temp);
-            }
-            if watched {
-                self.update_gpu_instant();
-            }
-        }
-
-        if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
-            self.update_mem(&meminfo, watched);
-        }
-        if self.stats.mem_total_kib > 0 {
-            push(
-                &mut self.stats.mem_history,
-                self.stats.mem_used_kib as f32 / self.stats.mem_total_kib as f32,
-            );
-        }
+        cpu::sample(
+            &mut self.stats,
+            &mut self.prev_cpu,
+            &mut self.prev_cores,
+            self.cpu_temp.as_deref(),
+            watched,
+        );
+        power::sample(&self.power, &mut self.stats.power);
+        gpu::sample(
+            &mut self.stats,
+            self.gpu.as_deref(),
+            self.gpu_hwmon.as_deref(),
+            self.gpu_temp.as_deref(),
+            watched,
+        );
+        memory::sample(&mut self.stats, watched);
 
         if let Some((rx, tx)) = read_net() {
             let sample = (rx, tx, now);

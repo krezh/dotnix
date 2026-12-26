@@ -9,7 +9,7 @@ mod runtime;
 mod sessions;
 mod settings;
 mod state;
-mod usage;
+
 mod view;
 mod widget;
 

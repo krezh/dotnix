@@ -116,20 +116,12 @@ impl Feature for Session {
         group: Group::System,
         takes: Takes::Forms {
             forms: &[
-                form("lock", Value::Nothing, "Lock the screen"),
-                form("logout", Value::Nothing, "Close every app, then log out"),
-                form("suspend", Value::Nothing, "Suspend to memory"),
-                form("hibernate", Value::Nothing, "Hibernate to disk"),
-                form(
-                    "reboot",
-                    Value::Nothing,
-                    "Close every app, then restart the computer",
-                ),
-                form(
-                    "shutdown",
-                    Value::Nothing,
-                    "Close every app, then shut the computer down",
-                ),
+                Action::Lock.form(),
+                Action::Logout.form(),
+                Action::Suspend.form(),
+                Action::Hibernate.form(),
+                Action::Reboot.form(),
+                Action::Shutdown.form(),
                 form(
                     "rehearse",
                     Value::Nothing,

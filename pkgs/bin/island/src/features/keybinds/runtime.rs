@@ -52,11 +52,11 @@ fn read_binds() -> State {
     match backend.keybinds() {
         Ok(binds) => State {
             entries: Arc::new(entry::entries(binds)),
-            source: Some(backend.name()),
+            source: Some(backend.display_name()),
             fault: None,
         },
         Err(error) => State {
-            source: Some(backend.name()),
+            source: Some(backend.display_name()),
             fault: Some(Fault::Unreadable(error)),
             ..State::default()
         },

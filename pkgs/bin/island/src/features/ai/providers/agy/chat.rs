@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::features::ai::{
     chat::converse::{CHAT_ENV, Streamed},
-    settings::AgyPermissions,
+    providers::agy::settings::AgyPermissions,
 };
 
 const WORDING_SETTINGS: &str = r#"{"toolPermission":"request-review","notifications":false,"permissions":{"deny":["command(*)","write_file(*)","read_file(*)","read_url(*)","execute_url(*)","download_url(*)","mcp(*)"]}}"#;

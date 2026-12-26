@@ -5,8 +5,8 @@ use super::{
     model_index,
 };
 use crate::features::ai::{
+    providers::{agy::settings::AgySettings, claude::settings::ClaudeSettings},
     sessions::session::Question,
-    settings::{AgySettings, ClaudeSettings},
 };
 
 fn asked(chat: &mut Chat, text: &str) {

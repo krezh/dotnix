@@ -44,6 +44,7 @@ pub struct Card {
 }
 
 impl Card {
+    #[cfg(test)]
     pub fn height(&self) -> f32 {
         card::height(
             self.lines.unwrap_or(1),

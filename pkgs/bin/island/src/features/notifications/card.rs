@@ -18,7 +18,7 @@ use super::{
 use crate::{
     components::measure::Measure,
     components::{
-        card::{self, Glow, Layer, Look as FrameLook},
+        card::{self, Layer, Look as FrameLook},
         empty::PANEL_W,
         item::{self, Item, Lead, Tint, Trail, TrailButton},
         pieces,
@@ -260,22 +260,12 @@ fn redacted(notification: &Notification) -> Notification {
 }
 
 /// How a card stands in its list.
+#[derive(Default)]
 struct Standing {
-    height: f32,
     /// Shows only its top, this tall.
     shown_height: Option<f32>,
     /// How far it is behind the front of its group.
     behind: f32,
-}
-
-impl Standing {
-    fn front(height: f32) -> Self {
-        Self {
-            height,
-            shown_height: None,
-            behind: 0.0,
-        }
-    }
 }
 
 fn message(kind: Kind, notification: &Notification, look: Look, standing: Standing) -> Block {
@@ -336,11 +326,6 @@ fn message(kind: Kind, notification: &Notification, look: Look, standing: Standi
         (None, None, Some(app)) => Mark::Picture(app.clone(), false),
         (None, None, None) => Mark::Letter(notification.app.clone().into(), tint),
     };
-    let glow = if notification.critical {
-        CRITICAL
-    } else {
-        mark.color().unwrap_or(tint)
-    };
     let mark = match look.corner {
         Some(glyph) => Mark::Marked(Box::new(mark), glyph, SAPPHIRE, 0.5),
         None => mark,
@@ -386,11 +371,6 @@ fn message(kind: Kind, notification: &Notification, look: Look, standing: Standi
                 .map_or_else(|| panel::on(|_| {}), |(_, handler)| handler.clone()),
         })
         .collect();
-    let foot = if buttons.is_empty() {
-        0.0
-    } else {
-        card::RAISED_GAP + CONTROL_H
-    };
     let mut blocks = vec![Block::Item(item, under)];
     if !buttons.is_empty() {
         blocks.push(Block::Buttons(ButtonRow {
@@ -412,11 +392,6 @@ fn message(kind: Kind, notification: &Notification, look: Look, standing: Standi
             behind: standing.behind,
             drawn_in: stack::drawn_in(standing.behind),
             faded: standing.behind * standing.behind,
-            glow: Some(Glow {
-                color: glow,
-                x: card::RAISED_PAD + ICON / 2.0,
-                y: (standing.height - foot) / 2.0,
-            }),
         }),
         on_click: Some(look.activate),
         on_hover: None,
@@ -533,7 +508,6 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
                 notification,
                 look,
                 Standing {
-                    height: row.height(),
                     shown_height,
                     behind,
                 },
@@ -606,7 +580,7 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
                     Kind::Earlier(session, id),
                     &kept.notification,
                     look,
-                    Standing::front(row.height()),
+                    Standing::default(),
                 )
             }
             (EarlierEntry::Card(_), None) => continue,
@@ -640,7 +614,7 @@ pub fn toast(shown: &Toast, look: Look) -> Block {
         Kind::Toast(shown.id),
         &shown.notification,
         look,
-        Standing::front(shown.height()),
+        Standing::default(),
     )
 }
 

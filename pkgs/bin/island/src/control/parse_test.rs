@@ -89,3 +89,44 @@ fn reload_takes_nothing() {
     let error = mistake("reload now");
     assert!(error.contains("Nothing goes after"), "{error}");
 }
+
+#[test]
+fn forms_require_each_position_and_only_accept_extra_words_for_text() {
+    use crate::control::{Command, Group, Takes, Value, form};
+
+    const COMMAND: Command = Command {
+        name: "test",
+        about: "",
+        group: Group::System,
+        takes: Takes::Forms {
+            forms: &[
+                form(
+                    "send",
+                    Value::Arguments {
+                        positions: &["to", "subject"],
+                        text: Some("body"),
+                    },
+                    "",
+                ),
+                form(
+                    "remove",
+                    Value::Arguments {
+                        positions: &["id"],
+                        text: None,
+                    },
+                    "",
+                ),
+            ],
+            bare: None,
+        },
+        examples: &[],
+    };
+    let check = |words: &[&str]| super::check(&COMMAND, words);
+    assert!(check(&["send", "A", "B", "two", "words"]).is_ok());
+    assert!(check(&["send", "A", "B", "two words"]).is_ok());
+    assert!(check(&["send", "A", "B"]).is_err());
+    assert!(check(&["send", "A"]).is_err());
+    assert!(check(&["remove"]).is_err());
+    assert!(check(&["remove", "3"]).is_ok());
+    assert!(check(&["remove", "3", "extra"]).is_err());
+}

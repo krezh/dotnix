@@ -143,3 +143,14 @@ fn source_links_point_at_the_indexed_revision() {
         Some("https://github.com/nix-community/home-manager/blob/master/modules/programs/git.nix")
     );
 }
+
+#[test]
+fn all_searches_the_union_of_the_named_scopes() {
+    let types = SearchScope::ALL
+        .into_iter()
+        .filter(|scope| *scope != SearchScope::All)
+        .flat_map(SearchScope::types)
+        .copied()
+        .collect::<Vec<_>>();
+    assert_eq!(types, SearchScope::All.types());
+}

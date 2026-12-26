@@ -53,10 +53,7 @@
               backend = "ssh";
               key = config.sops.secrets."ssh/privkey".path;
             };
-            fsmonitor = {
-              backend = "watchman";
-              watchman.register-snapshot-trigger = true;
-            };
+            fsmonitor.backend = "watchman";
             visualjj = {
               auto-describe = false;
               snapshot-workspaces = true;

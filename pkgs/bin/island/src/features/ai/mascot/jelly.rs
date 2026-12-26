@@ -4,9 +4,9 @@
 use super::body::{self, Activity, Mood};
 use crate::features::ai::{
     Ai,
+    providers::usage::overview,
     sessions::session::Activity as Work,
     state::{Source, State},
-    usage::overview,
     view::{Tab, View},
 };
 use crate::{
@@ -105,7 +105,7 @@ pub(in crate::features::ai) fn mood(state: &State, near: bool) -> Mood {
 }
 
 pub(in crate::features::ai) fn overline(sources: &[Source]) -> String {
-    let names: Vec<&str> = [Source::Claude, Source::Omp, Source::Agy]
+    let names: Vec<&str> = [Source::Claude, Source::Agy, Source::Codex]
         .into_iter()
         .filter(|source| sources.contains(source))
         .map(Source::name)

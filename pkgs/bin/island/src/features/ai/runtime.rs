@@ -21,6 +21,12 @@ use super::{
         converse::Streamed,
         wording,
     },
+    providers::usage::{
+        cache, format, history,
+        model::{Notice, Tracker},
+        notify::Posted,
+        told::Told,
+    },
     providers::{
         self, Failure,
         claude::hook::{self, Hook, server::Call},
@@ -32,12 +38,6 @@ use super::{
     },
     settings::Settings,
     state::{Provider, Source, SourceReport, State},
-    usage::{
-        cache, format, history,
-        model::{self, Notice, Tracker},
-        notify::Posted,
-        told::Told,
-    },
 };
 use crate::{
     features::{Current, Feed},
@@ -430,7 +430,7 @@ fn usage_changed(before: &Settings, after: &Settings) -> bool {
         || before.alerts != after.alerts
         || before.claude != after.claude
         || before.agy != after.agy
-        || before.omp != after.omp
+        || before.codex != after.codex
 }
 
 fn work(
@@ -587,7 +587,7 @@ fn work(
                         .filter(|(heard, _)| heard.elapsed() < CLAUDE_EVERY)
                         .map(|(_, reading)| reading.clone())
                         .collect();
-                    model::keep_live(report, &live);
+                    providers::claude::live::keep_live(report, &live);
                 }
                 match &result {
                     Ok(report) => {
@@ -662,8 +662,9 @@ fn work(
             }
             Ok(Message::Call(Call::Tell(Hook::Usage { from, readings }, _))) => {
                 let now = time::now_ms();
-                let readings = model::news(&mut claude_said, from.session, readings);
-                if let Some(report) = model::status_line(&state, &readings, now) {
+                let readings =
+                    providers::claude::live::news(&mut claude_said, from.session, readings);
+                if let Some(report) = providers::claude::live::status_line(&state, &readings, now) {
                     let claude_heard = Instant::now();
                     for reading in readings
                         .iter()
@@ -751,7 +752,7 @@ fn work(
         let claude_allowed = claude_wait.is_none_or(|until| instant >= until);
         // A reset that has passed leaves the last reading out of date, and the status line
         // repeats it until Claude Code asks again, so the usage API is asked for the new window.
-        let reset = model::passed_reset(&state, at)
+        let reset = providers::claude::live::passed_reset(&state, at)
             .filter(|reset| claude_reset.is_none_or(|asked| *reset > asked));
         let retry = claude_again.is_some_and(|again| instant >= again);
         if (reset.is_some() || retry) && claude_allowed {

@@ -7,49 +7,25 @@ pub(super) enum Filter {
     #[default]
     All,
     Pinned,
-    Text,
-    Links,
-    Code,
-    Colors,
-    Images,
-    Files,
+    Content(Class),
 }
 
-pub(super) const FILTERS: [Filter; 8] = [
-    Filter::All,
-    Filter::Pinned,
-    Filter::Text,
-    Filter::Links,
-    Filter::Code,
-    Filter::Colors,
-    Filter::Images,
-    Filter::Files,
-];
+pub(super) use super::details::FILTERS;
 
 impl Filter {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Filter::All => "All",
-            Filter::Pinned => "Pinned",
-            Filter::Text => "Text",
-            Filter::Links => "Links",
-            Filter::Code => "Code",
-            Filter::Colors => "Colors",
-            Filter::Images => "Images",
-            Filter::Files => "Files",
+            Self::All => "All",
+            Self::Pinned => "Pinned",
+            Self::Content(class) => class.details().tab,
         }
     }
 
     pub(super) fn admits(self, entry: &Entry) -> bool {
         match self {
-            Filter::All => true,
-            Filter::Pinned => entry.pinned,
-            Filter::Text => entry.class == Class::Text,
-            Filter::Links => entry.class == Class::Link,
-            Filter::Code => entry.class == Class::Code,
-            Filter::Colors => entry.class == Class::Color,
-            Filter::Images => entry.class == Class::Picture,
-            Filter::Files => entry.class == Class::Files,
+            Self::All => true,
+            Self::Pinned => entry.pinned,
+            Self::Content(class) => entry.class == class,
         }
     }
 
@@ -66,28 +42,14 @@ impl Filter {
                 "Nothing pinned yet",
                 "What you pin is kept here.",
             ),
-            Filter::Text => ("clipboard-text", "No text yet", "Text you copy shows here."),
-            Filter::Links => (
-                "clipboard-link",
-                "No links yet",
-                "Links you copy show here.",
-            ),
-            Filter::Code => ("clipboard-code", "No code yet", "Code you copy shows here."),
-            Filter::Colors => (
-                "clipboard-color",
-                "No colors yet",
-                "Colors you copy show here.",
-            ),
-            Filter::Images => (
-                "clipboard-image",
-                "No images yet",
-                "Images you copy show here.",
-            ),
-            Filter::Files => (
-                "clipboard-files",
-                "No files yet",
-                "Files you copy show here.",
-            ),
+            Self::Content(class) => {
+                let details = class.details();
+                (details.glyph.0, details.empty.0, details.empty.1)
+            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "filter_test.rs"]
+mod tests;

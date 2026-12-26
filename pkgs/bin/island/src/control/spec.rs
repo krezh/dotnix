@@ -33,6 +33,11 @@ pub enum Value {
     Percent,
     /// A percentage that may be left out.
     MaybePercent,
+    /// One word per named position, then one or more words if a text field is named.
+    Arguments {
+        positions: &'static [&'static str],
+        text: Option<&'static str>,
+    },
 }
 
 /// One word a command takes, such as `up` in `volume up`.

@@ -77,7 +77,6 @@
               ];
               center = [ "workspaces" ];
               end = [
-                "krezh/omp-usage:bar"
                 "krezh/zowie-battery:bar"
                 "krezh/headsetcontrol:bar"
                 "audio_visualizer"
@@ -136,7 +135,6 @@
           };
           plugins = {
             enabled = [
-              "krezh/omp-usage"
               "krezh/zowie-battery"
               "krezh/headsetcontrol"
             ];
@@ -273,7 +271,6 @@
       };
 
       xdg.dataFile = {
-        "noctalia/plugins/omp-usage".source = "${pkgs.noctalia-plugin-omp-usage}/omp-usage";
         "noctalia/plugins/zowie-battery".source = "${pkgs.noctalia-plugin-zowie-battery}/zowie-battery";
         "noctalia/plugins/headsetcontrol".source = "${pkgs.noctalia-plugin-headsetcontrol}/headsetcontrol";
       };

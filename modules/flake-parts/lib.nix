@@ -12,6 +12,7 @@
         system ? throw "Host ${name} is missing a system type. Requires something like \"system = \"x86_64-linux\";\"",
         stateVersion ? null,
         ci ? true,
+        description ? "",
       }:
       {
         ${name} =
@@ -29,7 +30,7 @@
             ++ lib.optional (stateVersion != null) { system.stateVersion = stateVersion; };
           })
           // {
-            inherit ci;
+            inherit ci description;
           };
       };
     mkImage =

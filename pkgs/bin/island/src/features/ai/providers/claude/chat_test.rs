@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::{Streamed, answer, asks, command, parse, project_folder, question};
-use crate::features::ai::{chat::converse::Which, settings::ClaudePermissions};
+use crate::features::ai::{chat::converse::Which, providers::claude::settings::ClaudePermissions};
 
 #[test]
 fn a_question_is_one_user_message_line() {

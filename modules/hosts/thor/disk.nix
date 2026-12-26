@@ -7,7 +7,7 @@
 
     disko.devices.disk = {
       main = {
-        device = "/dev/nvme0n1";
+        device = "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5GXNF0R784622F";
         type = "disk";
         content = {
           type = "gpt";
@@ -51,7 +51,7 @@
         };
       };
       secondary = {
-        device = "/dev/nvme1n1";
+        device = "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5GXNF0R820869P";
         type = "disk";
         content = {
           type = "gpt";

@@ -59,17 +59,6 @@ pub struct Layer {
     pub drawn_in: f32,
     /// How far what it holds has faded, 0 to 1.
     pub faded: f32,
-    pub glow: Option<Glow>,
-}
-
-/// Light on a surface round the middle of a mark on it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glow {
-    pub color: u32,
-    /// How far in from the left the mark's middle is.
-    pub x: f32,
-    /// How far down it is.
-    pub y: f32,
 }
 
 pub struct FrameView {

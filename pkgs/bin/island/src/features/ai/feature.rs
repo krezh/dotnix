@@ -83,15 +83,10 @@ impl Surface for Ai {
 
     const GLYPHS: &'static [GlyphSpec] = &[
         ("ai", &["sparkles"]),
-        ("ai-claude", &["claude-symbolic", "claude"]),
+        super::providers::claude::INFO.glyph,
         ("notice-ai", &["sparkles"]),
-        ("ai-openai", &["openai-symbolic", "openai", "chatgpt"]),
-        ("ai-antigravity", &["antigravity-symbolic", "antigravity"]),
-        ("ai-google", &["google-gemini-symbolic", "google-gemini"]),
-        (
-            "ai-github",
-            &["github-copilot-symbolic", "github-copilot", "copilot"],
-        ),
+        super::providers::codex::INFO.glyph,
+        super::providers::agy::INFO.glyph,
         ("ai-send", &["arrow-up"]),
         ("ai-command", &["square-terminal", "terminal"]),
         ("ai-jq", &["braces"]),

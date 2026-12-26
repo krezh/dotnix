@@ -277,9 +277,9 @@
         "shutdown"
       ];
       aiSources = [
-        "omp"
         "claude"
         "agy"
+        "codex"
       ];
       whichKeyEntry = lib.types.submodule {
         options = {
@@ -533,9 +533,9 @@
                   ;
               };
             };
-            omp = {
-              inherit (cfg.features.ai.omp) command;
-              disabled_limits = cfg.features.ai.omp.disabledLimits;
+            codex = {
+              inherit (cfg.features.ai.codex) command;
+              disabled_limits = cfg.features.ai.codex.disabledLimits;
             };
           };
           session = {
@@ -1047,7 +1047,8 @@
                 reset credits are hidden, along with harnesses that have no visible accounts;
                 accounts that do not expose usage are omitted, not treated as refresh errors.
                 Actual refresh and credential failures remain available as diagnostics.
-                omp runs `omp usage --json` from PATH; agy runs `agy usage --json` from PATH;
+                agy runs `agy usage --json` from PATH;
+                codex queries `codex app-server --listen stdio://` for ChatGPT subscription quotas;
                 claude reads Claude Code's existing
                 OAuth login without renewing or modifying it. Successful Claude reports are
                 saved per account and organization in Island's encrypted database, without
@@ -1254,23 +1255,19 @@
                 };
               };
             };
-            omp = {
+            codex = {
               command = lib.mkOption {
                 type = lib.types.str;
-                default = "omp";
-                description = "omp command used for usage collection, by name on the PATH or as a full path.";
+                default =
+                  if config.programs.codex.enable or false then lib.getExe config.programs.codex.package else "codex";
+                defaultText = lib.literalExpression ''lib.getExe config.programs.codex.package, or "codex" without programs.codex'';
+                description = "Codex CLI command used for usage collection, by name on the PATH or as a full path.";
               };
               disabledLimits = lib.mkOption {
-                type = lib.types.attrsOf (lib.types.listOf lib.types.str);
-                default = { };
-                example = {
-                  google-antigravity = [ "3p-weekly:weekly" ];
-                };
-                description = ''
-                  Quota IDs excluded from the overview, widget, tooltip and notifications, keyed by
-                  provider ID. Shared quota pools use their scope.sharedGroup ID; other quotas use
-                  their limit ID from `omp usage --json`.
-                '';
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                example = [ "five_hour" ];
+                description = "Codex quota window IDs (such as `five_hour`, `seven_day`, or `<limit_id>:five_hour`) excluded from the overview, widget, tooltip and notifications.";
               };
             };
           };

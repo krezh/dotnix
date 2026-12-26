@@ -186,9 +186,6 @@ pub fn layer_card(behind: f32, urgent: bool) -> LayerCard {
     }
 }
 
-/// How strong the light round a layered card's mark is, and an urgent one's.
-pub const CARD_GLOW: f32 = 0.15;
-pub const URGENT_GLOW: f32 = 0.2;
 /// The crust under a card's glass, and the even shadow it casts.
 pub const CARD_UNDER_ALPHA: u8 = 0x33;
 pub const CARD_SHADOW_ALPHA: u8 = 0x66;

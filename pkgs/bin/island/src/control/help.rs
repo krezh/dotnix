@@ -11,6 +11,16 @@ fn value(value: Value) -> Line {
         Value::Nothing => Line::new(),
         Value::Percent => Line::new().plain(" ").push(Tone::Value, "<percent>"),
         Value::MaybePercent => optional("percent"),
+        Value::Arguments { positions, text } => {
+            let mut line = Line::new();
+            for name in positions {
+                line = line.plain(" ").push(Tone::Value, format!("<{name}>"));
+            }
+            if let Some(name) = text {
+                line = line.plain(" ").push(Tone::Value, format!("<{name}…>"));
+            }
+            line
+        }
     }
 }
 
@@ -274,6 +284,16 @@ pub fn command(command: &Command) -> Vec<Line> {
                     .append(about),
             );
         }
+    }
+    if let Takes::Forms { forms, .. } | Takes::Aimed { forms, .. } = &command.takes
+        && forms
+            .iter()
+            .any(|form| matches!(form.value, Value::Arguments { text: Some(_), .. }))
+    {
+        lines.push(Line::new());
+        lines.push(under(
+            "Use -- before text that contains options like --help or --json.",
+        ));
     }
     if !command.examples.is_empty() {
         lines.push(Line::new());

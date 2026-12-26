@@ -70,9 +70,10 @@ Always format through `units.rs`, so a value reads the same everywhere.
   critical one keeps its red edge.
 - A notification card (`Look::Layered`) is the same glass, lit more from above: its clear edge fades
   down it, over a deeper shadow, so it stands off the panel. What it lies over is hidden there
-  (`Place::covers`), so nothing shows through it. A soft light in its mark's main color spreads from behind the mark;
-  a critical one's light and edge are `CRITICAL`. Its title is `TEXT`, and what is over and under it
-  `SUBTEXT0`. The edges of those folded behind it are flat, their glass each a little fainter.
+  (`Place::covers`), so nothing shows through it. No color lies behind its words: its mark alone
+  carries its app's, and a critical one's edge is `CRITICAL`. Its title is `TEXT`, and what is over
+  and under it `SUBTEXT0`. The edges of those folded behind it are flat, their glass each a little
+  fainter.
 - A control at rest (a button, a dropdown chip, a stepper, a tile's glyph square) is nearly clear
   glass on a thin crust layer, so it reads over a light wallpaper: its rim and the light along its
   top carry it, raised off what it sits on by a small shadow of its own (`Rest::Raised`). Active or

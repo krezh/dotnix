@@ -21,6 +21,7 @@ pub mod notice;
 pub mod notifications;
 pub mod osd;
 pub mod power;
+pub mod reminders;
 pub mod session;
 pub mod switcher;
 pub mod system;

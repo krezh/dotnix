@@ -5,10 +5,9 @@ use serde_json::Value;
 use super::session::{Answer, Ask, LineKind, LiveLine, Request};
 use crate::features::ai::{
     Ai, mascot,
-    providers::harness,
+    providers::usage::format,
     questions::{self, Asker, Form},
     state::{Hold, Source},
-    usage::format,
     view::View,
 };
 use crate::{
@@ -250,7 +249,7 @@ fn item_for(request: &Request, at: &str, step: usize, view: &View) -> Item {
     let top = pose.is_some();
     let tint = pose.is_none().then_some(PEACH);
     let mark = pose.map_or_else(
-        || Mark::Glyph(harness::glyph(Source::Claude).to_path_buf(), PEACH),
+        || Mark::Glyph(Source::Claude.info().logo.to_path_buf(), PEACH),
         mascot::mark,
     );
     Item {

@@ -14,6 +14,12 @@ pub enum SearchScope {
     HomeManagerOptions,
 }
 
+struct ScopeDetails {
+    label: &'static str,
+    prefixes: &'static [&'static str],
+    types: &'static [&'static str],
+}
+
 impl SearchScope {
     pub const ALL: [Self; 4] = [
         Self::All,
@@ -22,12 +28,39 @@ impl SearchScope {
         Self::HomeManagerOptions,
     ];
 
+    pub const fn label(self) -> &'static str {
+        self.details().label
+    }
+
     pub fn types(self) -> &'static [&'static str] {
+        self.details().types
+    }
+
+    const fn details(self) -> ScopeDetails {
+        const PACKAGE: &str = "package";
+        const NIXOS: &str = "option";
+        const HOME_MANAGER: &str = "home-manager-option";
         match self {
-            Self::All => &["package", "option", "home-manager-option"],
-            Self::Packages => &["package"],
-            Self::NixOsOptions => &["option"],
-            Self::HomeManagerOptions => &["home-manager-option"],
+            Self::All => ScopeDetails {
+                label: "All",
+                prefixes: &[],
+                types: &[PACKAGE, NIXOS, HOME_MANAGER],
+            },
+            Self::Packages => ScopeDetails {
+                label: "Packages",
+                prefixes: &["p:", "pkg:"],
+                types: &[PACKAGE],
+            },
+            Self::NixOsOptions => ScopeDetails {
+                label: "NixOS",
+                prefixes: &["o:", "nixos:"],
+                types: &[NIXOS],
+            },
+            Self::HomeManagerOptions => ScopeDetails {
+                label: "Home Manager",
+                prefixes: &["hm:", "home:"],
+                types: &[HOME_MANAGER],
+            },
         }
     }
 
@@ -38,21 +71,15 @@ impl SearchScope {
 
 /// Splits a leading scope prefix (`p:`, `o:`, `hm:` and their long forms) off the typed text.
 pub fn scoped_query(text: &str) -> (Option<SearchScope>, &str) {
-    const PREFIXES: [(&str, SearchScope); 6] = [
-        ("p:", SearchScope::Packages),
-        ("pkg:", SearchScope::Packages),
-        ("o:", SearchScope::NixOsOptions),
-        ("nixos:", SearchScope::NixOsOptions),
-        ("hm:", SearchScope::HomeManagerOptions),
-        ("home:", SearchScope::HomeManagerOptions),
-    ];
     let trimmed = text.trim_start();
-    for (prefix, scope) in PREFIXES {
-        if trimmed
-            .get(..prefix.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-        {
-            return (Some(scope), trimmed[prefix.len()..].trim_start());
+    for scope in SearchScope::ALL {
+        for prefix in scope.details().prefixes {
+            if trimmed
+                .get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            {
+                return (Some(scope), trimmed[prefix.len()..].trim_start());
+            }
         }
     }
     (None, text)

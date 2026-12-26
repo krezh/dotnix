@@ -257,9 +257,7 @@ fn clearing_closes_down_to_the_empty_state_as_the_cards_go() {
         for frame in 0..=120 {
             let visible = layout(&rows).visible.unwrap();
             assert!(
-                visible <= before + 0.01
-                    && before - visible < 80.0
-                    && visible >= empty_height,
+                visible <= before + 0.01 && before - visible < 80.0 && visible >= empty_height,
                 "frame {frame} goes from {before} to {visible}"
             );
             before = visible;

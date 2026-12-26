@@ -5,7 +5,15 @@ use serde_json::Value;
 use crate::search::flow::{Local, Search, local_key};
 use crate::search::model::{PAGE_SIZE, RESULT_WINDOW, SearchResultItem, SearchScope};
 
-pub const SCOPES: [&str; 4] = ["All", "Packages", "NixOS", "Home Manager"];
+pub const SCOPES: [&str; SearchScope::ALL.len()] = {
+    let mut labels = [""; SearchScope::ALL.len()];
+    let mut index = 0;
+    while index < labels.len() {
+        labels[index] = SearchScope::ALL[index].label();
+        index += 1;
+    }
+    labels
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -273,11 +281,11 @@ fn detail(screen: &Search, item: &SearchResultItem, revision: Option<&str>) -> D
 
 pub fn view(screen: &Search) -> SearchView {
     let scopes = SCOPES
-        .iter()
+        .into_iter()
         .zip(screen.queue.counts)
         .map(|(name, count)| {
             count.map_or_else(
-                || (*name).to_owned(),
+                || name.to_owned(),
                 |count| format!("{name} · {}", compact_count(count)),
             )
         })

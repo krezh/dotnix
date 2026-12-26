@@ -11,7 +11,6 @@ use super::{
 };
 use crate::features::ai::{
     Ai, keys,
-    providers::harness,
     questions::{self, Asker, Form},
     state::{self, State},
     view::View,
@@ -30,7 +29,7 @@ use crate::{
         Dropdown, Entry, IconButton, InputView, Item, Lead, Mark, Piece, SharedString, Source,
         Table, TableRow, Text, TextStyle, Tone, Transcript, Turn, Width, on,
     },
-    theme::{BLUE, OVERLAY1, OVERLAY2, PEACH, RED, SUBTEXT0, TEAL, TEXT, YELLOW},
+    theme::{OVERLAY1, OVERLAY2, RED, SUBTEXT0, TEAL, TEXT, YELLOW},
     ui::TEXT_SIZE,
     units::plural,
 };
@@ -521,10 +520,8 @@ fn offer_row(index: usize, offer: &Offer, worded: Option<&String>, p: &PanelCx<'
 }
 
 fn backend_look(backend: Backend) -> (state::Source, u32, &'static str) {
-    match backend {
-        Backend::Claude => (state::Source::Claude, PEACH, "Claude"),
-        Backend::Agy => (state::Source::Agy, BLUE, "Antigravity"),
-    }
+    let source = backend.source();
+    (source, source.info().color, source.info().brand)
 }
 
 /// What an empty chat shows: the mark, what it is for, what is going on as questions to ask,
@@ -592,7 +589,7 @@ fn welcome(ai: &Ai, chat: &Chat, view: &View, p: &PanelCx<'_>) -> Vec<Block> {
         Item {
             id: "ai-chat-welcome".into(),
             lead: Some(Lead {
-                mark: Some(Mark::Glyph(harness::glyph(source).to_path_buf(), tint)),
+                mark: Some(Mark::Glyph(source.info().logo.to_path_buf(), tint)),
                 tint: Some(tint),
                 size: Some(LEAD),
                 top: true,
@@ -631,7 +628,7 @@ pub(in crate::features::ai) fn picks(state: &State, view: &View, p: &PanelCx<'_>
             .iter()
             .map(|model| Choice {
                 label: model.name.into(),
-                glyph: Some(harness::glyph(model.backend.source()).to_path_buf()),
+                glyph: Some(model.backend.source().info().logo.to_path_buf()),
                 detail: Some(model.backend.source().name().into()),
                 swatch: None,
             })
@@ -693,7 +690,7 @@ pub(in crate::features::ai) fn panel(
         let (source, tint, _) = backend_look(transcript_backend);
         let mut blocks = vec![Block::Transcript(Transcript {
             turns: turns(chat, view, p),
-            glyph: Some(harness::glyph(source).to_path_buf()),
+            glyph: Some(source.info().logo.to_path_buf()),
             color: tint,
             appear_from: view.seen_lines,
             faded_from: view.editing,

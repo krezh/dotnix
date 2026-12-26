@@ -24,7 +24,7 @@ pub struct Queue {
     pub closed: bool,
     pub cache: VecDeque<CachedPage>,
     /// Each category's total for the current query, by `SearchScope::index`.
-    pub counts: [Option<usize>; 4],
+    pub counts: [Option<usize>; SearchScope::ALL.len()],
 }
 
 pub type SearchPages = Vec<(SearchScope, SearchResults)>;
@@ -43,7 +43,7 @@ impl Default for Queue {
             running: false,
             closed: false,
             cache: VecDeque::new(),
-            counts: [None; 4],
+            counts: [None; SearchScope::ALL.len()],
         }
     }
 }
@@ -52,7 +52,7 @@ impl Queue {
     pub fn replace(&mut self, query: String, scope: SearchScope, offset: usize, ready: bool) {
         if query != self.current.query {
             self.cache.clear();
-            self.counts = [None; 4];
+            self.counts = [None; SearchScope::ALL.len()];
         }
         self.current = SearchRequest {
             generation: self.current.generation.wrapping_add(1),
@@ -154,6 +154,6 @@ impl Queue {
         self.closed = true;
         self.pending = None;
         self.cache.clear();
-        self.counts = [None; 4];
+        self.counts = [None; SearchScope::ALL.len()];
     }
 }

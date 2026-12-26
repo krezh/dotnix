@@ -3,9 +3,9 @@ use std::time::Duration;
 use super::{
     Ai, chat,
     mascot::jelly,
+    providers::usage::{format, overview},
     sessions::asking,
     state::State,
-    usage::{format, overview},
     view::{Tab, View},
 };
 use crate::{

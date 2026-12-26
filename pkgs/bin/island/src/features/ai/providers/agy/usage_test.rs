@@ -2,9 +2,9 @@ use serde_json::json;
 
 use super::*;
 use crate::features::ai::{
+    providers::usage::model::Tracker,
     settings::Settings,
     state::{Severity, State},
-    usage::model::Tracker,
 };
 
 fn usage_payload(groups: Value) -> Value {

@@ -1024,20 +1024,6 @@ impl Sprite {
         }
     }
 
-    /// As [`Self::wash`], lit evenly from `at` in from its left and top, `reach` across and down.
-    pub fn wash_from(
-        rect: [f32; 4],
-        color: [f32; 4],
-        radius: f32,
-        at: (f32, f32),
-        reach: (f32, f32),
-    ) -> Self {
-        Self {
-            uv: [at.0, at.1, reach.0, reach.1],
-            ..Self::wash(rect, color, radius)
-        }
-    }
-
     /// Round `rect`'s middle, `stroke` thick, from the share `from` of the way round from the top,
     /// clockwise, to `to`, with round ends.
     pub fn arc(rect: [f32; 4], stroke: f32, from: f32, to: f32, color: [f32; 4]) -> Self {

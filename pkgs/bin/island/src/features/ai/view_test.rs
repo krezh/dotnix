@@ -72,23 +72,23 @@ fn picking_a_tab_slides_there_and_turns_back_from_where_it_is() {
 #[test]
 fn refresh_changes_values_without_moving_open_tiles() {
     let initial = state(vec![
-        provider(Source::Omp, "one", 20.0),
-        provider(Source::Omp, "two", 10.0),
+        provider(Source::Agy, "one", 20.0),
+        provider(Source::Agy, "two", 10.0),
     ]);
     let mut view = View::default();
     view.sync(&initial, false);
     view.sync(&initial, true);
 
     let updated = state(vec![
-        provider(Source::Omp, "two", 90.0),
-        provider(Source::Omp, "one", 25.0),
+        provider(Source::Agy, "two", 90.0),
+        provider(Source::Agy, "one", 25.0),
     ]);
     view.sync(&updated, true);
     assert_eq!(
         order(&view, &updated),
         [
-            (Source::Omp, "one".to_owned()),
-            (Source::Omp, "two".to_owned())
+            (Source::Agy, "one".to_owned()),
+            (Source::Agy, "two".to_owned())
         ]
     );
 }
@@ -96,22 +96,22 @@ fn refresh_changes_values_without_moving_open_tiles() {
 #[test]
 fn removed_accounts_go_and_new_accounts_append() {
     let initial = state(vec![
-        provider(Source::Omp, "one", 10.0),
-        provider(Source::Omp, "two", 20.0),
+        provider(Source::Agy, "one", 10.0),
+        provider(Source::Agy, "two", 20.0),
     ]);
     let mut view = View::default();
     view.sync(&initial, true);
 
     let updated = state(vec![
-        provider(Source::Omp, "new", 100.0),
-        provider(Source::Omp, "two", 20.0),
+        provider(Source::Agy, "new", 100.0),
+        provider(Source::Agy, "two", 20.0),
     ]);
     view.sync(&updated, true);
     assert_eq!(
         order(&view, &updated),
         [
-            (Source::Omp, "two".to_owned()),
-            (Source::Omp, "new".to_owned())
+            (Source::Agy, "two".to_owned()),
+            (Source::Agy, "new".to_owned())
         ]
     );
 }
@@ -119,7 +119,7 @@ fn removed_accounts_go_and_new_accounts_append() {
 #[test]
 fn matching_account_ids_from_different_clients_stay_apart() {
     let initial = state(vec![
-        provider(Source::Omp, "same", 10.0),
+        provider(Source::Agy, "same", 10.0),
         provider(Source::Claude, "same", 90.0),
     ]);
     assert_ne!(
@@ -131,24 +131,24 @@ fn matching_account_ids_from_different_clients_stay_apart() {
 #[test]
 fn next_open_uses_current_urgency_order() {
     let initial = state(vec![
-        provider(Source::Omp, "one", 90.0),
-        provider(Source::Omp, "two", 10.0),
+        provider(Source::Agy, "one", 90.0),
+        provider(Source::Agy, "two", 10.0),
     ]);
     let mut view = View::default();
     view.sync(&initial, true);
     view.panel_closed();
 
     let updated = state(vec![
-        provider(Source::Omp, "two", 100.0),
-        provider(Source::Omp, "one", 0.0),
+        provider(Source::Agy, "two", 100.0),
+        provider(Source::Agy, "one", 0.0),
     ]);
     view.sync(&updated, false);
     view.sync(&updated, true);
     assert_eq!(
         order(&view, &updated),
         [
-            (Source::Omp, "two".to_owned()),
-            (Source::Omp, "one".to_owned())
+            (Source::Agy, "two".to_owned()),
+            (Source::Agy, "one".to_owned())
         ]
     );
 }
@@ -157,16 +157,16 @@ fn next_open_uses_current_urgency_order() {
 fn empty_accounts_are_hidden_but_zero_usage_and_saved_credits_remain_visible() {
     let mut empty = provider(Source::Claude, "empty", 0.0);
     empty.limits.clear();
-    let mut unused_credits = provider(Source::Omp, "unused-credits", 0.0);
+    let mut unused_credits = provider(Source::Agy, "unused-credits", 0.0);
     unused_credits.limits.clear();
     unused_credits.credits = Some(Credits {
         count: 0,
         expires_at: Some(5000),
         next: None,
     });
-    let mut zero_usage = provider(Source::Omp, "zero", 0.0);
+    let mut zero_usage = provider(Source::Agy, "zero", 0.0);
     zero_usage.freshness = Freshness::Stale;
-    let mut credits = provider(Source::Omp, "credits", 0.0);
+    let mut credits = provider(Source::Agy, "credits", 0.0);
     credits.limits.clear();
     credits.credits = Some(Credits {
         count: 2,
@@ -180,8 +180,8 @@ fn empty_accounts_are_hidden_but_zero_usage_and_saved_credits_remain_visible() {
     assert_eq!(
         order(&view, &report),
         [
-            (Source::Omp, "zero".to_owned()),
-            (Source::Omp, "credits".to_owned())
+            (Source::Agy, "zero".to_owned()),
+            (Source::Agy, "credits".to_owned())
         ]
     );
 }
@@ -189,8 +189,8 @@ fn empty_accounts_are_hidden_but_zero_usage_and_saved_credits_remain_visible() {
 #[test]
 fn an_account_becoming_empty_returns_at_the_end_when_populated() {
     let initial = state(vec![
-        provider(Source::Omp, "one", 30.0),
-        provider(Source::Omp, "two", 10.0),
+        provider(Source::Agy, "one", 30.0),
+        provider(Source::Agy, "two", 10.0),
     ]);
     let mut view = View::default();
     view.sync(&initial, true);
@@ -198,25 +198,25 @@ fn an_account_becoming_empty_returns_at_the_end_when_populated() {
     empty.limits.clear();
     let updated = state(vec![empty, initial.providers[1].clone()]);
     view.sync(&updated, true);
-    assert_eq!(order(&view, &updated), [(Source::Omp, "two".to_owned())]);
+    assert_eq!(order(&view, &updated), [(Source::Agy, "two".to_owned())]);
 
     let restored = state(vec![
-        provider(Source::Omp, "one", 60.0),
-        provider(Source::Omp, "two", 10.0),
+        provider(Source::Agy, "one", 60.0),
+        provider(Source::Agy, "two", 10.0),
     ]);
     view.sync(&restored, true);
     assert_eq!(
         order(&view, &restored),
         [
-            (Source::Omp, "two".to_owned()),
-            (Source::Omp, "one".to_owned())
+            (Source::Agy, "two".to_owned()),
+            (Source::Agy, "one".to_owned())
         ]
     );
 }
 
 #[test]
 fn unverified_badges_preserve_usage_instead_of_counting_down_to_reset() {
-    use crate::features::ai::usage::format;
+    use crate::features::ai::providers::usage::format;
 
     let mut account = provider(Source::Claude, "cached", 87.0);
     let limit = &mut account.limits[0];
@@ -239,7 +239,7 @@ fn unverified_badges_preserve_usage_instead_of_counting_down_to_reset() {
 
 #[test]
 fn unverified_reset_changes_at_the_boundary_without_claiming_a_new_window() {
-    use crate::features::ai::usage::format;
+    use crate::features::ai::providers::usage::format;
 
     let at = Some(120_000);
     for freshness in [Freshness::Cached, Freshness::Stale] {

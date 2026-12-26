@@ -69,7 +69,7 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
     let (title, text) = match &state.fault {
         Some(Fault::Unsupported) => (
             "No keybinds to show",
-            "Neither umbriel nor Hyprland is running.".to_owned(),
+            "No supported compositor is running.".to_owned(),
         ),
         Some(Fault::Unreadable(error)) => ("Cannot read the keybinds", capitalise(error)),
         None => ("No keybinds", "None are set here.".to_owned()),
@@ -98,13 +98,9 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
         focused: true,
         on_focus: None,
         table: None,
-        note: state.source.map(|source| {
-            let name = match source {
-                "hyprland" => "Hyprland",
-                other => other,
-            };
-            (p.glyph("keybinds-source"), name.into())
-        }),
+        note: state
+            .source
+            .map(|source| (p.glyph("keybinds-source"), source.into())),
         segments: Some(segments),
         sheet: None,
     };

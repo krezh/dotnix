@@ -11,9 +11,7 @@ use crate::{
     },
     math::color,
     stage::CONTENT_IN,
-    theme::{
-        CARD_ALPHA, CARD_GLOW, CRITICAL, SELECTED_ALPHA, SURFACE1, TINT, URGENT_GLOW, layer_card,
-    },
+    theme::{CARD_ALPHA, CRITICAL, SELECTED_ALPHA, SURFACE1, TINT, layer_card},
     ui::{CONTROL_RADIUS, PANEL_RADIUS, STRIP_PAD},
 };
 
@@ -25,25 +23,15 @@ pub(in crate::gpu) const GROUP_RADIUS: f32 = ROW_RADIUS + STRIP_PAD;
 
 fn layer_depth(layer: Layer) -> Depth {
     let card = layer_card(layer.behind, layer.urgent);
-    let forward = (1.0 - layer.behind).clamp(0.0, 1.0);
-    let strength = if layer.urgent { URGENT_GLOW } else { CARD_GLOW } * forward;
-    let glow = layer.glow.map(|glow| {
-        (
-            color(glow.color).map(|channel| channel * strength),
-            (glow.x - layer.drawn_in, glow.y),
-        )
-    });
     if layer.on_glass {
         return Depth::Lit {
             edge: layer.urgent.then(|| tinted(CRITICAL, ON_GLASS_ALPHA)),
-            glow,
         };
     }
     Depth::Card {
         glass: card.glass,
         edge: (color(card.edge.0), color(card.edge.1)),
-        casts: forward,
-        glow,
+        casts: (1.0 - layer.behind).clamp(0.0, 1.0),
     }
 }
 

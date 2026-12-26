@@ -16,6 +16,16 @@ pub enum Action {
     Shutdown,
 }
 
+struct Details {
+    word: &'static str,
+    about: &'static str,
+    label: &'static str,
+    doing: &'static str,
+    color: u32,
+    ends_session: bool,
+    logind: (&'static str, &'static str, &'static str),
+}
+
 impl Action {
     pub const ALL: [Action; 6] = [
         Action::Lock,
@@ -26,69 +36,99 @@ impl Action {
         Action::Shutdown,
     ];
 
-    pub fn word(self) -> &'static str {
+    const fn details(self) -> Details {
         match self {
-            Action::Lock => "lock",
-            Action::Logout => "logout",
-            Action::Suspend => "suspend",
-            Action::Hibernate => "hibernate",
-            Action::Reboot => "reboot",
-            Action::Shutdown => "shutdown",
+            Self::Lock => Details {
+                word: "lock",
+                about: "Lock the screen",
+                label: "Lock",
+                doing: "Locking the screen",
+                color: BLUE,
+                ends_session: false,
+                logind: (SESSION_PATH, SESSION, "Lock"),
+            },
+            Self::Logout => Details {
+                word: "logout",
+                about: "Close every app, then log out",
+                label: "Log out",
+                doing: "Logging out",
+                color: PEACH,
+                ends_session: true,
+                logind: (SESSION_PATH, SESSION, "Terminate"),
+            },
+            Self::Suspend => Details {
+                word: "suspend",
+                about: "Suspend to memory",
+                label: "Suspend",
+                doing: "Suspending",
+                color: MAUVE,
+                ends_session: false,
+                logind: (MANAGER_PATH, MANAGER, "Suspend"),
+            },
+            Self::Hibernate => Details {
+                word: "hibernate",
+                about: "Hibernate to disk",
+                label: "Hibernate",
+                doing: "Hibernating",
+                color: TEAL,
+                ends_session: false,
+                logind: (MANAGER_PATH, MANAGER, "Hibernate"),
+            },
+            Self::Reboot => Details {
+                word: "reboot",
+                about: "Close every app, then restart the computer",
+                label: "Reboot",
+                doing: "Restarting",
+                color: YELLOW,
+                ends_session: true,
+                logind: (MANAGER_PATH, MANAGER, "Reboot"),
+            },
+            Self::Shutdown => Details {
+                word: "shutdown",
+                about: "Close every app, then shut the computer down",
+                label: "Shut down",
+                doing: "Shutting down",
+                color: RED,
+                ends_session: true,
+                logind: (MANAGER_PATH, MANAGER, "PowerOff"),
+            },
         }
+    }
+
+    pub(super) const fn form(self) -> crate::control::Form {
+        let details = self.details();
+        crate::control::form(details.word, crate::control::Value::Nothing, details.about)
     }
 
     pub fn parse(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|action| action.word() == word)
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::Lock => "Lock",
-            Action::Logout => "Log out",
-            Action::Suspend => "Suspend",
-            Action::Hibernate => "Hibernate",
-            Action::Reboot => "Reboot",
-            Action::Shutdown => "Shut down",
-        }
+    pub fn word(self) -> &'static str {
+        self.details().word
     }
 
-    /// What it says while under way.
+    pub fn label(self) -> &'static str {
+        self.details().label
+    }
+
     pub fn doing(self) -> &'static str {
-        match self {
-            Action::Lock => "Locking the screen",
-            Action::Logout => "Logging out",
-            Action::Suspend => "Suspending",
-            Action::Hibernate => "Hibernating",
-            Action::Reboot => "Restarting",
-            Action::Shutdown => "Shutting down",
-        }
+        self.details().doing
     }
 
     pub fn color(self) -> u32 {
-        match self {
-            Action::Lock => BLUE,
-            Action::Logout => PEACH,
-            Action::Suspend => MAUVE,
-            Action::Hibernate => TEAL,
-            Action::Reboot => YELLOW,
-            Action::Shutdown => RED,
-        }
+        self.details().color
     }
 
-    /// Ends the session, so the apps are closed first.
     pub fn ends_session(self) -> bool {
-        matches!(self, Action::Logout | Action::Reboot | Action::Shutdown)
+        self.details().ends_session
     }
 
-    /// Object, interface and method.
     pub fn logind(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Action::Lock => (SESSION_PATH, SESSION, "Lock"),
-            Action::Logout => (SESSION_PATH, SESSION, "Terminate"),
-            Action::Suspend => (MANAGER_PATH, MANAGER, "Suspend"),
-            Action::Hibernate => (MANAGER_PATH, MANAGER, "Hibernate"),
-            Action::Reboot => (MANAGER_PATH, MANAGER, "Reboot"),
-            Action::Shutdown => (MANAGER_PATH, MANAGER, "PowerOff"),
-        }
+        self.details().logind
     }
 }
+
+#[cfg(test)]
+#[path = "action_test.rs"]
+mod tests;

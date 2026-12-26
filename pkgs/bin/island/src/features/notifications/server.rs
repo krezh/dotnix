@@ -212,12 +212,6 @@ impl Server {
             body = notification.body,
             "notification content"
         );
-        // Found here, so drawing its card does not wait for it.
-        if let Some(Picture::File(path)) =
-            notification.image.as_ref().or(notification.icon.as_ref())
-        {
-            picture::file_color(path);
-        }
         self.feed.send(Event::Show {
             notification,
             silent: hint_bool(&hints, "suppress-sound"),

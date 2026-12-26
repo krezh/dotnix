@@ -11,8 +11,8 @@ use super::hook;
 use crate::{
     features::ai::{
         chat::converse::{CHAT_ENV, Streamed, Which},
+        providers::claude::settings::ClaudePermissions,
         sessions::session::Question,
-        settings::ClaudePermissions,
     },
     paths,
 };

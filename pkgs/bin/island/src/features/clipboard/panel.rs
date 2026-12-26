@@ -15,7 +15,7 @@ use crate::{
         Block, Chip, Code, CodeLine, CodeMotion, EmptyView, FileRow, Filters, Header, IconButton,
         PanelView, Preview, RowIcon, SearchPreview, SearchRow, SearchView, TabLabel,
     },
-    theme::{ACCENT, GREEN, LAVENDER, PEACH, PINK, RED, SAPPHIRE, YELLOW},
+    theme::{ACCENT, RED, SAPPHIRE, YELLOW},
     units::capitalise,
 };
 
@@ -23,46 +23,17 @@ const PICTURES: &[&str] = &[
     "avif", "bmp", "gif", "heic", "jpeg", "jpg", "jxl", "png", "svg", "tif", "tiff", "webp",
 ];
 
-fn color(class: Class) -> u32 {
-    match class {
-        Class::Text => LAVENDER,
-        Class::Link => SAPPHIRE,
-        Class::Code => GREEN,
-        Class::Color => PINK,
-        Class::Picture => PEACH,
-        Class::Files => YELLOW,
-    }
-}
-
-fn glyph_key(class: Class) -> &'static str {
-    match class {
-        Class::Text => "clipboard-text",
-        Class::Link => "clipboard-link",
-        Class::Code => "clipboard-code",
-        Class::Color => "clipboard-color",
-        Class::Picture => "clipboard-image",
-        Class::Files => "clipboard-files",
-    }
-}
-
-fn label(class: Class) -> &'static str {
-    match class {
-        Class::Text => "Text",
-        Class::Link => "Link",
-        Class::Code => "Code",
-        Class::Color => "Color",
-        Class::Picture => "Picture",
-        Class::Files => "Files",
-    }
+fn class_icon(class: Class, p: &PanelCx<'_>) -> RowIcon {
+    let details = class.details();
+    p.glyph(details.glyph.0)
+        .map_or(RowIcon::None, |path| RowIcon::Tinted(path, details.color))
 }
 
 fn icon(entry: &Entry, p: &PanelCx<'_>) -> RowIcon {
     match (entry.class, &entry.preview, class::color(&entry.text)) {
         (Class::Picture, Some(picture), _) => RowIcon::Picture(picture.clone()),
         (Class::Color, _, Some(rgb)) => RowIcon::Swatch(rgb),
-        (class, _, _) => p
-            .glyph(glyph_key(class))
-            .map_or(RowIcon::None, |path| RowIcon::Tinted(path, color(class))),
+        (class, _, _) => class_icon(class, p),
     }
 }
 
@@ -257,9 +228,9 @@ fn preview(entry: &Entry, p: &PanelCx<'_>) -> SearchPreview {
         };
     SearchPreview {
         tag: Some(Chip {
-            glyph: p.glyph(glyph_key(entry.class)),
-            label: label(entry.class).into(),
-            color: color(entry.class),
+            glyph: p.glyph(entry.class.details().glyph.0),
+            label: entry.class.details().label.into(),
+            color: entry.class.details().color,
             busy: false,
             wide: false,
         }),
@@ -325,9 +296,7 @@ fn file_row(path: &str, p: &PanelCx<'_>) -> FileRow {
         }
     });
     FileRow {
-        icon: p
-            .glyph(glyph_key(class))
-            .map_or(RowIcon::None, |glyph| RowIcon::Tinted(glyph, color(class))),
+        icon: class_icon(class, p),
         name: path
             .file_name()
             .map_or_else(
