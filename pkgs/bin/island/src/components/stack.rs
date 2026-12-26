@@ -194,7 +194,9 @@ fn cover(blocks: &mut [(Place, Block)], width: f32) {
     }
 }
 
-/// The edges of those folded behind a card are drawn before it, so it covers them.
+/// The edges of those folded behind a card are drawn before it, so it covers them. One that scrolls
+/// is never shorter than its empty state, so its panel does not shrink only to grow back as the
+/// last card leaves.
 pub fn stack(stack: Stack) -> Block {
     let mut blocks = Vec::new();
     for card in stack.cards {
@@ -224,12 +226,9 @@ pub fn stack(stack: Stack) -> Block {
     let (height, visible, still) = match stack.scroll {
         None if !empty => (stack.height, None, stack.height),
         scroll => {
-            let (visible, still) = match scroll {
-                Some(scroll) if !empty => (scroll.visible, scroll.still),
-                // Those on their way out keep their room until they are clear of it.
-                Some(scroll) => (scroll.visible.max(PANEL_H), scroll.still.max(PANEL_H)),
-                None => (PANEL_H, PANEL_H),
-            };
+            let (visible, still) =
+                scroll.map_or((0.0, 0.0), |scroll| (scroll.visible, scroll.still));
+            let visible = visible.max(PANEL_H);
             (stack.height.max(visible), Some(visible), still.max(visible))
         }
     };

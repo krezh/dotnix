@@ -10,7 +10,7 @@ pub(super) const ICON_GLYPH: f32 = 18.0;
 pub(super) const PAD: f32 = 14.0;
 pub(super) const CHOSEN_ALPHA: u8 = 0x26;
 pub(super) const STEPPER_H: f32 = 28.0;
-pub(super) const SEARCH_ICON: f32 = 30.0;
+pub(in crate::gpu) const SEARCH_ICON: f32 = 30.0;
 /// How strongly a square behind a glyph carries the glyph's color.
 pub(super) const WASH_ALPHA: u8 = 0x24;
 pub(super) const FLAG: f32 = 13.0;

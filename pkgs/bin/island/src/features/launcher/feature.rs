@@ -1,6 +1,6 @@
 //! How island sees the launcher: its apps, its panel, and the keys typed into it.
 
-use std::any::Any;
+use std::{any::Any, path::PathBuf};
 
 use super::{
     panel, runtime,
@@ -58,6 +58,10 @@ impl Surface for Launcher {
 
     fn panel<'a>(&self, _: &Apps, p: &PanelCx<'a>) -> Option<PanelView> {
         panel::panel(p)
+    }
+
+    fn row_icons(apps: &Apps) -> Vec<PathBuf> {
+        apps.icons()
     }
 
     fn key(&self, _: &Apps, local: &mut Local, keystroke: &Key) -> Outcome {

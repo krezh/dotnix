@@ -30,7 +30,7 @@ pub(super) use frame::GROUP_RADIUS;
 pub(super) use input::input;
 pub(super) use marks::chip;
 pub use marks::mark;
-pub(super) use sizes::{BADGE_RADIUS, PILL, ROW_RADIUS};
+pub(super) use sizes::{BADGE_RADIUS, PILL, ROW_RADIUS, SEARCH_ICON};
 pub use surface::field_look;
 pub(super) use surface::{PILL_BASE_ALPHA, card_fill, control, resting};
 pub(super) use text::text_block;
