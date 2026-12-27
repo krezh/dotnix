@@ -369,3 +369,27 @@ fn an_answered_card_holds_presses_back() {
     view.moved = Instant::now().checked_sub(STEADY);
     assert!(!view.steady(), "the first is still on its way out");
 }
+
+#[test]
+fn agy_third_party_limits_stay_in_the_panel_only() {
+    let mut agy = provider(Source::Agy, "agy", 10.0);
+    agy.limits[0].id = "gemini-weekly".to_owned();
+    for id in ["3p-5h", "3p-weekly"] {
+        agy.limits.push(Limit {
+            id: id.to_owned(),
+            severity: Severity::Exhausted,
+            used: 100.0,
+            remaining: 0.0,
+            ..agy.limits[0].clone()
+        });
+    }
+    let full = state(vec![agy, provider(Source::Claude, "claude", 50.0)]);
+    let mut view = View::default();
+    view.sync(&full, true);
+    let widget = View::widget_state(Some(&view), &full);
+    assert!(widget.worst().is_none());
+    assert_eq!(widget.providers[0].source, Source::Claude);
+    assert_eq!(widget.providers[1].headline().unwrap().id, "gemini-weekly");
+    assert_eq!(view.ordered(&full)[0].limits.len(), 3);
+    assert_eq!(full.worst().unwrap().1.severity, Severity::Exhausted);
+}

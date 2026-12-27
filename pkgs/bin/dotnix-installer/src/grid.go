@@ -127,6 +127,14 @@ func wrap(s string, n int) []string {
 	var lines []string
 	cur := ""
 	for _, w := range strings.Fields(s) {
+		for r := []rune(w); len(r) > n; r = []rune(w) {
+			if cur != "" {
+				lines = append(lines, cur)
+				cur = ""
+			}
+			lines = append(lines, string(r[:n]))
+			w = string(r[n:])
+		}
 		if cur != "" && len([]rune(cur))+1+len([]rune(w)) > n {
 			lines = append(lines, cur)
 			cur = ""

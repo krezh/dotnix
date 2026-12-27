@@ -60,6 +60,9 @@ type model struct {
 	hosts      []host
 	hostIndex  int
 
+	check    *configCheck
+	evaluate func(repo, base, host string) func(context.Context, func(string)) error
+
 	attempt  int
 	cancel   context.CancelFunc
 	pinReply chan string
@@ -138,7 +141,7 @@ type (
 )
 
 func newModel(cfg config) *model {
-	return &model{cfg: cfg, configured: configuredFor}
+	return &model{cfg: cfg, configured: configuredFor, evaluate: evalConfig}
 }
 
 func (m *model) current() host { return m.hosts[m.hostIndex] }
@@ -175,6 +178,7 @@ func scan() tea.Msg {
 }
 
 func (m *model) fetchRepo() tea.Cmd {
+	m.dropCheck()
 	m.busy, m.message = "Downloading dotnix...", ""
 	cfg := m.cfg
 	return func() tea.Msg {
@@ -289,8 +293,27 @@ func (m *model) chooseDrive(picks []int) {
 	}
 }
 
+func (m *model) dropCheck() {
+	if m.check != nil {
+		m.check.cancel()
+		m.check = nil
+	}
+}
+
+func (m *model) checkConfig() {
+	name := m.current().name
+	if m.check != nil && m.check.host == name && !m.check.failed() {
+		return
+	}
+	m.dropCheck()
+	m.check = newConfigCheck(name, m.evaluate(m.repo, m.base, name))
+}
+
 func (m *model) install(resume bool) tea.Cmd {
 	m.stop()
+	if !resume {
+		m.checkConfig()
+	}
 	m.goTo(scrInstall)
 	m.stage, m.log, m.elapsed, m.started = stageRead, nil, 0, time.Now()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -303,7 +326,7 @@ func (m *model) install(resume bool) tea.Cmd {
 		gate.Store(gateErasing)
 	}
 	job := &installJob{
-		repo: m.repo, work: m.cfg.work, user: m.cfg.user, resume: resume,
+		repo: m.repo, work: m.cfg.work, user: m.cfg.user, resume: resume, check: m.check,
 		host: m.current(), key: m.key, yubikey: m.yubikey, disks: m.current().disks,
 		begin: func() bool { return resume || gate.CompareAndSwap(gateOpen, gateErasing) },
 		stage: func(s int) { send(stageMsg{id, s}) },
@@ -470,6 +493,7 @@ func (m *model) edit(msg tea.KeyPressMsg, limit int) bool {
 
 func (m *model) quit() tea.Cmd {
 	m.stop()
+	m.dropCheck()
 	return tea.Quit
 }
 
@@ -676,6 +700,7 @@ func (m *model) selectHost() tea.Cmd {
 		return nil
 	}
 	m.hostIndex, m.picks = m.sel, nil
+	m.checkConfig()
 	if len(h.secrets) == 0 || h.keyPath == "" {
 		m.stop()
 		m.key, m.yubikey = nil, yubikey{}

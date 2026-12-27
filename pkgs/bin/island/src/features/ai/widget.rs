@@ -216,6 +216,8 @@ pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
 /// One mark for usage and Claude Code alike: a session at work runs the moving border, and
 /// requests waiting on you show as a count on the mark.
 pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
+    let view = w.local::<View>();
+    let state = &View::widget_state(view, state);
     let settings = ai.settings.get();
     let now = time::now_ms();
     if let Some(after) = format::usage_next_change(&settings.sources, state, now) {
@@ -232,8 +234,7 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
         .filter(|provider| !provider.is_empty())
         .peekable();
     // Jelly leads the widget when it is on, and carries the count of requests waiting.
-    let jelly = w
-        .local::<View>()
+    let jelly = view
         .and_then(View::pose)
         .map(|pose| waiting(Part::Drawing(mascot::drawing(&pose, JELLY)), state));
     let counted = jelly.is_none();

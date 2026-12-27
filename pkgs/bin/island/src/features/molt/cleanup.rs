@@ -53,7 +53,7 @@ const JOURNAL_FIELD_W: f32 = 80.0;
 fn glyph_key(kind: CleanupKind) -> &'static str {
     match kind {
         CleanupKind::Nix => "molt-clean-nix",
-        CleanupKind::Docker => "molt-clean-docker",
+        CleanupKind::Docker | CleanupKind::Podman => "molt-clean-containers",
         CleanupKind::Development => "molt-clean-development",
         CleanupKind::Caches => "molt-clean-caches",
         CleanupKind::Games | CleanupKind::GamePrefixes => "molt-clean-games",
@@ -206,7 +206,7 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
         filters: None,
         rows: Vec::new(),
         pictures: false,
-        on_scroll: Rc::new(|_, _| {}),
+        on_scroll: crate::components::search::RowScroll::Steps(Rc::new(|_, _| {})),
         pointed: false,
         preview: None,
         fill: true,

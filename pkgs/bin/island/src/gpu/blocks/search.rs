@@ -17,8 +17,8 @@ use crate::{
         empty::EmptyView,
         list::ROWS,
         search::{
-            POINTED_SPRING, Preview, RowIcon, SECTION_SHARE, SELECTION_SPRING, SearchPreview,
-            SearchRow, SearchView,
+            POINTED_SPRING, Preview, ROW_STRIDE, RowIcon, RowScroll, SECTION_SHARE,
+            SELECTION_SPRING, SearchPreview, SearchRow, SearchView,
         },
     },
     gpu::{
@@ -59,7 +59,7 @@ impl Blocks<'_, '_> {
         let (field_h, pad, field_glyph, size, row_h) = if compact {
             (36.0, 12.0, 16.0, SMALL_SIZE, 46.0)
         } else {
-            (48.0, 16.0, 18.0, HEADING_SIZE, 48.0)
+            (48.0, 16.0, 18.0, HEADING_SIZE, ROW_STRIDE - ROW_GAP)
         };
         let section_h = (row_h + ROW_GAP) * SECTION_SHARE - ROW_GAP;
         let field = field(view.focused, false)
@@ -241,7 +241,12 @@ impl Blocks<'_, '_> {
         }
         let held = match table {
             Some(table) => records::table(table),
-            None => div().col().gap(ROW_GAP).glides().children(items),
+            None => div()
+                .col()
+                .flex_none()
+                .gap(ROW_GAP)
+                .glides()
+                .children(items),
         };
         let list = div()
             .flex_none()
@@ -251,7 +256,12 @@ impl Blocks<'_, '_> {
         let list = if view.list_height.is_some() {
             list.scrolls("search-rows")
         } else {
-            list.scrolled_to("search-rows", 0.0).on_rows(view.on_scroll)
+            let offset = match &view.on_scroll {
+                RowScroll::Steps(_) => 0.0,
+                RowScroll::Smooth { offset, .. } => *offset,
+            };
+            list.scrolled_to("search-rows", offset)
+                .on_rows(view.on_scroll)
         };
         let list = list
             .soft_edges()

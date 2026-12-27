@@ -183,8 +183,13 @@ fn confirmation(screen: &Cleanup) -> String {
             )
         });
     }
-    if screen.is_selected(CleanupKind::Docker) {
-        policies.push("prune unused Docker data, keeping every volume a container uses".to_owned());
+    for engine in [CleanupKind::Docker, CleanupKind::Podman] {
+        if screen.is_selected(engine) {
+            policies.push(format!(
+                "prune unused {} data, keeping every volume a container uses",
+                engine.title()
+            ));
+        }
     }
     if screen.is_selected(CleanupKind::GamePrefixes) {
         policies.push(

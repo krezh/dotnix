@@ -239,7 +239,7 @@ pub(super) fn inputs(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
             filters: None,
             rows,
             pictures: false,
-            on_scroll: Rc::new(|_, _| {}),
+            on_scroll: crate::components::search::RowScroll::Steps(Rc::new(|_, _| {})),
             pointed: false,
             preview: None,
             fill: true,

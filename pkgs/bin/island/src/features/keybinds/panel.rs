@@ -83,10 +83,10 @@ pub(super) fn panel(keybinds: &Keybinds, state: &State, p: &PanelCx<'_>) -> Opti
         filters: Some(filters),
         rows: Vec::new(),
         pictures: false,
-        on_scroll: {
+        on_scroll: crate::components::search::RowScroll::Steps({
             let layout = layout.clone();
             p.on_local_with::<Keybinds, i32>(move |_, picker, rows| picker.scroll(rows, &layout))
-        },
+        }),
         pointed: picker.selection.pointed,
         preview: None,
         fill: false,

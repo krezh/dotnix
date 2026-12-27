@@ -13,7 +13,7 @@ use super::{
 use crate::{
     math::color,
     menu::{Fetch, MAX_W, MenuIcon, MenuNode},
-    spring::Spring,
+    spring::{Spring, Wheel},
     stage::{CONTENT_DRIFT, CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
     theme::{ACCENT, CONTROL_ALPHA, OVERLAY2, SUBTEXT1, SURFACE1, TEXT},
     ui::{CONTROL_RADIUS, PANEL_RADIUS, SMALL_SIZE},
@@ -104,6 +104,7 @@ pub struct Menu {
     /// How tall it was last told to be while open, to tell how far it has melted.
     tall: f32,
     scrolled: f32,
+    wheel: Option<Wheel>,
     reach: f32,
     rows: Vec<Row>,
     /// The hover on the rows showing.
@@ -149,6 +150,7 @@ impl Menu {
             width: 0.0,
             tall: 0.0,
             scrolled: 0.0,
+            wheel: None,
             reach: 0.0,
             rows: Vec::new(),
             glass: Glass::default(),
@@ -350,6 +352,7 @@ impl Menu {
             self.drawn_anchor = None;
             self.content.reset(0.0);
             self.scrolled = 0.0;
+            self.wheel = None;
             self.glass = Glass::default();
         }
         self.source = source;
@@ -392,11 +395,19 @@ impl Menu {
         }
         self.content.reset(0.0);
         self.scrolled = 0.0;
+        self.wheel = None;
         self.glass = Glass::default();
     }
 
-    pub fn scroll(&mut self, by: f32) {
-        self.scrolled = (self.scrolled + by).clamp(0.0, self.reach);
+    pub fn scroll(&mut self, by: f32, touch: bool) {
+        if touch {
+            self.wheel = None;
+            self.scrolled = (self.scrolled + by).clamp(0.0, self.reach);
+        } else {
+            self.wheel
+                .get_or_insert_with(|| Wheel::new(self.scrolled))
+                .turn(by, self.reach);
+        }
     }
 
     pub fn close(&mut self) {
@@ -418,6 +429,7 @@ impl Menu {
 
     pub fn is_settled(&self) -> bool {
         self.w.is_settled()
+            && self.wheel.is_none()
             && self.h.is_settled()
             && self.anchor.is_settled()
             && self.content.is_settled()
@@ -430,6 +442,11 @@ impl Menu {
     }
 
     pub fn advance(&mut self, dt: f32, now: Instant) {
+        if let Some(wheel) = &mut self.wheel
+            && !wheel.advance(&mut self.scrolled, self.reach, dt, now)
+        {
+            self.wheel = None;
+        }
         self.w.advance(dt, now);
         self.h.advance(dt, now);
         self.anchor.advance(dt, now);
@@ -535,7 +552,7 @@ impl Menu {
         let total = full.min((lowest - bottom).max(LEAST_H));
         self.width = width;
         self.reach = full - total;
-        self.scroll(0.0);
+        self.scrolled = self.scrolled.min(self.reach);
         if self.open {
             self.tall = total;
             if self.h.value() < 0.5 {

@@ -292,25 +292,29 @@ impl Tracker {
         providers.retain(|provider| provider.source != source);
         providers.extend(report.providers);
         issues.extend(report.issues);
-        providers.sort_by(|left, right| {
-            right
-                .severity()
-                .cmp(&left.severity())
-                .then_with(|| {
-                    let used = |provider: &Provider| {
-                        provider
-                            .limits
-                            .iter()
-                            .map(|limit| limit.used)
-                            .fold(0.0, f64::max)
-                    };
-                    used(right).total_cmp(&used(left))
-                })
-                .then_with(|| left.name.cmp(&right.name))
-                .then_with(|| left.account.cmp(&right.account))
-        });
+        sort_providers(providers);
         notices
     }
+}
+
+pub(in crate::features::ai) fn sort_providers(providers: &mut [Provider]) {
+    providers.sort_by(|left, right| {
+        right
+            .severity()
+            .cmp(&left.severity())
+            .then_with(|| {
+                let used = |provider: &Provider| {
+                    provider
+                        .limits
+                        .iter()
+                        .map(|limit| limit.used)
+                        .fold(0.0, f64::max)
+                };
+                used(right).total_cmp(&used(left))
+            })
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.account.cmp(&right.account))
+    });
 }
 
 #[cfg(test)]

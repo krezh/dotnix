@@ -215,6 +215,38 @@ impl Spring {
     }
 }
 
+/// Critical damping with 99% of a step covered in 175 ms.
+const RATE: f32 = 6.64 / 0.175;
+const WHEEL: SpringConfig = SpringConfig::new(RATE * RATE, 2.0 * RATE, 1.0);
+
+pub(crate) struct Wheel(Spring);
+
+impl Wheel {
+    pub(crate) fn new(offset: f32) -> Self {
+        Self(Spring::new(offset, WHEEL, 0.05))
+    }
+
+    pub(crate) fn turn(&mut self, by: f32, reach: f32) {
+        if (self.0.target() - self.0.value()) * by < 0.0 {
+            self.0.reset(self.0.value());
+        }
+        self.0.follow((self.0.target() + by).clamp(0.0, reach));
+    }
+
+    pub(crate) fn advance(&mut self, offset: &mut f32, reach: f32, dt: f32, now: Instant) -> bool {
+        if *offset != self.0.value() {
+            return false;
+        }
+        if self.0.target() > reach {
+            self.0.reset(*offset);
+            self.0.follow(reach);
+        }
+        self.0.advance(dt, now);
+        *offset = self.0.value();
+        !self.0.is_settled()
+    }
+}
+
 #[cfg(test)]
 #[path = "spring_test.rs"]
 mod tests;

@@ -48,6 +48,7 @@ impl Island {
         self.stage.still(local_still)
             && self.stand.is_settled()
             && self.strip.is_settled()
+            && self.wheels.is_empty()
             && self.menu.as_ref().is_none_or(Menu::is_settled)
             && self.bubble.is_settled()
             && self.flight.is_none()

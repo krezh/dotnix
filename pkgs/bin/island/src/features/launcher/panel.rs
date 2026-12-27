@@ -12,7 +12,7 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
         .matching()
         .enumerate()
         .skip(search.top)
-        .take(ROWS)
+        .take(ROWS + usize::from(local.fraction() > 0.0))
         .map(|(position, app)| {
             let picked = app.clone();
             SearchRow {
@@ -56,7 +56,13 @@ pub(super) fn panel(p: &PanelCx<'_>) -> Option<PanelView> {
             filters: None,
             rows,
             pictures: false,
-            on_scroll: p.on_local_with::<Launcher, i32>(move |_, local, rows| local.scroll(rows)),
+            on_scroll: crate::components::search::RowScroll::Smooth {
+                moving: !crate::features::Local::is_settled(local),
+                offset: local.fraction(),
+                by: p.on_local_with::<Launcher, _>(|_, local, (pixels, touch)| {
+                    local.scroll(pixels, touch)
+                }),
+            },
             pointed: search.pointed,
             preview: None,
             fill: false,

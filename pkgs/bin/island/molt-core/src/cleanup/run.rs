@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::containers::{docker, podman};
 use super::model::{CleanupEvent, CleanupGroup, CleanupKind, ScanEvent};
-use super::{caches, development, disk, docker, games, journal, nix, trash};
+use super::{caches, development, disk, games, journal, nix, trash};
 use crate::activation;
 use crate::command::{self, OutputLimits};
 use crate::config::CleanupPolicy;
@@ -31,6 +32,7 @@ pub fn scan(
                 let group = match kind {
                     CleanupKind::Nix => nix::scan(&cancellation, policy.keep_generations),
                     CleanupKind::Docker => docker::scan(&cancellation),
+                    CleanupKind::Podman => podman::scan(&cancellation),
                     CleanupKind::Development => development::scan(&cancellation),
                     CleanupKind::Caches => caches::scan(&cancellation, &policy.keep_caches),
                     CleanupKind::Games => games::scan_leftovers(&cancellation),
@@ -49,7 +51,7 @@ pub fn scan(
     }
 }
 
-/// Cleans every selected group at once: each file cleaner and Docker on its own thread, and
+/// Cleans every selected group at once: each file cleaner and container engine on its own thread, and
 /// journals then Nix together on one more, since the privileged helper takes a single request at
 /// a time.
 pub fn clean(
@@ -78,6 +80,11 @@ pub fn clean(
                 let result = match kind {
                     CleanupKind::Docker => docker::clean(group, cancellation).inspect(|bytes| {
                         freed.record_at(Path::new("/var/lib/docker"), *bytes);
+                    }),
+                    CleanupKind::Podman => podman::clean(group, cancellation).inspect(|bytes| {
+                        if let Some(path) = podman::storage() {
+                            freed.record_at(&path, *bytes);
+                        }
                     }),
                     CleanupKind::Games => games::clean_leftovers(group, cancellation, freed),
                     CleanupKind::GamePrefixes => games::clean_prefixes(group, cancellation, freed),

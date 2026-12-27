@@ -71,7 +71,7 @@ pub(super) fn sheet_node(sheet: Sheet, width: f32, height: f32) -> Node {
                 "search-sheet",
                 (at - height / 2.0).clamp(0.0, (content - height).max(0.0)),
             )
-            .on_rows(sheet.on_scroll),
+            .on_rows(crate::components::search::RowScroll::Steps(sheet.on_scroll)),
         _ => frame.scrolls("search-sheet"),
     };
     frame.child(grid)

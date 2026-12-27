@@ -23,6 +23,7 @@ impl Island {
         if self.stage.mode == mode {
             return;
         }
+        self.wheels.clear();
         self.panel_watch = None;
         self.tip = None;
         self.leave_at = None;

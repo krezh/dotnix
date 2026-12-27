@@ -11,7 +11,7 @@ use std::{
 
 use super::{
     mascot::{Body, Mood, Pose, jelly},
-    providers::claude::hook,
+    providers::{claude::hook, usage::model::sort_providers},
     questions::Asker,
     runtime::Held,
     sessions::session::{Activity, Question, Request},
@@ -191,6 +191,7 @@ pub struct View {
     pub(super) number: Number,
     order: Vec<Account>,
     seen: Option<Arc<Vec<Provider>>>,
+    widget_providers: Arc<Vec<Provider>>,
     open: bool,
     pub(super) tab: Tab,
     pub(super) passing: Passing,
@@ -305,12 +306,10 @@ impl View {
             self.resetting = None;
         }
         self.spent = state.redeem.done;
-        if self.open == open
-            && self
-                .seen
-                .as_ref()
-                .is_some_and(|seen| Arc::ptr_eq(seen, &state.providers))
-        {
+        if !self.has_providers(state) {
+            self.widget_providers = widget_providers(state);
+            self.seen = Some(state.providers.clone());
+        } else if self.open == open {
             return;
         }
         self.open = open;
@@ -333,7 +332,23 @@ impl View {
                 self.order.push(Account::of(provider));
             }
         }
-        self.seen = Some(state.providers.clone());
+    }
+
+    fn has_providers(&self, state: &State) -> bool {
+        self.seen
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &state.providers))
+    }
+
+    pub(super) fn widget_state(view: Option<&Self>, state: &State) -> State {
+        let providers = match view {
+            Some(view) if view.has_providers(state) => view.widget_providers.clone(),
+            _ => widget_providers(state),
+        };
+        State {
+            providers,
+            ..state.clone()
+        }
     }
 
     pub(super) fn ordered<'a>(&self, state: &'a State) -> Vec<&'a Provider> {
@@ -494,6 +509,20 @@ impl View {
     pub(super) fn steady(&self) -> bool {
         self.leaving.is_empty() && self.moved.is_none_or(|at| at.elapsed() >= STEADY)
     }
+}
+
+fn widget_providers(state: &State) -> Arc<Vec<Provider>> {
+    // agy reports Claude and GPT together in the same third-party quota pool.
+    let mut providers = state.providers.clone();
+    if providers.iter().any(|provider| provider.source == Source::Agy) {
+        let visible = Arc::make_mut(&mut providers);
+        for provider in visible.iter_mut().filter(|p| p.source == Source::Agy) {
+            provider.limits.retain(|limit| !limit.id.starts_with("3p-"));
+        }
+        visible.retain(|provider| !provider.is_empty());
+        sort_providers(visible);
+    }
+    providers
 }
 
 impl Local for View {

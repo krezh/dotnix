@@ -29,7 +29,10 @@ const (
 	stageCount
 )
 
-var ansiCodes = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
+var (
+	ansiCodes   = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07`)
+	systemPaths = regexp.MustCompile(`^(/nix/store/[^/\s]+\.drv) (/nix/store/[^/\s]+)$`)
+)
 
 type extraFile struct{ source, target string }
 
@@ -37,6 +40,7 @@ type installJob struct {
 	repo, work string
 	user       string
 	resume     bool
+	check      *configCheck
 	host       host
 	key        *hostKey
 	yubikey    yubikey
@@ -152,6 +156,23 @@ func (j *installJob) stageFiles() ([]extraFile, error) {
 }
 
 func (j *installJob) command(ctx context.Context, out io.Writer, onLine func(string), name string, args ...string) error {
+	return runCommand(ctx, out, func(line string) {
+		if onLine != nil {
+			onLine(line)
+		}
+		j.log(line)
+	}, name, args...)
+}
+
+func errorText(line string) string {
+	if strings.HasPrefix(line, "warning:") || strings.Contains(line, "(ignored)") {
+		return ""
+	}
+	_, text, _ := strings.Cut(line, "error:")
+	return strings.TrimSpace(text)
+}
+
+func runCommand(ctx context.Context, out io.Writer, onLine func(string), name string, args ...string) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -166,6 +187,7 @@ func (j *installJob) command(ctx context.Context, out io.Writer, onLine func(str
 	if err != nil {
 		return err
 	}
+	cause := ""
 	s := bufio.NewScanner(r)
 	s.Buffer(nil, 1<<20)
 	for s.Scan() {
@@ -174,13 +196,25 @@ func (j *installJob) command(ctx context.Context, out io.Writer, onLine func(str
 		if line == "" || strings.Contains(line, "Failed to copy xattrs") {
 			continue
 		}
+		if strings.HasPrefix(line, "error:") && !strings.Contains(line, " dependenc") {
+			cause = ""
+		}
+		if cause == "" {
+			cause = errorText(line)
+		}
 		onLine(line)
-		j.log(line)
 	}
 	if s.Err() != nil {
 		_, _ = io.Copy(out, r)
 	}
-	return cmd.Wait()
+	err = cmd.Wait()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil && cause != "" {
+		return errors.New(cause)
+	}
+	return err
 }
 
 func (j *installJob) run(ctx context.Context) error {
@@ -231,13 +265,16 @@ func (j *installJob) prepare(ctx context.Context, logFile io.Writer) error {
 	if err := checkDevices(h.disks, j.disks, j.devices); err != nil {
 		return err
 	}
-	err := j.command(ctx, logFile, quiet, "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw",
-		"git+file://"+j.repo+"#nixosConfigurations."+j.host.name+".config.system.build.toplevel.drvPath")
+	err := j.check.wait(ctx, func(line string) {
+		fmt.Fprintln(logFile, line)
+		j.log(line)
+	})
 	if err != nil {
-		return errors.New("the host config has an error")
+		return err
 	}
+	j.log("Preparing the drive setup...")
 	if err := j.command(ctx, logFile, quiet, "disko", append(j.diskoArgs(), "--dry-run")...); err != nil {
-		return errors.New("the drive setup could not be built")
+		return fmt.Errorf("could not prepare the drive setup: %w", err)
 	}
 	return nil
 }
@@ -246,7 +283,7 @@ func (j *installJob) write(ctx context.Context, logFile io.Writer, files []extra
 	quiet := func(string) {}
 	step := func(name string, args ...string) error {
 		if err := j.command(ctx, logFile, quiet, name, args...); err != nil {
-			return fmt.Errorf("%s failed", name)
+			return fmt.Errorf("%s failed: %w", name, err)
 		}
 		return nil
 	}
@@ -262,7 +299,7 @@ func (j *installJob) write(ctx context.Context, logFile io.Writer, files []extra
 		}
 	}()
 	if err := j.command(ctx, logFile, quiet, "env", append([]string{"DISKO_SKIP_SWAP=1", "disko"}, j.diskoArgs()...)...); err != nil {
-		return errors.New("disko failed")
+		return fmt.Errorf("disko failed: %w", err)
 	}
 	if !mounted() {
 		return errors.New("disko did not mount the drives at " + mountPoint)
@@ -287,13 +324,41 @@ func (j *installJob) write(ctx context.Context, logFile io.Writer, files []extra
 	}
 
 	j.stage(stageBuild)
+	j.log("Reading the config again. This can take a few minutes...")
+	var recipe, system string
+	err = j.command(ctx, logFile, func(line string) {
+		if m := systemPaths.FindStringSubmatch(line); m != nil {
+			recipe, system = m[1], m[2]
+		}
+	}, "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw",
+		"git+file://"+j.repo+"#nixosConfigurations."+j.host.name+".config.system.build.toplevel",
+		"--apply", `system: "${system.drvPath} ${system}"`)
+	if err != nil {
+		return fmt.Errorf("could not read %s's config: %w", j.host.name, err)
+	}
+	if system == "" {
+		return errors.New("nix did not say which system to build")
+	}
+	j.log("Copying the build recipes to the new drive...")
+	err = j.command(ctx, logFile, nil, "nix", "--extra-experimental-features", "nix-command flakes", "copy",
+		"--derivation", "--no-check-sigs", "--to", mountPoint, recipe)
+	if err != nil {
+		return fmt.Errorf("copying the build recipes failed: %w", err)
+	}
+	j.log("Downloading and building the system...")
+	err = j.command(ctx, logFile, nil, "nix", "--extra-experimental-features", "nix-command flakes", "build",
+		"--verbose", "--no-link", "--store", mountPoint, "--extra-substituters", "auto?trusted=1",
+		"--option", "use-cgroups", "false", recipe+"^out")
+	if err != nil {
+		return fmt.Errorf("building the system failed: %w", err)
+	}
 	err = j.command(ctx, logFile, func(line string) {
 		if strings.HasPrefix(line, "installing the boot loader") {
 			j.stage(stageBoot)
 		}
-	}, "nixos-install", "--verbose", "--no-channel-copy", "--no-root-password", "--flake", j.flake(), "--root", mountPoint)
+	}, "nixos-install", "--no-channel-copy", "--no-root-password", "--system", system, "--root", mountPoint)
 	if err != nil {
-		return errors.New("nixos-install failed")
+		return fmt.Errorf("nixos-install failed: %w", err)
 	}
 	return nil
 }

@@ -306,6 +306,7 @@ pub struct Island {
     pub(super) stale: bool,
     /// Features that changed while a panel was open, laying it out again only if it shows them.
     pub(super) changed: HashSet<&'static str>,
+    pub(super) wheels: HashMap<SharedString, crate::spring::Wheel>,
     pub(super) offsets: HashMap<SharedString, f32>,
     /// Where each panel was scrolled to when it last closed, so it opens there again.
     pub(super) scrolled: HashMap<Panel, HashMap<SharedString, f32>>,
@@ -443,6 +444,7 @@ impl Island {
             texts: HashMap::new(),
             stale: false,
             changed: HashSet::new(),
+            wheels: HashMap::new(),
             offsets: HashMap::new(),
             scrolled: HashMap::new(),
             chrome: Vec::new(),

@@ -454,11 +454,24 @@ func (m *model) drawReview(g *grid) {
 
 func (m *model) drawLog(g *grid, y, rows int, errors bool) {
 	g.box(2, y, 76, rows+2, "Log")
-	lines := m.log[max(0, len(m.log)-rows):]
+	type row struct {
+		text string
+		st   style
+	}
+	var shown []row
 	failed := false
-	for i, l := range lines {
+	for _, l := range m.log[max(0, len(m.log)-rows):] {
 		failed = failed || strings.Contains(l, "error:")
-		g.put(4, y+1+i, fit(l, 72), pick(errors && failed, red, dim))
+		if !errors {
+			shown = append(shown, row{fit(l, 72), dim})
+			continue
+		}
+		for _, part := range wrap(l, 72) {
+			shown = append(shown, row{part, pick(failed, red, dim)})
+		}
+	}
+	for i, r := range shown[max(0, len(shown)-rows):] {
+		g.put(4, y+1+i, r.text, r.st)
 	}
 }
 

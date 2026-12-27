@@ -64,6 +64,18 @@ pub enum RowIcon {
 /// Moves the rows in view by a number of rows, leaving the selection where it is.
 pub type Scroll = Rc<dyn Fn(i32, &mut dyn Ui)>;
 
+pub const ROW_STRIDE: f32 = 50.0;
+
+#[derive(Clone)]
+pub enum RowScroll {
+    Steps(Scroll),
+    Smooth {
+        moving: bool,
+        offset: f32,
+        by: Rc<dyn Fn((f32, bool), &mut dyn Ui)>,
+    },
+}
+
 pub struct Filters {
     pub tabs: Vec<TabLabel>,
     pub selected: usize,
@@ -135,7 +147,7 @@ pub struct SearchView {
     /// Rows may show pictures, so every row's icon slot is made wide enough for one and names
     /// line up however many are in view.
     pub pictures: bool,
-    pub on_scroll: Scroll,
+    pub on_scroll: RowScroll,
     /// The pointer, not the keys, moved the selection last, so it follows quicker.
     pub pointed: bool,
     pub preview: Option<SearchPreview>,

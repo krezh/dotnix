@@ -169,7 +169,7 @@ pub(super) fn gallery(view: GalleryView) -> Node {
         .flex_none()
         .scrolled_to("gallery", offset)
         .soft_edges()
-        .on_rows(view.on_rows)
+        .on_rows(crate::components::search::RowScroll::Steps(view.on_rows))
         .child(content);
     let caption = div()
         .w(width)

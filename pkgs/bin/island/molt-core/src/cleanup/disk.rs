@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use super::containers::podman;
 use super::filesystem::home;
 use super::games::library_roots;
 use super::model::{CleanupKind, DiskUsage, Volume};
@@ -53,6 +54,7 @@ fn anchors(kind: CleanupKind) -> Vec<PathBuf> {
     match kind {
         CleanupKind::Nix => vec![PathBuf::from("/nix")],
         CleanupKind::Docker => vec![PathBuf::from("/var/lib/docker")],
+        CleanupKind::Podman => podman::storage().into_iter().collect(),
         CleanupKind::Journals => vec![PathBuf::from("/var/log")],
         CleanupKind::Development | CleanupKind::Caches | CleanupKind::Trash => {
             home().into_iter().collect()

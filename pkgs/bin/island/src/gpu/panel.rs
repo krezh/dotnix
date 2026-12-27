@@ -21,7 +21,7 @@ use crate::{
         marquee::{FADE as MARQUEE_FADE, GAP as MARQUEE_GAP, SPEED as MARQUEE_SPEED},
         motion::{MORPH, stagger},
         popover::{cover, opener_shown, rows_shown},
-        search::Scroll as Rows,
+        search::RowScroll as Rows,
         slider::OnChange,
     },
     math::{color, mix, mixed, smoothstep},

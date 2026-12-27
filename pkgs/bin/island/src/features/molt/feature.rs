@@ -38,7 +38,7 @@ impl Surface for Molt {
         ("molt-option", &["settings"]),
         ("molt-notes", &["file-text"]),
         ("molt-clean-nix", &["box"]),
-        ("molt-clean-docker", &["container", "package"]),
+        ("molt-clean-containers", &["container", "package"]),
         ("molt-clean-development", &["code"]),
         ("molt-clean-caches", &["folder"]),
         ("molt-clean-games", &["gamepad-2", "gamepad"]),

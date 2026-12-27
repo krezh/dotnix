@@ -5,6 +5,7 @@ use std::time::Duration;
 pub enum CleanupKind {
     Nix,
     Docker,
+    Podman,
     Development,
     Caches,
     Games,
@@ -14,9 +15,10 @@ pub enum CleanupKind {
 }
 
 impl CleanupKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Nix,
         Self::Docker,
+        Self::Podman,
         Self::Development,
         Self::Caches,
         Self::Games,
@@ -29,6 +31,7 @@ impl CleanupKind {
         match self {
             Self::Nix => "Nix store & generations",
             Self::Docker => "Docker",
+            Self::Podman => "Podman",
             Self::Development => "Development artifacts",
             Self::Caches => "Application caches",
             Self::Games => "Game caches & Proton",
@@ -42,6 +45,7 @@ impl CleanupKind {
         match self {
             Self::Nix => "Old generations and\nunreferenced store paths",
             Self::Docker => "Unused images, containers,\nvolumes, and build cache",
+            Self::Podman => "Unused images, containers,\npods, networks, and volumes",
             Self::Development => "Rust, JavaScript, Python,\nZig, and direnv build data",
             Self::Caches => "User, package-manager, and\nsandbox application caches",
             Self::Games => "Shader caches of uninstalled\ngames and unused Proton builds",
@@ -54,7 +58,7 @@ impl CleanupKind {
     pub const fn icon(self) -> &'static str {
         match self {
             Self::Nix => "drive-harddisk-symbolic",
-            Self::Docker => "package-x-generic-symbolic",
+            Self::Docker | Self::Podman => "package-x-generic-symbolic",
             Self::Development => "applications-engineering-symbolic",
             Self::Caches => "folder-symbolic",
             Self::Games => "input-gaming-symbolic",
@@ -70,6 +74,7 @@ impl CleanupKind {
         match self {
             Self::Nix => Hue::Blue,
             Self::Docker => Hue::Sapphire,
+            Self::Podman => Hue::Teal,
             Self::Development => Hue::Mauve,
             Self::Caches => Hue::Peach,
             Self::Games => Hue::Green,

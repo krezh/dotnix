@@ -42,7 +42,12 @@
         memoryPercent = 200;
       };
       fileSystems = lib.mkImageMediaOverride {
-        "/nix/.rw-store" = lib.mkImageMediaOverride { options = [ "size=150%" ]; };
+        "/nix/.rw-store" = lib.mkImageMediaOverride {
+          options = [
+            "size=150%"
+            "nr_inodes=0"
+          ];
+        };
       };
 
       security.sudo.wheelNeedsPassword = false;

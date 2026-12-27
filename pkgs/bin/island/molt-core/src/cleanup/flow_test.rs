@@ -234,7 +234,7 @@ fn scanning_again_starts_over() {
     let effects = press(&mut screen);
     assert!(matches!(
         effects.as_slice(),
-        [Effect::Scan { serial, kinds, .. }] if *serial == before + 1 && kinds.len() == 8
+        [Effect::Scan { serial, kinds, .. }] if *serial == before + 1 && kinds.as_slice() == CleanupKind::ALL
     ));
     assert!(screen.scanning);
     assert!(screen.groups.is_empty());

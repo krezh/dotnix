@@ -191,7 +191,7 @@ impl Island {
                         < FOLLOW_SLACK
             })
         });
-        if at_end && view.blocks.iter().any(Block::follows_end) {
+        if at_end && !self.wheels.contains_key(BODY) && view.blocks.iter().any(Block::follows_end) {
             self.offsets.insert(BODY.into(), f32::MAX);
         }
         let following: Vec<SharedString> = self.active_built().map_or_else(Vec::new, |built| {
@@ -200,6 +200,7 @@ impl Island {
                 .iter()
                 .filter(|area| {
                     area.follows
+                        && !self.wheels.contains_key(&area.key)
                         && area.reach - self.offsets.get(&area.key).copied().unwrap_or(area.reach)
                             < FOLLOW_SLACK
                 })
@@ -439,6 +440,16 @@ impl Island {
     /// Shows `built` on `layer` from now on, what eases, rises or grows in it carrying on from
     /// what showed there before.
     pub(super) fn adopt(&mut self, layer: usize, mut built: Built) {
+        if self.stage.active_layer() == Some(layer)
+            && built.hits.iter().any(|hit| {
+                matches!(
+                    hit.on_rows,
+                    Some(crate::components::search::RowScroll::Smooth { moving: true, .. })
+                )
+            })
+        {
+            self.reenter = true;
+        }
         for area in &built.scrolling {
             // The wheel carries on from where its owner scrolled it.
             if area.fixed {

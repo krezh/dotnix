@@ -19,7 +19,6 @@
         unrar
         gum
         duf
-        isd
         cava
         glow
         hyperfine

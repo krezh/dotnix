@@ -6,10 +6,11 @@ use super::{
 };
 use crate::{
     components::overscroll::{REACH, settle},
+    components::search::RowScroll,
     config::Widget,
     gpu::renderer::inside,
     panel::SharedString,
-    spring::{Spring, unrubber},
+    spring::{Spring, Wheel, unrubber},
     stage::{Mode, SHAPE_SPRING},
 };
 
@@ -57,7 +58,7 @@ impl Island {
             } else {
                 WHEEL_PIXELS
             };
-            menu.scroll(-delta * pixels);
+            menu.scroll(-delta * pixels, touch);
             self.dirty = true;
             return;
         }
@@ -65,7 +66,17 @@ impl Island {
         let rows = self
             .active_built()
             .and_then(|built| built.under(local).find_map(|hit| hit.on_rows.clone()));
-        if let Some(rows) = rows {
+        if let Some(RowScroll::Smooth { by, .. }) = rows {
+            let pixels = if touch {
+                PIXELS_PER_NOTCH
+            } else {
+                WHEEL_PIXELS
+            };
+            by((-delta * pixels, touch), &mut IslandUi { island: self });
+            self.reenter = true;
+            return;
+        }
+        if let Some(RowScroll::Steps(rows)) = rows {
             let per_notch = if touch {
                 PIXELS_PER_NOTCH / ROW_PIXELS
             } else {
@@ -89,12 +100,17 @@ impl Island {
                     let [left, top, right, bottom] = area.seen;
                     inside([left, top, right - left, bottom - top], local)
                 })
-                .map(|area| (area.key.clone(), area.reach))
+                .map(|area| (area.key.clone(), area.reach, area.now(&self.offsets)))
         });
-        if let Some((key, reach)) = area {
-            if touch && reach > 0.0 {
+        if let Some((key, reach, current)) = area {
+            if reach <= 0.0 {
+                self.wheels.remove(&key);
+                return;
+            }
+            if touch {
+                self.wheels.remove(&key);
                 let moved = delta * PIXELS_PER_NOTCH;
-                let offset = self.offsets.entry(key.clone()).or_default();
+                let offset = self.offsets.entry(key.clone()).or_insert(current);
                 let over = self.overs.entry(key.clone()).or_insert_with(|| Over {
                     pull: 0.0,
                     last: None,
@@ -113,9 +129,12 @@ impl Island {
                 self.rescrolled(&key);
                 return;
             }
-            let offset = self.offsets.entry(key.clone()).or_default();
-            *offset = (*offset - delta * WHEEL_PIXELS).clamp(0.0, reach);
-            self.rescrolled(&key);
+            let offset = self.offsets.entry(key.clone()).or_insert(current);
+            self.wheels
+                .entry(key)
+                .or_insert_with(|| Wheel::new(*offset))
+                .turn(-delta * WHEEL_PIXELS, reach);
+            self.dirty = true;
             return;
         }
         let scroll = self.answer_at(at, |hit| hit.on_scroll.clone());
@@ -129,6 +148,36 @@ impl Island {
             && let Some(feature) = self.stage.features.get(name)
         {
             feature.rim_scrolled(delta);
+        }
+    }
+}
+
+impl Island {
+    pub(super) fn advance_wheels(&mut self, dt: f32, now: Instant) {
+        if self.wheels.is_empty() {
+            return;
+        }
+        let Some(built) = self
+            .stage
+            .active_layer()
+            .and_then(|layer| self.built.get_mut(&layer))
+        else {
+            self.wheels.clear();
+            return;
+        };
+        self.wheels.retain(|key, wheel| {
+            let Some(area) = built.scrolling.iter().find(|area| &area.key == key) else {
+                return false;
+            };
+            let Some(offset) = self.offsets.get_mut(key) else {
+                return false;
+            };
+            let moving = wheel.advance(offset, area.reach, dt, now);
+            self.stale |= built.outscrolled(key, &self.offsets);
+            moving
+        });
+        if !self.stale {
+            built.rescroll(&self.offsets);
         }
     }
 }

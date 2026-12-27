@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -231,6 +232,85 @@ func TestCheckDevices(t *testing.T) {
 	}
 }
 
+func TestConfigCheckRunsInBackground(t *testing.T) {
+	m := sample()
+	started, release := make(chan string, 4), make(chan error)
+	m.evaluate = func(_, _, host string) func(context.Context, func(string)) error {
+		return func(ctx context.Context, log func(string)) error {
+			started <- host
+			log("fetching nixpkgs")
+			select {
+			case err := <-release:
+				return err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	}
+	m.hosts[0].secrets, m.hosts[2].secrets = nil, nil
+	m.goTo(scrHost)
+	m.sel = 0
+	press(m, "enter")
+	odin := m.check
+	if h := <-started; h != "odin" {
+		t.Fatalf("checked %s", h)
+	}
+	m.goTo(scrHost)
+	m.sel = 2
+	press(m, "enter")
+	<-odin.done
+	thor := m.check
+	if h := <-started; h != "thor" || !odin.failed() {
+		t.Fatal("choosing another host did not replace the check")
+	}
+	m.checkConfig()
+	if m.check != thor {
+		t.Error("the same host was checked twice")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := thor.wait(ctx, func(string) {}); !errors.Is(err, context.Canceled) || thor.finished() {
+		t.Errorf("cancelled wait: %v", err)
+	}
+	release <- errors.New("no space")
+	<-thor.done
+	if err := thor.wait(t.Context(), func(string) {}); err == nil || !strings.Contains(err.Error(), "no space") {
+		t.Errorf("wait = %v", err)
+	}
+	m.checkConfig()
+	if m.check == thor {
+		t.Error("a failed check was not started again")
+	}
+	var lines []string
+	go func() { <-started; release <- nil }()
+	if err := m.check.wait(t.Context(), func(l string) { lines = append(lines, l) }); err != nil {
+		t.Error(err)
+	}
+	m.check.mu.Lock()
+	defer m.check.mu.Unlock()
+	if len(lines) == 0 {
+		t.Error("nothing was shown while waiting")
+	}
+}
+
+func TestCommandReportsCause(t *testing.T) {
+	script := `echo "error: unable to download"; echo "error (ignored): error: busy"; echo "warning: error: retrying"; echo "error:"; echo "   error: No space left on device"; echo "error: 1 dependencies failed"; exit 1`
+	err := runCommand(t.Context(), io.Discard, func(string) {}, "sh", "-c", script)
+	if err == nil || err.Error() != "No space left on device" {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestFailShowsWholeError(t *testing.T) {
+	m := sample()
+	m.goTo(scrFail)
+	m.log = []string{"one", "two", "error: could not read thor's config: creating file '/nix/store/" + strings.Repeat("x", 90) + "': No space left on device"}
+	if s := strings.Join(m.draw().text(), "\n"); !strings.Contains(s, "No space left on device") {
+		t.Errorf("the error is cut off:\n%s", s)
+	}
+}
+
 func TestRetryKeepsErasedDrives(t *testing.T) {
 	for stage, resume := range map[int]bool{stageRead: false, stageErase: false, stageBuild: true, stageBoot: true} {
 		m := sample()
@@ -307,6 +387,9 @@ func sample() *model {
 	const persist = "/persist/etc/ssh/ssh_host_ed25519_key"
 	m := newModel(config{})
 	m.send = func(tea.Msg) {}
+	m.evaluate = func(string, string, string) func(context.Context, func(string)) error {
+		return func(context.Context, func(string)) error { return nil }
+	}
 	m.width, m.height = gridWidth, gridHeight
 	m.online, m.iface = true, "enp10s0"
 	m.networks = []network{{"Hemma-5G", 90, false}, {"Hemma", 80, false}, {"Granne", 20, false}, {"Cafe Guest", 10, true}}

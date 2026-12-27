@@ -33,7 +33,7 @@ use crate::{
     components::{
         chart::{Phase, Series},
         popover::SHADOW_SPREAD,
-        search::Scroll as Rows,
+        search::RowScroll as Rows,
         slider::OnChange,
         text::Style as TextStyle,
     },

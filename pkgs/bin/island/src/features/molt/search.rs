@@ -274,7 +274,7 @@ pub(super) fn search(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, V
         }),
         rows,
         pictures: false,
-        on_scroll: std::rc::Rc::new(|_, _| {}),
+        on_scroll: crate::components::search::RowScroll::Steps(std::rc::Rc::new(|_, _| {})),
         pointed: false,
         preview: None,
         fill: false,

@@ -83,6 +83,7 @@ impl Island {
         }
         self.aim_grips();
         self.aim_glides();
+        self.advance_wheels(dt, now);
         for over in self.overs.values_mut() {
             if over.pull != 0.0 {
                 if over.last.is_some_and(|last| now - last < LET_GO) {

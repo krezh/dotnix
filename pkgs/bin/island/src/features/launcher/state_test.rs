@@ -177,3 +177,29 @@ fn closing_the_panel_resets_the_query_selection_and_scroll() {
     assert_eq!(local.selection.selected, 0);
     assert_eq!(local.selection.top, 0);
 }
+
+#[test]
+fn wheel_moves_through_partial_rows_and_touch_interrupts_it() {
+    let ids: Vec<String> = (0..15).map(|i| format!("App {i:02}")).collect();
+    let mut local = Local::default();
+    local.sync(&apps(&ids.iter().map(String::as_str).collect::<Vec<_>>()));
+    let now = std::time::Instant::now();
+    local.scroll(69.0, false);
+    local.advance(0.03, now);
+    assert!((0.0..50.0).contains(&local.fraction()));
+    assert!(local.fraction() > 0.0);
+    local.advance(0.5, now);
+    assert_eq!(local.selection.top, 1);
+    assert_eq!(local.fraction(), 19.0);
+    local.point(1 + ROWS);
+    assert_eq!(local.selection.top, 1);
+    local.scroll(69.0, false);
+    local.scroll(-5.0, true);
+    local.advance(0.5, now);
+    assert_eq!(local.fraction(), 14.0);
+    local.scroll(69.0, false);
+    local.search(|query| query.push('a'));
+    local.advance(0.5, now);
+    assert_eq!(local.selection.top, 0);
+    assert_eq!(local.fraction(), 0.0);
+}
