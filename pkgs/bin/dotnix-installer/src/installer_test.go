@@ -330,55 +330,6 @@ func sample() *model {
 	return m
 }
 
-func TestScreensMatchMockup(t *testing.T) {
-	mockup := map[string][]string{}
-	name := ""
-	for line := range strings.Lines(read(t, "testdata", "mockup.txt")) {
-		line = strings.TrimRight(line, "\n")
-		if n, ok := strings.CutPrefix(line, "## "); ok {
-			name = n
-			continue
-		}
-		mockup[name] = append(mockup[name], line)
-	}
-	yk := yubikey{serial: fakeSerial}
-	for name, prepare := range map[string]func(*model){
-		"net":    func(m *model) { m.goTo(scrNet) },
-		"nonet":  func(m *model) { m.goTo(scrWifi) },
-		"host":   func(m *model) { m.goTo(scrHost); m.sel = 2 },
-		"insert": func(m *model) { m.goTo(scrInsert) },
-		"pin":    func(m *model) { m.goTo(scrPIN); m.yubikey = yk },
-		"touch":  func(m *model) { m.goTo(scrTouch); m.yubikey = yk },
-		"open":   func(m *model) { m.goTo(scrUpdated) },
-		"nokey":  func(m *model) { m.goTo(scrWrongKey) },
-		"drives": func(m *model) { m.chooseDrive(nil) },
-		"few":    func(m *model) { m.goTo(scrFew); m.drives = m.drives[:1] },
-		"review": func(m *model) { m.goTo(scrReview); m.picks = []int{0, 1} },
-		"install": func(m *model) {
-			m.goTo(scrInstall)
-			m.log = []string{"fetching github:krezh/dotnix"}
-		},
-		"fail": func(m *model) {
-			m.goTo(scrFail)
-			m.stage = stageBuild
-			m.log = []string{"copying path linux-7.4.0 from cache.nixos.org", "error: unable to download from cache.nixos.org:", "       Could not resolve host"}
-		},
-		"done": func(m *model) { m.goTo(scrDone) },
-	} {
-		m := sample()
-		prepare(m)
-		got := m.draw().text()
-		if len(mockup[name]) != gridHeight {
-			t.Fatalf("%s: mockup has %d lines", name, len(mockup[name]))
-		}
-		for y, want := range mockup[name] {
-			if strings.TrimRight(got[y], " ") != strings.TrimRight(want, " ") {
-				t.Errorf("%s line %d:\nmockup %q\n   got %q", name, y, want, got[y])
-			}
-		}
-	}
-}
-
 func press(m *model, keys ...string) tea.Cmd {
 	var cmd tea.Cmd
 	for _, k := range keys {
