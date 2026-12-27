@@ -9,9 +9,9 @@ use crate::{
 };
 
 /// "Up 2 d 3 h", "Up 3 h 12 min", "Up 12 min".
-fn uptime(p: &PanelCx<'_>) -> Option<String> {
+fn uptime(redraw: impl FnOnce(std::time::Duration)) -> Option<String> {
     let up = sys::uptime()?;
-    p.redraw_in(next_change(Label::Span, up));
+    redraw(next_change(Label::Span, up));
     Some(format!("Up {}", span(up.as_secs())))
 }
 
@@ -36,7 +36,10 @@ impl Surface for Session {
     fn widget(&self, _: &str, _: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
         Some(
             w.base()
-                .tip("Session")
+                .tip(
+                    uptime(|after| w.redraw_in(after))
+                        .map_or_else(|| "Session".to_owned(), |up| format!("Session · {up}")),
+                )
                 .glyph(w.glyph("session-shutdown"), TEXT)
                 .on_click(w.toggle(Self::panel_handle())),
         )
@@ -64,7 +67,7 @@ impl Surface for Session {
             .collect();
         let note = match armed {
             Some(action) => format!("Click {} again to confirm", action.label()),
-            None => uptime(p).unwrap_or_default(),
+            None => uptime(|after| p.redraw_in(after)).unwrap_or_default(),
         };
         Some(PanelView {
             scroll: false,

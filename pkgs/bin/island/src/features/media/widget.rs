@@ -7,7 +7,8 @@ use crate::{
     bar::{self, GLYPH, ICON_GAP},
     bar_widget::{BarWidget, Part},
     features::{Surface, WidgetCx},
-    theme::{ACCENT, OVERLAY2},
+    theme::{ACCENT, MAUVE, OVERLAY2},
+    tooltip::{AgendaRow, Tooltip},
 };
 
 const MEDIA_W: f32 = 180.0;
@@ -21,11 +22,25 @@ fn playing(track: Option<&Track>) -> bool {
     track.is_some_and(|track| track.playing)
 }
 
-fn tip(track: &Track) -> String {
-    if track.artist.is_empty() {
-        format!("{} · {}", track.title, track.identity)
+fn tip(track: &Track) -> Tooltip {
+    let mut rows = Vec::new();
+    if !track.artist.is_empty() {
+        rows.push(AgendaRow::new("Artist", track.artist.clone(), MAUVE));
+    }
+    if !track.album.is_empty() {
+        rows.push(AgendaRow::new("Album", track.album.clone(), OVERLAY2));
+    }
+    let status = if track.stopped {
+        "Stopped"
+    } else if track.playing {
+        "Playing"
     } else {
-        format!("{} · {} · {}", track.title, track.artist, track.identity)
+        "Paused"
+    };
+    rows.push(AgendaRow::new("Player", track.identity.clone(), ACCENT).tagged(status));
+    Tooltip::Details {
+        heading: track.title.clone().into(),
+        rows,
     }
 }
 
@@ -42,7 +57,7 @@ impl Media {
         let slot = MEDIA_W - 2.0 * w.padding() - GLYPH - ICON_GAP;
         let widget = w
             .compact()
-            .tip(track.map_or_else(|| "Nothing playing".to_owned(), tip))
+            .tooltip(track.map_or_else(|| Tooltip::text("Nothing playing"), tip))
             .parts(glyph.map(|path| Part::glyph(path, tint).fixed()))
             .parts(track.map(|track| Part::marquee(track.title.clone(), slot)))
             .on_click(w.toggle(Self::panel_handle()))
@@ -83,7 +98,9 @@ pub(super) fn rest_width(widget: &str, spacing: f32) -> f32 {
 
 pub(super) fn widget(widget: &str, track: Option<&Track>, w: &WidgetCx<'_>) -> Option<BarWidget> {
     match widget {
-        VISUALIZER => playing(track).then(|| Media::spectrum(w)),
+        VISUALIZER => track
+            .filter(|track| track.playing)
+            .map(|track| Media::spectrum(w).tooltip(tip(track))),
         _ => Some(Media::now_playing(track, w)),
     }
 }

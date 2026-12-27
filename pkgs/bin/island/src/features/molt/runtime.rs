@@ -66,6 +66,7 @@ enum Request {
     Checked(bool, Result<Report, String>),
     /// Reads Home afresh, as the panel opens.
     OpenHome,
+    LoadedHome(Box<Home>, Option<flow::Effect>),
     Home(Msg),
     OpenInputs,
     Inputs(inputs::Msg),
@@ -759,6 +760,14 @@ impl Checking {
     }
 }
 
+fn load_home(requests: &Sender<Request>) {
+    let requests = requests.clone();
+    thread::spawn(move || {
+        let (home, effect) = Home::load(Vec::new());
+        let _ = requests.send(Request::LoadedHome(Box::new(home), effect));
+    });
+}
+
 fn work(
     feed: &Feed<Updates>,
     incoming: &mpsc::Receiver<Request>,
@@ -782,6 +791,10 @@ fn work(
     };
     let mut checking = Checking::default();
     resume(requests.clone());
+    // Warm the local cards without fetching the repository or unlocking history.
+    load_home(requests);
+    let mut loading_home = true;
+    let mut check_home = false;
     checking.ask(false, &mut state, &mut cache, requests);
     if !publish(feed, &state, &mut published) {
         return Ended::Unwanted;
@@ -804,21 +817,29 @@ fn work(
                 checking.done(fetch, checked, &mut state, &mut cache, requests);
             }
             Ok(Request::OpenHome) => {
-                let reviewed = state
+                if !loading_home {
+                    load_home(requests);
+                    loading_home = true;
+                }
+                check_home = true;
+                read_history(&mut state, requests);
+            }
+            Ok(Request::LoadedHome(mut opened, effect)) => {
+                loading_home = false;
+                opened.reviewed = state
                     .review
                     .iter()
                     .filter(|review| !switched(review))
                     .map(|review| review.report.target)
                     .collect();
-                let (mut opened, effect) = Home::load(reviewed);
                 let pulling = state.home.as_deref().and_then(Home::pulling);
                 if let Some(pulling) = pulling {
                     opened.repository = pulling;
-                } else if let Some(effect) = effect {
-                    spawn(effect, opened.clone(), requests.clone());
+                } else if check_home && let Some(effect) = effect {
+                    spawn(effect, (*opened).clone(), requests.clone());
                 }
-                state.home = Some(Arc::new(opened));
-                read_history(&mut state, requests);
+                check_home = false;
+                state.home = Some(Arc::from(opened));
             }
             Ok(Request::ReadHistory) => read_history(&mut state, requests),
             Ok(Request::Unlock) => {
@@ -846,13 +867,7 @@ fn work(
             Ok(Request::Build(msg)) => building.build(&mut state, *msg, requests),
             Ok(Request::Review(msg)) => building.review(&mut state, msg, requests),
             Ok(Request::Resumed(report, mode)) if state.review.is_none() => {
-                let mut screen = review::Review::open(*report, Vec::new());
-                screen.activation = Some(review::Activation {
-                    mode,
-                    started: Instant::now(),
-                    outcome: None,
-                });
-                state.review = Some(Arc::new(screen));
+                state.review = Some(Arc::new(review::Review::resumed(*report, mode)));
                 state.seen_activation = false;
             }
             Ok(Request::Resumed(..)) => {}

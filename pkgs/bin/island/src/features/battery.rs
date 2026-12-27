@@ -35,7 +35,7 @@ pub(super) fn set_low(low: u8) {
     LOW_AT.store(low, Ordering::Relaxed);
 }
 
-fn low_at() -> u8 {
+pub(super) fn low_at() -> u8 {
     LOW_AT.load(Ordering::Relaxed)
 }
 

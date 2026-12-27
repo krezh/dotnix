@@ -22,7 +22,7 @@
       run = command: noRepeat (spawn command);
       runFloating = command: noRepeat (spawnFloating command);
 
-      term = "${lib.getExe pkgs.ghostty} +new-window";
+      term = lib.getExe config.homeModules.monstar.package;
       chomp = lib.getExe pkgs.chomp;
       fileManager = lib.getExe config.programs.luciole.package;
       passwords = lib.getExe pkgs.proton-pass;

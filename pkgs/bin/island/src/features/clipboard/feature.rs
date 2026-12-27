@@ -47,8 +47,8 @@ impl Surface for Clipboard {
 
     type Local = Picker;
 
-    fn widget(&self, _: &str, _: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
-        widget::widget(w)
+    fn widget(&self, _: &str, state: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+        widget::widget(state, w)
     }
 
     fn panel<'a>(&self, state: &State, p: &PanelCx<'a>) -> Option<PanelView> {

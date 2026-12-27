@@ -1,6 +1,15 @@
+{ inputs, ... }:
 {
   flake.modules.homeManager.desktop-shell =
-    { config, lib, ... }:
+    {
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
+    let
+      system = pkgs.stdenv.hostPlatform.system;
+    in
     {
       homeModules.island = {
         enable = true;
@@ -77,9 +86,19 @@
           };
           whichKey.menus.browser = [
             {
+              key = "a";
+              desc = "Ardia";
+              cmd = lib.getExe' inputs.ardia.packages.${system}.default "ardia";
+            }
+            {
               key = "h";
               desc = "Helium";
               cmd = lib.getExe config.programs.helium.finalPackage;
+            }
+            {
+              key = "l";
+              desc = "Ladybird";
+              cmd = lib.getExe' inputs.ladybird.packages.${system}.default "ladybird";
             }
             {
               key = "z";

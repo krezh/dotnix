@@ -39,6 +39,7 @@ fn playing() -> Suggestion {
 fn apps_are_sorted_by_their_class() {
     assert_eq!(kind("kitty"), Kind::Terminal);
     assert_eq!(kind("com.mitchellh.ghostty"), Kind::Terminal);
+    assert_eq!(kind("dev.rockorager.monstar"), Kind::Terminal);
     assert_eq!(kind("zen"), Kind::Browser);
     assert_eq!(kind("dev.zed.Zed"), Kind::Editor);
     assert_eq!(kind("wow.exe"), Kind::Other);

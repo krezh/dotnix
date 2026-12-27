@@ -15,6 +15,9 @@ use crate::{
     features::{Surface, WidgetCx},
     math::color,
     theme::{ACCENT, CRITICAL, GREEN, SUBTEXT1, SURFACE1},
+    time,
+    tooltip::{AgendaRow, Tooltip},
+    units,
 };
 
 /// One step's bar in the droplet's strip.
@@ -149,10 +152,72 @@ fn mini(state: &Updates, now: Instant) -> Option<build_present::Mini> {
     Some(build_present::mini(state.build_shown()?, now, &IslandUnits))
 }
 
+fn build_tip(shown: &build_present::Mini) -> Tooltip {
+    let current = shown
+        .steps
+        .iter()
+        .position(|(state, _)| matches!(state, StepState::Now | StepState::Failed));
+    let tag = current.map(|index| format!("{} of {}", index + 1, shown.steps.len()).into());
+    Tooltip::Agenda {
+        heading: shown.title.clone().into(),
+        rows: vec![AgendaRow {
+            time: units::running(shown.elapsed.as_secs()).into(),
+            color: if shown.failed {
+                CRITICAL
+            } else if shown.ready {
+                GREEN
+            } else {
+                ACCENT
+            },
+            title: shown.step.into(),
+            tag,
+            detail: (!shown.note.is_empty()).then(|| shown.note.clone().into()),
+        }],
+    }
+}
+
+fn updates_tip(state: &Updates) -> Tooltip {
+    if let Some(error) = &state.error {
+        return Tooltip::text(format!("cannot check for updates: {error}"));
+    }
+    let Some(report) = &state.report else {
+        return Tooltip::text(if state.checking {
+            "Checking for updates…"
+        } else {
+            "Molt"
+        });
+    };
+    let now = time::now();
+    let ready = report
+        .watchlist
+        .iter()
+        .flat_map(|list| &list.prs)
+        .filter(|pr| pr.ready)
+        .take(2)
+        .map(|pr| AgendaRow {
+            time: format!("#{}", pr.pr_number).into(),
+            color: GREEN,
+            title: pr.title.clone().into(),
+            tag: Some("ready".into()),
+            detail: Some(pr.repo.clone().into()),
+        });
+    let commits = report.commits.iter().take(3).map(|commit| AgendaRow {
+        time: units::ago(now.saturating_sub(commit.time)).into(),
+        color: ACCENT,
+        title: commit.summary.clone().into(),
+        tag: None,
+        detail: None,
+    });
+    Tooltip::Agenda {
+        heading: state.summary().into(),
+        rows: ready.chain(commits).collect(),
+    }
+}
+
 /// The steps in small, saying in its tooltip what they are at.
 fn droplet(shown: build_present::Mini, w: &WidgetCx<'_>) -> BarWidget {
     w.compact()
-        .tip(format!("{} · {}", shown.title, shown.note))
+        .tooltip(build_tip(&shown))
         .part(Part::Drawing(strip(&shown.steps)))
         .rests_as(Part::Drawing(ring(&shown.steps)))
         .says(reached(&shown.steps))
@@ -176,15 +241,10 @@ pub(super) fn widget(state: &Updates, w: &WidgetCx<'_>) -> Option<BarWidget> {
         (None, incoming, _) if state.report.is_some() => (incoming.to_string(), ACCENT),
         _ => (String::new(), SUBTEXT1),
     };
-    let tip = match (&state.error, &state.report) {
-        (Some(error), _) => format!("cannot check for updates: {error}"),
-        (None, Some(_)) => state.summary(),
-        (None, None) => "Molt".to_owned(),
-    };
     Some(
         w.compact()
             .color(color)
-            .tip(tip)
+            .tooltip(updates_tip(state))
             .glyph(w.glyph("molt"), color)
             .part(Part::count(text))
             .part(Part::Busy(state.refreshing))

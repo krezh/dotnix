@@ -40,3 +40,32 @@ fn only_a_new_step_or_a_failure_is_news() {
     later[3] = (StepState::Failed, 1.0);
     assert_eq!(reached(&later), (3, true));
 }
+
+#[test]
+fn the_update_tip_keeps_ready_prs_ahead_of_recent_commits() {
+    use super::super::state::{Commit, Report, WatchedPr, Watchlist};
+    use super::{Tooltip, Updates, updates_tip};
+
+    let state = Updates {
+        report: Some(Report {
+            incoming: 5,
+            commits: vec![Commit::default(); 5],
+            watchlist: Some(Watchlist {
+                total: 1,
+                ready: 1,
+                prs: vec![WatchedPr {
+                    ready: true,
+                    title: "Fix".into(),
+                    ..WatchedPr::default()
+                }],
+            }),
+            ..Report::default()
+        }),
+        ..Updates::default()
+    };
+    let Tooltip::Agenda { rows, .. } = updates_tip(&state) else {
+        panic!("missing updates")
+    };
+    assert_eq!(rows.len(), 4);
+    assert_eq!(&*rows[0].title, "Fix");
+}

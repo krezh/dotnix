@@ -127,7 +127,7 @@ impl Surface for Power {
         let level = battery.level;
         Some(
             w.battery(&battery, state.refreshing)
-                .tip(format!("Battery low · {}", battery.percent()))
+                .tip(format!("Battery low · {} remaining", battery.percent()))
                 .part(Part::text(battery.percent(), Emphasis::Label))
                 .says(level / NEWS_STEP)
                 .on_click(w.toggle(Panel::Dashboard))

@@ -98,16 +98,27 @@ fn report(reading: &Reading) {
     }
 }
 
-fn tip(battery: &Battery) -> String {
+fn tip(battery: &Battery, power: &Power) -> crate::tooltip::Tooltip {
+    use crate::tooltip::{AgendaRow, Tooltip};
     let level = format!("~{}%", battery.percent);
     let voltage = format!("{:.2} V", battery.voltage_mv as f32 / 1000.0);
-    let state = match battery.power.as_deref() {
-        Some("usb") => " · wired (USB power)",
-        Some("external") => " · wired (external power)",
-        Some("battery") => " · wired",
-        _ => " · wireless",
+    let connection = match battery.power.as_deref() {
+        Some("usb") => "Wired · USB power",
+        Some("external") => "Wired · External power",
+        Some("battery") => "Wired",
+        _ => "Wireless",
     };
-    format!("ZOWIE mouse · {level} · {voltage}{state}")
+    let mut row = AgendaRow::new(level, connection, power.color());
+    row.detail = Some(voltage.into());
+    if power.charging {
+        row = row.tagged("Charging");
+    } else if power.low() {
+        row = row.tagged("Low");
+    }
+    Tooltip::Details {
+        heading: power.name.clone(),
+        rows: vec![row],
+    }
 }
 
 pub struct Zowie {
@@ -191,7 +202,7 @@ impl Surface for Zowie {
         let power = self.batteries(state).pop()?;
         Some(
             w.battery(&power, state.refreshing)
-                .tip(tip(battery))
+                .tooltip(tip(battery, &power))
                 .on_click(w.toggle(Panel::Dashboard))
                 .on_right(w.call(Zowie::refresh)),
         )

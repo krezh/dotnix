@@ -52,6 +52,7 @@ impl Default for Paste {
             terminal_keys: "ctrl+shift+v".to_owned(),
             terminals: [
                 "com.mitchellh.ghostty",
+                "dev.rockorager.monstar",
                 "kitty",
                 "foot",
                 "footclient",

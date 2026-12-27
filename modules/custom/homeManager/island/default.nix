@@ -1356,6 +1356,7 @@
                 type = lib.types.listOf lib.types.str;
                 default = [
                   "com.mitchellh.ghostty"
+                  "dev.rockorager.monstar"
                   "kitty"
                   "foot"
                   "footclient"

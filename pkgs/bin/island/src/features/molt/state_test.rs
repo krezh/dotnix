@@ -78,3 +78,25 @@ fn a_reviewed_build_is_forgotten_unless_it_is_being_switched_to() {
     state.forget_review();
     assert!(state.review.is_some());
 }
+
+#[test]
+fn resumed_switch_keeps_the_build_in_the_panel_and_bubble() {
+    use molt_core::{build::present::StepState, report::present};
+    use std::time::Instant;
+
+    let report = reviewed().review.unwrap().report.as_ref().clone();
+    let review = Review::resumed(report, ActivationMode::Switch);
+    let panel = present::view(&review, &super::super::format::IslandUnits);
+    let bubble = present::mini(&review, Instant::now()).unwrap();
+    assert_eq!(panel.steps.len(), 4);
+    assert_eq!(bubble.steps.len(), 4);
+    for (index, step) in panel.steps.iter().enumerate() {
+        let expected = if index < 3 {
+            StepState::Done
+        } else {
+            StepState::Now
+        };
+        assert_eq!(step.state, expected);
+        assert_eq!(bubble.steps[index].0, expected);
+    }
+}

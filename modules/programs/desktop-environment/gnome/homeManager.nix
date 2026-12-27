@@ -69,7 +69,7 @@
           favorite-apps = [
             "org.gnome.Nautilus.desktop"
             "zen-twilight.desktop"
-            "com.mitchellh.ghostty.desktop"
+            "dev.rockorager.monstar.desktop"
           ];
         };
 
@@ -216,7 +216,7 @@
 
         "org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0" = {
           name = "Terminal";
-          command = "ghostty";
+          command = "monstar";
           binding = "<Super>Return";
         };
 

@@ -172,7 +172,7 @@ impl Surface for Disk {
         Some(
             w.compact()
                 .color(CRITICAL)
-                .tip(format!("{free} free on {}", low.mount))
+                .tip(format!("Low disk space · {free} free on {}", low.mount))
                 .glyph(w.glyph("disk"), CRITICAL)
                 .part(Part::text(free, Emphasis::Label))
                 .on_click(w.toggle(System::panel_handle()))

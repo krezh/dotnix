@@ -91,7 +91,7 @@ impl Surface for Caffeine {
     fn widget(&self, _: &str, _: &bool, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
         Some(
             w.base()
-                .tip("Caffeine is on")
+                .tip("Keeping the screen awake · Click to turn off")
                 .glyph(w.glyph("caffeine"), ACCENT)
                 .on_click(w.call(Caffeine::toggle)),
         )

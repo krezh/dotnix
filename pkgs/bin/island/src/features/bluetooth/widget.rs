@@ -7,27 +7,42 @@ use crate::{
     bar_widget::{BarWidget, Gauge},
     features::{Surface, WidgetCx, battery},
     theme::{BLUE, OVERLAY2},
+    tooltip::{AgendaRow, Tooltip},
+    units::plural,
 };
 
-fn tip(state: &State) -> String {
+fn tip(state: &State) -> Tooltip {
     if !state.available {
-        return "No Bluetooth adapter".to_owned();
+        return Tooltip::text("No Bluetooth adapter");
     }
     if !state.powered {
-        return "Bluetooth is off".to_owned();
+        return Tooltip::text("Bluetooth is off");
     }
-    let connected: Vec<String> = state
-        .connected()
-        .map(|device| match device.battery {
-            Some(battery) => format!("{} {battery}%", device.name),
-            None => device.name.clone(),
+    let mut devices: Vec<_> = state.connected().collect();
+    if devices.is_empty() {
+        return Tooltip::text("Nothing connected");
+    }
+    devices.sort_by_key(|device| device.battery.unwrap_or(u8::MAX));
+    let heading = plural(devices.len(), "connected device", "connected devices").into();
+    let rows = devices
+        .into_iter()
+        .map(|device| {
+            let Some(level) = device.battery else {
+                return AgendaRow::new("—", device.name.clone(), OVERLAY2);
+            };
+            let row = AgendaRow::new(
+                format!("{level}%"),
+                device.name.clone(),
+                battery::level_color(level),
+            );
+            if level <= battery::low_at() {
+                row.tagged("Low")
+            } else {
+                row
+            }
         })
         .collect();
-    if connected.is_empty() {
-        "Nothing connected".to_owned()
-    } else {
-        connected.join(" · ")
-    }
+    Tooltip::Details { heading, rows }
 }
 
 pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
@@ -45,6 +60,10 @@ pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
         }),
         None => w.base().gap(ICON_GAP).glyph(glyph, color),
     };
-    base.tip(tip(state))
+    base.tooltip(tip(state))
         .on_click(w.toggle(Bluetooth::panel_handle()))
 }
+
+#[cfg(test)]
+#[path = "widget_test.rs"]
+mod tests;

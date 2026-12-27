@@ -4,7 +4,10 @@
       mime.enable = true;
       terminal-exec = {
         enable = true;
-        settings.default = [ "com.mitchellh.ghostty" ];
+        settings.default = [
+          "dev.rockorager.monstar.desktop"
+          "com.mitchellh.ghostty.desktop"
+        ];
       };
     };
   };

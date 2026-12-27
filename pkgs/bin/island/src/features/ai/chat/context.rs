@@ -19,12 +19,13 @@ pub enum Kind {
     Other,
 }
 
-const TERMINALS: [&str; 11] = [
+const TERMINALS: [&str; 12] = [
     "kitty",
     "foot",
     "alacritty",
     "wezterm",
     "ghostty",
+    "monstar",
     "konsole",
     "xterm",
     "terminal",

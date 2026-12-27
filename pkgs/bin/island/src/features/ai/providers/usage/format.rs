@@ -98,15 +98,17 @@ pub(in crate::features::ai) fn freshness(freshness: Freshness) -> &'static str {
     }
 }
 
-pub(in crate::features::ai) fn reset(at: Option<i64>, freshness: Freshness, now: i64) -> String {
+pub(in crate::features::ai) fn reset(
+    at: Option<i64>,
+    freshness: Freshness,
+    now: i64,
+) -> (&'static str, String) {
     match at {
-        Some(at) if at <= now && !freshness.is_fresh() => {
-            "Reset passed · refresh required".to_owned()
-        }
-        Some(at) if at <= now => "Reset due now".to_owned(),
-        Some(at) if freshness.is_fresh() => format!("Resets in {}", countdown(at, now)),
-        Some(at) => format!("Recorded reset in {} · unverified", countdown(at, now)),
-        None => "Reset time not reported".to_owned(),
+        Some(at) if at <= now && !freshness.is_fresh() => ("", "Reset unverified".to_owned()),
+        _ if !freshness.is_fresh() => ("", "Last reported".to_owned()),
+        Some(at) if at <= now => ("", "Reset due now".to_owned()),
+        Some(at) => ("Resets in", countdown(at, now)),
+        None => ("", "Reset time not reported".to_owned()),
     }
 }
 

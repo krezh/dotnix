@@ -15,7 +15,8 @@ use crate::{
     run,
     stage::Panel,
     sync::{Watchers, Watching, lock},
-    theme::{GREEN, OVERLAY2, TEXT},
+    theme::{GREEN, MAUVE, OVERLAY2, TEXT},
+    tooltip::{AgendaRow, Tooltip},
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -131,12 +132,42 @@ fn report(reading: &Reading) {
     }
 }
 
-fn tip(battery: &Battery) -> String {
+fn tip(battery: &Battery) -> Tooltip {
     let level = battery
         .level
-        .map_or("battery unknown".to_owned(), |level| format!("{level}%"));
-    let state = if battery.charging { " · charging" } else { "" };
-    format!("{} · {level}{state}", battery.name)
+        .map_or_else(|| "—".to_owned(), |level| format!("{level}%"));
+    let color = if battery.charging {
+        GREEN
+    } else {
+        battery.level.map_or(OVERLAY2, super::battery::level_color)
+    };
+    let mut row = AgendaRow::new("Battery", level, color);
+    if battery.charging {
+        row = row.tagged("Charging");
+    } else if battery
+        .level
+        .is_some_and(|level| level <= super::battery::low_at())
+    {
+        row = row.tagged("Low");
+    }
+    let mut rows = vec![row];
+    if let Some(value) = battery.chatmix.filter(|value| (0..=128).contains(value)) {
+        let (game, chat) = chatmix(value);
+        let mix = if game == chat {
+            "Balanced".to_owned()
+        } else {
+            format!(
+                "Game {:.0}% · Chat {:.0}%",
+                (game * 100.0).round(),
+                (chat * 100.0).round()
+            )
+        };
+        rows.push(AgendaRow::new("ChatMix", mix, MAUVE));
+    }
+    Tooltip::Details {
+        heading: battery.name.clone().into(),
+        rows,
+    }
 }
 
 pub struct Headset {
@@ -219,9 +250,13 @@ impl Surface for Headset {
         };
         Some(
             gauge
-                .tip(tip(battery))
+                .tooltip(tip(battery))
                 .on_click(w.toggle(Panel::Dashboard))
                 .on_right(w.call(Headset::refresh)),
         )
     }
 }
+
+#[cfg(test)]
+#[path = "headset_test.rs"]
+mod tests;

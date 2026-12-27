@@ -605,6 +605,14 @@ fn steps(build: &Build, now: Instant, units: &dyn Units) -> Vec<Step> {
     ]
 }
 
+/// A resumed switch has a completed report but no individual phase timings.
+pub fn restored_steps() -> Vec<Step> {
+    STEP_NAMES
+        .into_iter()
+        .map(|name| Step::waiting(name, StepState::Done, "Done"))
+        .collect()
+}
+
 /// The build's three steps once it is done, as the review that follows shows them.
 pub fn finished_steps(build: &Build, units: &dyn Units) -> Vec<Step> {
     let mut steps = steps(build, Instant::now(), units);

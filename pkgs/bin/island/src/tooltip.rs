@@ -12,7 +12,12 @@ pub enum Tooltip {
         groups: Arc<[MeterGroup]>,
         footer: Option<SharedString>,
     },
-    /// A heading, a rule, then rows each with a time in a column, a color bar and what is on.
+    /// Labelled values with status tags aligned at the trailing edge.
+    Details {
+        heading: SharedString,
+        rows: Vec<AgendaRow>,
+    },
+    /// A heading, a rule, then rows each with a short label in a column, a color bar and what is on.
     Agenda {
         heading: SharedString,
         rows: Vec<AgendaRow>,
@@ -30,6 +35,23 @@ pub struct AgendaRow {
     pub detail: Option<SharedString>,
 }
 
+impl AgendaRow {
+    pub fn new(label: impl Into<SharedString>, title: impl Into<SharedString>, color: u32) -> Self {
+        Self {
+            time: label.into(),
+            title: title.into(),
+            color,
+            tag: None,
+            detail: None,
+        }
+    }
+
+    pub fn tagged(mut self, tag: impl Into<SharedString>) -> Self {
+        self.tag = Some(tag.into());
+        self
+    }
+}
+
 impl Tooltip {
     pub fn text(text: impl Into<SharedString>) -> Self {
         Self::Text(text.into())
@@ -39,7 +61,9 @@ impl Tooltip {
         match self {
             Self::Text(text) => text.is_empty(),
             Self::Meters { groups, footer } => groups.is_empty() && footer.is_none(),
-            Self::Agenda { heading, rows } => heading.is_empty() && rows.is_empty(),
+            Self::Details { heading, rows } | Self::Agenda { heading, rows } => {
+                heading.is_empty() && rows.is_empty()
+            }
         }
     }
 }
@@ -59,5 +83,6 @@ pub struct MeterRow {
     pub percent: u8,
     pub value: SharedString,
     pub color: u32,
+    pub detail_label: SharedString,
     pub detail: SharedString,
 }

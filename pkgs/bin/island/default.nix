@@ -71,6 +71,7 @@ let
       export HOME="$TMPDIR/home"
       export XDG_CACHE_HOME="$HOME/.cache"
       export XDG_CONFIG_HOME="$HOME/.config"
+      export FONTCONFIG_FILE=${pkgs.makeFontsConf { fontDirectories = [ pkgs.rubik ]; }}
       mkdir -p "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
     '';
     cargoTestExtraArgs = "--workspace";

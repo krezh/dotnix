@@ -18,12 +18,12 @@
 
       term =
         let
-          base = lib.getExe pkgs.ghostty;
+          base = lib.getExe config.homeModules.monstar.package;
         in
         {
-          run = "${base} +new-window";
-          float = cmd: "${base} --class=floatTerm -e ${cmd}";
-          toggle = proc: cmd: "pkill ${proc} || ${base} --class=floatTerm -e ${cmd}";
+          run = base;
+          float = cmd: "${base} --app-id floatTerm -e ${cmd}";
+          toggle = proc: cmd: "pkill ${proc} || ${base} --app-id floatTerm -e ${cmd}";
         };
 
       mkInline = lib.generators.mkLuaInline;

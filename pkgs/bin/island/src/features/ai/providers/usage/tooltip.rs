@@ -8,13 +8,7 @@ use crate::{
 fn row(provider: &Provider, limit: &Limit, now: i64) -> MeterRow {
     let freshness = provider.freshness_of(limit);
     let label = overview::short_label(&limit.label, &provider.limits);
-    let detail = if freshness.is_fresh() {
-        format::reset(limit.resets_at, freshness, now)
-    } else if limit.resets_at.is_some_and(|at| at <= now) {
-        "Reset unverified".to_owned()
-    } else {
-        "Last reported".to_owned()
-    };
+    let (detail_label, detail) = format::reset(limit.resets_at, freshness, now);
     MeterRow {
         label: match label.as_str() {
             "5 Hour" => "5h".into(),
@@ -24,6 +18,7 @@ fn row(provider: &Provider, limit: &Limit, now: i64) -> MeterRow {
         percent: limit.used.clamp(0.0, 100.0) as u8,
         value: format::percent(limit.used).into(),
         color: overview::bar_color(limit, freshness.is_fresh()),
+        detail_label: detail_label.into(),
         detail: detail.into(),
     }
 }
@@ -33,7 +28,7 @@ pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64
         return Tooltip::text("AI usage · disabled");
     }
     let mut groups = Vec::new();
-    let mut oldest = None;
+    let mut oldest = i64::MAX;
     let mut all_fresh = true;
     for &source in sources {
         let providers: Vec<_> = state
@@ -41,6 +36,7 @@ pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64
             .iter()
             .filter(|p| p.source == source && !p.is_empty())
             .collect();
+        let start = groups.len();
         for provider in &providers {
             let brand = provider.brand();
             let title = if providers.len() > 1 && !provider.account.is_empty() {
@@ -50,11 +46,7 @@ pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64
             };
             let mut notes = Vec::new();
             if provider.freshness.is_fresh() {
-                oldest = Some(
-                    provider
-                        .fetched_at
-                        .min(oldest.unwrap_or(provider.fetched_at)),
-                );
+                oldest = oldest.min(provider.fetched_at);
                 if let Some(saved) = format::saved_resets(provider) {
                     notes.push((saved.into(), GREEN));
                 }
@@ -78,13 +70,20 @@ pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64
         }
         for issue in state.issues.iter().filter(|issue| issue.source == source) {
             all_fresh = false;
+            let note = (issue.message.as_str().into(), CRITICAL);
+            if let Some(index) = providers.iter().position(|p| {
+                p.account == issue.account || (issue.account.is_empty() && providers.len() == 1)
+            }) {
+                groups[start + index].notes.push(note);
+                continue;
+            }
             let info = source.info();
             groups.push(MeterGroup {
                 icon: info.logo.to_path_buf(),
                 color: info.color,
                 title: info.brand.into(),
                 rows: Vec::new(),
-                notes: vec![(issue.message.as_str().into(), CRITICAL)],
+                notes: vec![note],
             });
         }
     }
@@ -99,11 +98,14 @@ pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64
             "AI usage · no usage data"
         });
     }
-    let footer = oldest
-        .filter(|&at| all_fresh && at > 0)
-        .map(|at| format!("Updated {}", format::ago(at, now)).into());
+    let footer =
+        (all_fresh && oldest > 0).then(|| format!("Updated {}", format::ago(oldest, now)).into());
     Tooltip::Meters {
         groups: groups.into(),
         footer,
     }
 }
+
+#[cfg(test)]
+#[path = "tooltip_test.rs"]
+mod tests;

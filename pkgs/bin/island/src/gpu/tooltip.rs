@@ -60,7 +60,8 @@ pub fn sprites(
         Tooltip::Meters { groups, footer } => {
             meters(painter, groups, footer.as_deref(), row, scale)
         }
-        Tooltip::Agenda { heading, rows } => agenda(painter, heading, rows, row, scale),
+        Tooltip::Agenda { heading, rows } => agenda(painter, heading, rows, row, scale, false),
+        Tooltip::Details { heading, rows } => agenda(painter, heading, rows, row, scale, true),
     };
     let (w, h) = (width + 2.0 * PAD.0, height + 2.0 * PAD.1);
     let x = (pointer.0 - w / 2.0).min(SURFACE_W - w - EDGE).max(EDGE);
@@ -176,6 +177,7 @@ fn agenda(
     rows: &[AgendaRow],
     row: f32,
     scale: f32,
+    align_tags: bool,
 ) -> (Vec<Mark>, f32, f32) {
     let mut marks = Vec::new();
     let room = room();
@@ -196,7 +198,11 @@ fn agenda(
     let content = column + COLUMN_GAP + BAR_W + COLUMN_GAP;
     let text_room = (room - content).max(row);
     let text_y = centered(row, SMALL_SIZE);
-    for (entry, time) in rows.iter().zip(times) {
+    let mut tags = Vec::new();
+    for (index, (entry, time)) in rows.iter().zip(times).enumerate() {
+        if align_tags && index > 0 {
+            y += RULE_GAP;
+        }
         let tag = entry
             .tag
             .as_ref()
@@ -228,19 +234,9 @@ fn agenda(
         ));
         let mut across = stack(&mut marks, titles, (content, y), row, TEXT);
         if let (Some(tag), Some(pill_w)) = (tag, pill_w) {
-            let pill = [
-                content + first_w + TAG_GAP,
-                y + ((row - TAG_H) / 2.0).round(),
-                pill_w,
-                TAG_H,
-            ];
+            let x = content + first_w + TAG_GAP;
             across = across.max(first_w + TAG_GAP + pill_w);
-            marks.push(Mark::Shape(pill, tinted(ACCENT, TAG_ALPHA), TAG_H / 2.0));
-            marks.push(Mark::Text(
-                tag,
-                (pill[0] + TAG_PAD, pill[1] + centered(TAG_H, TAG_SIZE)),
-                ACCENT,
-            ));
+            tags.push((tag, x, y, pill_w, entry.color));
         }
         let detail_top = y + title_rows * row;
         across = across.max(stack(
@@ -252,6 +248,24 @@ fn agenda(
         ));
         width = width.max(content + across);
         y = detail_top + detail_rows * row;
+    }
+    for (tag, x, top, pill_w, tint) in tags {
+        let (left, tint) = if align_tags {
+            (width - pill_w, tint)
+        } else {
+            (x, ACCENT)
+        };
+        let top = top + ((row - TAG_H) / 2.0).round();
+        marks.push(Mark::Shape(
+            [left, top, pill_w, TAG_H],
+            tinted(tint, TAG_ALPHA),
+            TAG_H / 2.0,
+        ));
+        marks.push(Mark::Text(
+            tag,
+            (left + TAG_PAD, top + centered(TAG_H, TAG_SIZE)),
+            tint,
+        ));
     }
     (marks, width, y)
 }
@@ -269,7 +283,7 @@ fn meters(
     let mut marks = Vec::new();
     let mut label_w: f32 = 54.0;
     let mut value_w: f32 = 36.0;
-    let mut detail_w: f32 = 99.0;
+    let mut detail_w: f32 = 105.0;
     for entry in groups.iter().flat_map(|group| &group.rows) {
         label_w = label_w.max(painter.line(&entry.label, SMALL_SIZE, MEDIUM, scale).width);
         value_w = value_w.max(
@@ -277,10 +291,19 @@ fn meters(
                 .line(&entry.value, SMALL_SIZE, SEMIBOLD, scale)
                 .width,
         );
-        detail_w = detail_w.max(painter.line(&entry.detail, SMALL_SIZE, MEDIUM, scale).width);
+        let mut detail = painter.line(&entry.detail, SMALL_SIZE, MEDIUM, scale).width;
+        if !entry.detail_label.is_empty() {
+            detail += painter
+                .line(&entry.detail_label, SMALL_SIZE, MEDIUM, scale)
+                .width
+                + RULE_GAP;
+        }
+        detail_w = detail_w.max(detail);
     }
+    let value_w = value_w.ceil();
+    let detail_w = detail_w.ceil();
     let fixed = TRACK + value_w + detail_w + 3.0 * COLUMN_GAP;
-    label_w = label_w.min(room() - fixed);
+    label_w = label_w.ceil().min(room() - fixed);
     let width = label_w + fixed;
     let track_x = label_w + COLUMN_GAP;
     let value_end = width - detail_w - COLUMN_GAP;
@@ -317,12 +340,17 @@ fn meters(
                     ));
                 }
             }
+            let top = middle - row / 2.0 + text_y;
+            if !entry.detail_label.is_empty() {
+                let line = painter.line(&entry.detail_label, SMALL_SIZE, MEDIUM, scale);
+                marks.push(Mark::Text(line, (width - detail_w, top), SUBTEXT0));
+            }
             for (text, weight, end, tint) in [
                 (&entry.value, SEMIBOLD, value_end, entry.color),
                 (&entry.detail, MEDIUM, width, SUBTEXT0),
             ] {
                 let line = painter.line(text, SMALL_SIZE, weight, scale);
-                let at = (end - line.width, middle - row / 2.0 + text_y);
+                let at = (end - line.width, top);
                 marks.push(Mark::Text(line, at, tint));
             }
             y += height;
@@ -344,3 +372,7 @@ fn meters(
     }
     (marks, width, y)
 }
+
+#[cfg(test)]
+#[path = "tooltip_test.rs"]
+mod tests;

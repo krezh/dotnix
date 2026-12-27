@@ -124,6 +124,16 @@ impl Review {
         }
     }
 
+    pub fn resumed(report: Report, mode: ActivationMode) -> Self {
+        let mut review = Self::open(report, crate::build::present::restored_steps());
+        review.activation = Some(Activation {
+            mode,
+            started: Instant::now(),
+            outcome: None,
+        });
+        review
+    }
+
     pub fn activating(&self) -> bool {
         self.activation
             .as_ref()

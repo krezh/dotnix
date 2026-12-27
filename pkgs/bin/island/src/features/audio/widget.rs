@@ -9,24 +9,36 @@ use crate::{
     bar_widget::{BarWidget, Gauge, notches},
     components::segments,
     features::{Surface, WidgetCx},
-    theme::{CRITICAL, OVERLAY2, TEXT},
+    theme::{BLUE, CRITICAL, MAUVE, OVERLAY2, TEXT},
+    tooltip::{AgendaRow, Tooltip},
 };
 
 /// One scroll notch or `up`/`down` step.
 pub const STEP: f32 = 0.05;
 
-fn tip(state: &AudioState) -> Option<String> {
+fn tip(state: &AudioState) -> Tooltip {
     if !state.connected {
-        return Some("No sound server".to_owned());
+        return Tooltip::text("No sound server");
     }
-    let device = &state.default_device(Target::Output)?.description;
-    let channel = state.channel(Target::Output);
-    let level = if channel.muted {
-        "muted".to_owned()
-    } else {
-        format!("{}%", (channel.volume * 100.0).round() as i32)
-    };
-    Some(format!("{device} · {level}"))
+    let rows = [
+        (Target::Output, "Output", BLUE),
+        (Target::Input, "Input", MAUVE),
+    ]
+    .into_iter()
+    .filter_map(|(target, label, color)| {
+        let device = state.default_device(target)?;
+        let level = if device.muted {
+            "Muted".to_owned()
+        } else {
+            format!("{}%", (device.volume * 100.0).round() as i32)
+        };
+        Some(AgendaRow::new(label, device.description.clone(), color).tagged(level))
+    })
+    .collect();
+    Tooltip::Details {
+        heading: "Sound".into(),
+        rows,
+    }
 }
 
 impl Audio {
@@ -68,8 +80,9 @@ pub fn widget(state: &AudioState, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
         .on_click(w.toggle(Audio::panel_handle()))
         .on_right(w.call(|audio: &Audio| audio.send(Request::ToggleMute(Target::Output))))
         .on_scroll(w.on_scroll(Audio::scroll));
-    Some(match tip(state) {
-        Some(text) => widget.tip(text),
-        None => widget,
-    })
+    Some(widget.tooltip(tip(state)))
 }
+
+#[cfg(test)]
+#[path = "widget_test.rs"]
+mod tests;
