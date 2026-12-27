@@ -1,9 +1,10 @@
 { inputs, ... }:
 {
-  flake.images = inputs.self.lib.mkImage {
+  flake.images = inputs.self.lib.mkImage rec {
     name = "installer";
     system = "x86_64-linux";
     stateVersion = "26.11";
+    tests = import ./tests { inherit inputs system; };
   };
 
   flake.image.installer =

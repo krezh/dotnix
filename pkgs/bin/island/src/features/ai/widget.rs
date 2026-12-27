@@ -1,10 +1,8 @@
-use std::fmt::Write as _;
-
 use super::{
     Ai,
     chat::Away,
     mascot,
-    providers::usage::format,
+    providers::usage::{format, tooltip},
     sessions::session::Activity,
     settings::Display,
     state::{Provider, Severity, State},
@@ -26,89 +24,6 @@ const CHAT_PANEL: &str = "ai";
 const CHAT_VIEW: &str = "chat";
 /// How much of the question the chat's widget quotes in its tooltip, in characters.
 const TIP_ASKED: usize = 60;
-
-pub(super) fn tooltip(ai: &Ai, state: &State) -> String {
-    let settings = ai.settings.get();
-    if settings.sources.is_empty() {
-        return "AI usage · disabled".to_owned();
-    }
-    let now = time::now_ms();
-    let mut text = String::with_capacity(settings.sources.len() * 96);
-    for &source in &settings.sources {
-        for provider in state
-            .providers
-            .iter()
-            .filter(|provider| provider.source == source && !provider.is_empty())
-        {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            let _ = write!(text, "{} · {}", source.name(), provider.name);
-            if !provider.account.is_empty() {
-                let _ = write!(text, " · {}", provider.account);
-            }
-            let _ = write!(
-                text,
-                " · {} · Last success: {}",
-                format::freshness(provider.freshness),
-                format::ago(provider.fetched_at, now),
-            );
-            if provider.freshness.is_fresh() {
-                if provider.limits.is_empty() {
-                    text.push_str(" · saved resets");
-                } else {
-                    let _ = write!(text, " · {}", format::status(provider.severity()));
-                }
-                if let Some(saved) = format::saved_resets(provider) {
-                    let _ = write!(text, "\n{saved}");
-                }
-            } else {
-                for limit in &provider.limits {
-                    if provider.freshness_of(limit).is_fresh() {
-                        let _ = write!(
-                            text,
-                            "\n  {} · {}",
-                            limit.label,
-                            format::percent(limit.used),
-                        );
-                        continue;
-                    }
-                    let _ = write!(
-                        text,
-                        "\n  {} · {} last reported",
-                        limit.label,
-                        format::percent(limit.used),
-                    );
-                    if limit.resets_at.is_some_and(|at| at <= now) {
-                        let _ = write!(
-                            text,
-                            " · {}",
-                            format::reset(limit.resets_at, provider.freshness, now),
-                        );
-                    }
-                }
-            }
-        }
-        for issue in state.issues.iter().filter(|issue| issue.source == source) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            let _ = write!(text, "{} · {}", source.name(), issue.message);
-        }
-    }
-    if text.is_empty() {
-        text.push_str(if state.refreshing {
-            "AI usage · refreshing…"
-        } else if !state.issues.is_empty() {
-            "AI usage · unavailable"
-        } else if state.attempted_at.is_none() {
-            "AI usage · not refreshed yet"
-        } else {
-            "AI usage · no usage data"
-        });
-    }
-    text
-}
 
 fn account_icon(provider: &Provider, tint: u32, w: &WidgetCx<'_>) -> Part {
     let brand = provider.brand();
@@ -227,7 +142,9 @@ pub(super) fn widget(ai: &Ai, state: &State, w: &WidgetCx<'_>) -> BarWidget {
         .sessions
         .iter()
         .any(|session| session.activity == Activity::Working);
-    let mut base = w.compact().tip(tooltip(ai, state));
+    let mut base = w
+        .compact()
+        .tooltip(tooltip::usage(&settings.sources, state, now));
     let mut providers = state
         .providers
         .iter()

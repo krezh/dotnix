@@ -514,7 +514,10 @@ impl View {
 fn widget_providers(state: &State) -> Arc<Vec<Provider>> {
     // agy reports Claude and GPT together in the same third-party quota pool.
     let mut providers = state.providers.clone();
-    if providers.iter().any(|provider| provider.source == Source::Agy) {
+    if providers
+        .iter()
+        .any(|provider| provider.source == Source::Agy)
+    {
         let visible = Arc::make_mut(&mut providers);
         for provider in visible.iter_mut().filter(|p| p.source == Source::Agy) {
             provider.limits.retain(|limit| !limit.id.starts_with("3p-"));

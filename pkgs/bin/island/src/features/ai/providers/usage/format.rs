@@ -90,14 +90,6 @@ pub(in crate::features::ai) fn quota_color(limit: &Limit) -> u32 {
     }
 }
 
-pub(in crate::features::ai) fn status(severity: Severity) -> &'static str {
-    match severity {
-        Severity::Ok => "Within quota",
-        Severity::High => "High usage",
-        Severity::Exhausted => "Quota exhausted",
-    }
-}
-
 pub(in crate::features::ai) fn freshness(freshness: Freshness) -> &'static str {
     match freshness {
         Freshness::Cached => "Cached · pending verification",

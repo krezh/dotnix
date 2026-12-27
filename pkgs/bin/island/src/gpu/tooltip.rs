@@ -1,7 +1,7 @@
 //! Lays a [`Tooltip`] out into sprites, centered under the pointer (above it when there is no room
 //! below) and kept on the surface, long text wrapped rather than cut.
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use super::{
     node::{MEDIUM, SEMIBOLD},
@@ -14,7 +14,7 @@ use crate::{
     math::color,
     stage::{SURFACE_H, SURFACE_W},
     theme::{ACCENT, FONT, SHADOW_ALPHA, SUBTEXT0, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TEXT},
-    tooltip::{AgendaRow, Tooltip},
+    tooltip::{AgendaRow, MeterGroup, Tooltip},
     ui::SMALL_SIZE,
 };
 
@@ -39,6 +39,7 @@ const TAG_ALPHA: u8 = 0x33;
 
 /// Something placed from the top left of the tooltip's content.
 enum Mark {
+    Icon(PathBuf, [f32; 4], u32),
     Text(Rc<Line>, (f32, f32), u32),
     Shape([f32; 4], [f32; 4], f32),
     /// A line across the whole tooltip, this far down.
@@ -56,6 +57,9 @@ pub fn sprites(
     let row = (SMALL_SIZE * LEADING).round();
     let (marks, width, height) = match tooltip {
         Tooltip::Text(text) => lines(painter, text, row, scale),
+        Tooltip::Meters { groups, footer } => {
+            meters(painter, groups, footer.as_deref(), row, scale)
+        }
         Tooltip::Agenda { heading, rows } => agenda(painter, heading, rows, row, scale),
     };
     let (w, h) = (width + 2.0 * PAD.0, height + 2.0 * PAD.1);
@@ -94,6 +98,14 @@ pub fn sprites(
     let (left, top) = (rect[0] + PAD.0, rect[1] + PAD.1);
     for mark in marks {
         match mark {
+            Mark::Icon(path, [x, y, w, h], tint) => painter.glyph_icon(
+                gpu,
+                &path,
+                [left + x, top + y, w, h],
+                color(tint),
+                scale,
+                out,
+            ),
             Mark::Text(line, (x, y), tint) => {
                 painter.text(gpu, &line, (left + x, top + y), color(tint), scale, out);
             }
@@ -240,6 +252,95 @@ fn agenda(
         ));
         width = width.max(content + across);
         y = detail_top + detail_rows * row;
+    }
+    (marks, width, y)
+}
+
+fn meters(
+    painter: &mut Painter,
+    groups: &[MeterGroup],
+    footer: Option<&str>,
+    row: f32,
+    scale: f32,
+) -> (Vec<Mark>, f32, f32) {
+    const ICON: f32 = 16.0;
+    const TRACK: f32 = 85.0;
+    const THICKNESS: f32 = 3.0;
+    let mut marks = Vec::new();
+    let mut label_w: f32 = 54.0;
+    let mut value_w: f32 = 36.0;
+    let mut detail_w: f32 = 99.0;
+    for entry in groups.iter().flat_map(|group| &group.rows) {
+        label_w = label_w.max(painter.line(&entry.label, SMALL_SIZE, MEDIUM, scale).width);
+        value_w = value_w.max(
+            painter
+                .line(&entry.value, SMALL_SIZE, SEMIBOLD, scale)
+                .width,
+        );
+        detail_w = detail_w.max(painter.line(&entry.detail, SMALL_SIZE, MEDIUM, scale).width);
+    }
+    let fixed = TRACK + value_w + detail_w + 3.0 * COLUMN_GAP;
+    label_w = label_w.min(room() - fixed);
+    let width = label_w + fixed;
+    let track_x = label_w + COLUMN_GAP;
+    let value_end = width - detail_w - COLUMN_GAP;
+    let text_y = centered(row, SMALL_SIZE);
+    let mut y = 0.0;
+    for group in groups {
+        if y > 0.0 {
+            marks.push(Mark::Rule(y + RULE_GAP));
+            y += 2.0 * RULE_GAP + 1.0;
+        }
+        marks.push(Mark::Icon(
+            group.icon.clone(),
+            [0.0, y + ((row - ICON) / 2.0).round(), ICON, ICON],
+            group.color,
+        ));
+        let indent = ICON + RULE_GAP;
+        let title = wrapped(painter, &group.title, SEMIBOLD, width - indent, scale);
+        let height = title.len() as f32 * row;
+        stack(&mut marks, title, (indent, y), row, TEXT);
+        y += height;
+        for entry in &group.rows {
+            let labels = wrapped(painter, &entry.label, MEDIUM, label_w, scale);
+            let height = labels.len().max(1) as f32 * row;
+            stack(&mut marks, labels, (0.0, y), row, SUBTEXT0);
+            let middle = y + height / 2.0;
+            let track_y = (middle - THICKNESS / 2.0).round();
+            let fill = TRACK * f32::from(entry.percent) / 100.0;
+            for (length, tint) in [(TRACK, SURFACE1), (fill, entry.color)] {
+                if length > 0.0 {
+                    marks.push(Mark::Shape(
+                        [track_x, track_y, length, THICKNESS],
+                        color(tint),
+                        THICKNESS / 2.0,
+                    ));
+                }
+            }
+            for (text, weight, end, tint) in [
+                (&entry.value, SEMIBOLD, value_end, entry.color),
+                (&entry.detail, MEDIUM, width, SUBTEXT0),
+            ] {
+                let line = painter.line(text, SMALL_SIZE, weight, scale);
+                let at = (end - line.width, middle - row / 2.0 + text_y);
+                marks.push(Mark::Text(line, at, tint));
+            }
+            y += height;
+        }
+        for (note, tint) in &group.notes {
+            let lines = wrapped(painter, note, MEDIUM, width, scale);
+            let height = lines.len() as f32 * row;
+            stack(&mut marks, lines, (0.0, y), row, *tint);
+            y += height;
+        }
+    }
+    if let Some(footer) = footer {
+        marks.push(Mark::Rule(y + RULE_GAP));
+        y += 2.0 * RULE_GAP + 1.0;
+        let line = painter.line(footer, SMALL_SIZE, MEDIUM, scale);
+        let x = width - line.width;
+        marks.push(Mark::Text(line, (x, y + text_y), SUBTEXT0));
+        y += row;
     }
     (marks, width, y)
 }

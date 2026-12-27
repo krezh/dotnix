@@ -1,5 +1,6 @@
-//! What a tooltip shows: plain lines, or a heading over an agenda of timed rows. The frontend
-//! draws it.
+//! What a tooltip shows: plain lines, a timed agenda or grouped meters.
+
+use std::{path::PathBuf, sync::Arc};
 
 use crate::panel::SharedString;
 
@@ -7,6 +8,10 @@ use crate::panel::SharedString;
 pub enum Tooltip {
     /// One line per line of the text, all alike.
     Text(SharedString),
+    Meters {
+        groups: Arc<[MeterGroup]>,
+        footer: Option<SharedString>,
+    },
     /// A heading, a rule, then rows each with a time in a column, a color bar and what is on.
     Agenda {
         heading: SharedString,
@@ -33,7 +38,26 @@ impl Tooltip {
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Text(text) => text.is_empty(),
+            Self::Meters { groups, footer } => groups.is_empty() && footer.is_none(),
             Self::Agenda { heading, rows } => heading.is_empty() && rows.is_empty(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeterGroup {
+    pub icon: PathBuf,
+    pub color: u32,
+    pub title: SharedString,
+    pub rows: Vec<MeterRow>,
+    pub notes: Vec<(SharedString, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MeterRow {
+    pub label: SharedString,
+    pub percent: u8,
+    pub value: SharedString,
+    pub color: u32,
+    pub detail: SharedString,
 }

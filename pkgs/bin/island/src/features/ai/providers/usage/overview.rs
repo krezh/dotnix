@@ -152,7 +152,7 @@ fn first_word(text: &str) -> &str {
 
 /// Strips a word every limit of the account starts with, then unwraps an orphaned leading `(…)`
 /// qualifier such as `"(Argon) · Weekly"` into `"Argon · Weekly"`.
-fn short_label(label: &str, limits: &[Limit]) -> String {
+pub(super) fn short_label(label: &str, limits: &[Limit]) -> String {
     let shared = first_word(label);
     let all_share = limits.len() > 1
         && !shared.is_empty()
@@ -211,7 +211,7 @@ fn pool_order(one: &Limit, other: &Limit) -> Ordering {
         })
 }
 
-fn bar_color(limit: &Limit, fresh: bool) -> u32 {
+pub(super) fn bar_color(limit: &Limit, fresh: bool) -> u32 {
     if !fresh {
         OVERLAY2
     } else if limit.exhausts_at.is_some() && limit.severity != Severity::Exhausted {
