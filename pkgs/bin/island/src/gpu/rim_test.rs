@@ -1,4 +1,6 @@
-use super::{GAP, MAX_BOTTOM_SEGMENT, MAX_TOP_OPEN_SEGMENT, MAX_TOP_SEGMENT, lit, spans, track_width};
+use super::{
+    GAP, MAX_BOTTOM_SEGMENT, MAX_TOP_OPEN_SEGMENT, MAX_TOP_SEGMENT, lit, spans, track_width,
+};
 use crate::rim::Edge;
 
 #[test]

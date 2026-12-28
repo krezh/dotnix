@@ -48,6 +48,8 @@ let
     # SQLCipher, bundled by rusqlite, encrypts with OpenSSL's libcrypto.
     OPENSSL_LIB_DIR = "${lib.getLib pkgs.openssl}/lib";
     OPENSSL_INCLUDE_DIR = "${lib.getDev pkgs.openssl}/include";
+    # Initialize SQLCipher under sqlite3_initialize()'s mutex so concurrent opens cannot hit PRAGMA key early.
+    LIBSQLITE3_FLAGS = "-DSQLITE_EXTRA_INIT_MUTEXED=sqlcipher_extra_init";
 
     buildInputs = with pkgs; [
       fontconfig
@@ -95,6 +97,7 @@ let
         nativeBuildInputs
         OPENSSL_LIB_DIR
         OPENSSL_INCLUDE_DIR
+        LIBSQLITE3_FLAGS
         ;
     };
 

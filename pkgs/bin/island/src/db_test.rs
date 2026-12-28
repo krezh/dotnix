@@ -98,7 +98,8 @@ fn encrypts_the_file_and_refuses_the_wrong_key() {
 
     let wrong = unlock(&path, &[8; 32]).err().unwrap();
     assert!(
-        matches!(wrong, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase)
+        matches!(wrong, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase),
+        "unexpected error: {wrong:?}",
     );
     let right = unlock(&path, &[7; 32]).unwrap();
     let text: String = right
@@ -113,8 +114,24 @@ fn an_unencrypted_database_reads_as_not_a_database() {
     fs::write(&path, [PLAIN_HEADER.as_slice(), &[0; 100]].concat()).unwrap();
     let error = unlock(&path, &[7; 32]).err().unwrap();
     assert!(
-        matches!(error, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase)
+        matches!(error, UnlockError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) if error.code == ErrorCode::NotADatabase),
+        "unexpected error: {error:?}",
     );
+}
+
+#[test]
+fn sqlcipher_initializes_under_sqlite_init_mutex() {
+    let db = Connection::open_in_memory().unwrap();
+    let mut mutexed = false;
+    db.pragma_query(None, "compile_options", |row| {
+        let option: String = row.get(0)?;
+        if option == "EXTRA_INIT_MUTEXED=sqlcipher_extra_init" {
+            mutexed = true;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(mutexed);
 }
 
 #[test]
