@@ -52,9 +52,14 @@
         };
         theme = {
           enable = true;
-          name = "catppuccin";
-          style = "mocha";
-          transparent = true;
+          default = "catppuccin";
+          themes.catppuccin = {
+            enable = true;
+            setupOpts = {
+              style = "mocha";
+              transparent = true;
+            };
+          };
         };
         autopairs.nvim-autopairs.enable = true;
         autocomplete.nvim-cmp.enable = true;
