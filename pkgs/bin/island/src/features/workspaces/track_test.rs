@@ -188,3 +188,22 @@ fn an_urgent_hidden_special_workspace_pulses() {
     assert_eq!(track.top_rim().unwrap().lengths[0].tone, Tone::Alarm);
     assert!(track.is_drifting());
 }
+
+#[test]
+fn an_open_special_workspace_softens_the_regular_workspaces_rim() {
+    let mut track = Track::default();
+    update(
+        &mut track,
+        &with_specials(&[("special", false, false)]),
+        false,
+    );
+    assert_eq!(track.rim().unwrap().focus, 1.0);
+
+    update(
+        &mut track,
+        &with_specials(&[("special", true, false)]),
+        false,
+    );
+    assert!(track.rim().unwrap().focus < 0.6);
+    assert_eq!(track.top_rim().unwrap().focus, 1.0);
+}

@@ -17,6 +17,9 @@ use crate::{
     wm::Monitor,
 };
 
+/// How strongly regular workspaces stay visible while a special workspace overlay is open.
+const SPECIAL_OPEN_FOCUS: f32 = 0.48;
+
 pub struct Track {
     workspaces: Marks,
     shown: Spring,
@@ -113,6 +116,7 @@ impl Track {
             light: self.workspaces.light(),
             light_color: BLUE,
             lit: 1.0,
+            focus: 1.0 - (1.0 - SPECIAL_OPEN_FOCUS) * self.specials.lit_value(),
             pulse: self.pulse(),
         })
     }

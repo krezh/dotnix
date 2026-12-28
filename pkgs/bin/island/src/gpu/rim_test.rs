@@ -1,4 +1,5 @@
-use super::{GAP, lit, spans};
+use super::{GAP, MAX_BOTTOM_SEGMENT, MAX_TOP_OPEN_SEGMENT, MAX_TOP_SEGMENT, lit, spans, track_width};
+use crate::rim::Edge;
 
 #[test]
 fn lengths_share_the_track_with_a_gap_between_each() {
@@ -32,4 +33,24 @@ fn the_light_covers_its_length_exactly() {
 fn nothing_to_lay_out_lights_nothing() {
     assert!(spans(&[], 100.0).is_empty());
     assert!(lit(&[0.0], 100.0, (0.0, 1.0)).is_none());
+}
+
+#[test]
+fn few_workspaces_cap_each_segment_instead_of_spanning_the_bar() {
+    let width = track_width(Edge::Bottom, &[1.0, 1.0], 516.0, 19.0, 1.0);
+    assert!((width - (2.0 * MAX_BOTTOM_SEGMENT + GAP)).abs() < 1e-3);
+}
+
+#[test]
+fn many_workspaces_stay_within_the_centered_share_of_the_bar() {
+    let width = track_width(Edge::Bottom, &[1.0; 12], 516.0, 19.0, 1.0);
+    assert!(width < 516.0 * 0.43);
+}
+
+#[test]
+fn opening_a_special_workspace_widens_its_top_dash() {
+    let closed = track_width(Edge::Top, &[1.0], 516.0, 19.0, 0.0);
+    let open = track_width(Edge::Top, &[1.0], 516.0, 19.0, 1.0);
+    assert!((closed - MAX_TOP_SEGMENT).abs() < 1e-3);
+    assert!((open - MAX_TOP_OPEN_SEGMENT).abs() < 1e-3);
 }

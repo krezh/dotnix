@@ -496,12 +496,8 @@ fn shade(v: Out) -> vec4<f32> {
     let power = v.params.z;
     let pixel = screen.pad.x;
     if (kind < 0.5) {
-        var fade = 1.0 - v.uv.x * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
-        if (v.uv.y > 0.0) {
-            let t = clamp(min(v.local.x - v.uv.z, v.uv.w - v.local.x) / v.uv.y, 0.0, 1.0);
-            fade = fade * t * t * (3.0 - 2.0 * t);
-        }
-        return v.color * fade *clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
+        let fade = 1.0 - v.uv.x * clamp((v.local.y - v.rect.y) / max(v.rect.w, 1.0), 0.0, 1.0);
+        return v.color * fade * clamp(0.5 - corner_distance(v.local, center, v.rect.zw * 0.5, radius, power) * pixel, 0.0, 1.0);
     } else if (kind < 1.5) {
         var sampled = vec4<f32>(0.0);
         if (is_gliding(kind)) {
@@ -838,15 +834,6 @@ impl Sprite {
     /// This shape's or ring's color fading down it, to `1 - by` of itself at its foot.
     pub fn fading_down(mut self, by: f32) -> Self {
         self.uv[usize::from(self.params[1] == RING)] = by;
-        self
-    }
-
-    /// This shape fading out smoothly within `depth` of `ends`, the left and right of what it is
-    /// part of.
-    pub fn fading_across(mut self, ends: (f32, f32), depth: f32) -> Self {
-        self.uv[1] = depth;
-        self.uv[2] = ends.0;
-        self.uv[3] = ends.1;
         self
     }
 

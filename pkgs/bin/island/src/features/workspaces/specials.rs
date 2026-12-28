@@ -126,8 +126,13 @@ impl Specials {
             light: self.marks.light(),
             light_color: self.open.as_ref().map_or(0, |(_, color)| *color),
             lit: self.lit.value().clamp(0.0, 1.0),
+            focus: 1.0,
             pulse,
         })
+    }
+
+    pub(super) fn lit_value(&self) -> f32 {
+        self.lit.value().clamp(0.0, 1.0)
     }
 
     pub(super) fn is_open(&self) -> bool {

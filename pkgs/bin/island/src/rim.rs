@@ -34,6 +34,8 @@ pub struct Rim {
     pub light_color: u32,
     /// How strongly the light shows, from 0 to 1, as it comes and goes.
     pub lit: f32,
+    /// How strongly non-alarm marks show, from 0 to 1; softened when the other edge has focus.
+    pub focus: f32,
     /// How strongly [`Tone::Alarm`] shows now, up to 1, as it pulses.
     pub pulse: f32,
 }

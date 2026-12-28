@@ -90,7 +90,6 @@
           packages = [
             cfg.package
             awww-random
-            pkgs.waypaper
           ];
           sessionVariables = {
             AWWW_TRANSITION_FPS = "${toString cfg.settings.transitionFPS}";
