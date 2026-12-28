@@ -110,13 +110,13 @@ rustPlatform.buildRustPackage (finalAttrs: {
     mkdir -p third_party/gpui
     ${unpackCrates}
     git apply --whitespace=nowarn patches/gpui.patch
-
-    substituteInPlace src/webview/wpe/sandbox.rs \
-      --replace-fail '["/usr/bin/bwrap", "/usr/bin/xdg-dbus-proxy"]' \
-        '["${lib.getExe pkgs.bubblewrap}", "${lib.getExe pkgs.xdg-dbus-proxy}"]' \
-      --replace-fail 'const FOLDERS: [&str; 7] = [' \
-        'const FOLDERS: [&str; 8] = [ "${builtins.storeDir}",'
   '';
+
+  env = {
+    NIMBRA_BWRAP = lib.getExe pkgs.bubblewrap;
+    NIMBRA_DBUS_PROXY = lib.getExe pkgs.xdg-dbus-proxy;
+    NIMBRA_SANDBOX_FOLDERS = builtins.storeDir;
+  };
 
   nativeBuildInputs = [
     pkgs.git
