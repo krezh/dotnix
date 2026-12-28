@@ -5,11 +5,11 @@
 pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "runner";
   # renovate: datasource=github-releases depName=yicheng47/runner
-  version = "0.22.3";
+  version = "0.23.0";
 
   src = pkgs.fetchurl {
     url = "https://github.com/yicheng47/runner/releases/download/v${finalAttrs.version}/Runner_${finalAttrs.version}_linux-x64.deb";
-    hash = "sha256-QVNEHSPMWKKurVBlCY/C87syc4hPJrkJrysiPw1BDao=";
+    hash = "sha256-VmkFHUzu+R9EgC6Yq66gY+t5kJ2zS+veS/XIkg7pTNM=";
   };
 
   nativeBuildInputs = with pkgs; [
