@@ -129,7 +129,8 @@ fn a_later_event_names_its_date() {
         events: vec![event("Dentist", at(3, 10, 0), at(3, 11, 0))],
         ..Calendar::default()
     };
-    let day = words::long_day(View::today().checked_add_days(Days::new(3)).unwrap());
+    let today = View::today();
+    let day = words::day(today.checked_add_days(Days::new(3)).unwrap(), today);
     assert_eq!(
         rows(&calendar, at(0, 9, 0)),
         [entry(

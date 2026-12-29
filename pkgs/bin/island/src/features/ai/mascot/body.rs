@@ -1,5 +1,6 @@
-//! A soft character showing a mood: a squircle of jelly that blinks, looks about, hops and wobbles.
-//! [`Body`] moves it, one per island; [`mascot`] draws a [`Pose`] of it at any size.
+//! A soft character showing a mood: a squircle of jelly that blinks, looks about, hops, wobbles,
+//! and acts out what the AI is doing without icon badges. [`Body`] moves it, one per island;
+//! [`mascot`] draws a [`Pose`] of it at any size.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -7,22 +8,24 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::props::{self, Frame, color, curve, ellipse, fill, mix, stroke, white};
 use crate::{
     drawing::{Color, Drawing, Shape},
     math::{self, rgb, smooth},
     panel::Mark,
-    spring::Spring,
-    spring::SpringConfig,
-    theme::{CRITICAL, CRUST, GREEN, LAVENDER, OVERLAY1, OVERLAY2, PEACH, PINK, SAPPHIRE, YELLOW},
+    spring::{Spring, SpringConfig},
+    theme::{CRUST, GREEN, LAVENDER, OVERLAY1, OVERLAY2, PINK, YELLOW},
 };
 
-const SQUASH: SpringConfig = SpringConfig::new(320.0, 13.0, 1.0);
+const SQUASH: SpringConfig = SpringConfig::new(320.0, 14.0, 1.0);
 const LOOK: SpringConfig = SpringConfig::new(140.0, 18.0, 1.0);
 const SOFT: SpringConfig = SpringConfig::new(160.0, 20.0, 1.0);
 const LID: SpringConfig = SpringConfig::new(60.0, 14.0, 1.0);
 const POP: SpringConfig = SpringConfig::new(220.0, 16.0, 1.0);
+const PROP: SpringConfig = SpringConfig::new(200.0, 16.0, 1.0);
+const FRAME_FIT: SpringConfig = SpringConfig::new(140.0, 18.0, 1.0);
 const DOZE: SpringConfig = SpringConfig::new(12.0, 7.0, 1.0);
-const TILT: SpringConfig = SpringConfig::new(110.0, 8.0, 1.0);
+const TILT: SpringConfig = SpringConfig::new(110.0, 9.0, 1.0);
 const FACE: SpringConfig = SpringConfig::new(240.0, 9.0, 1.0);
 const YAWN: SpringConfig = SpringConfig::new(40.0, 10.0, 1.0);
 /// Each wobble of its edge, by how many bulges it has; lightly damped, so a knock rings.
@@ -36,9 +39,8 @@ const EPSILON: f32 = 0.002;
 /// Springs whose motion is slower than this, per second, are only drifting: breathing, a sweep of
 /// its eyes, a fading wobble. A landing or a glance moves far faster.
 const DRIFTING: f32 = 0.5;
-const CLOCK_ROUND: f32 = 1250.0;
+const CLOCK_ROUND: f32 = 1200.0;
 const BREATH_ROUND: f32 = 100.0 * TAU;
-const BADGE_ROUND: f32 = 710.0;
 /// A colour this near where it is fading to is only drifting.
 const COLOR_DRIFTING: f32 = 0.03;
 /// In body heights per second squared.
@@ -46,6 +48,7 @@ const GRAVITY: f32 = 9.0;
 const BLINK: Duration = Duration::from_millis(160);
 const CHEER: Duration = Duration::from_millis(1800);
 const POKE: Duration = Duration::from_millis(800);
+const BUBBLE_POP: Duration = Duration::from_millis(1800);
 /// Between pressing down and leaving the ground.
 const CROUCH: Duration = Duration::from_millis(70);
 const ENCORE: Duration = Duration::from_millis(900);
@@ -55,27 +58,66 @@ const GRUMPY: Duration = Duration::from_secs(2);
 const POKES: usize = 4;
 const PATIENCE: Duration = Duration::from_millis(2200);
 const BLINK_BEFORE: f32 = 0.7;
-/// Below this side its eyes are too small for a glint.
-const GLINT_FROM: f32 = 44.0;
+/// Below this side Jelly uses bold simplified silhouettes without fine interior details.
+const DETAIL_FROM: f32 = 38.0;
 /// How much of its square's width the body takes at rest, and how much wider than tall it is.
-const FILL: f32 = 0.82;
+const FILL: f32 = 0.78;
 const WIDE: f32 = 1.4;
-/// The most a squash spreads it, and its wobbling edge pushes out; with the hover grow, the
-/// widest it gets still fits its square.
-const MOST_SPREAD: f32 = 1.1;
-const MOST_STRETCH: f32 = 1.16;
-const MOST_WOBBLE: f32 = 1.06;
-const NEAR_GROW: f32 = 1.04;
-/// The dark ring round its state badge.
-const BADGE_RING: f32 = 1.5;
+const MOST_SPREAD: f32 = 1.11;
+const MOST_STRETCH: f32 = 1.14;
+const MOST_WOBBLE: f32 = 1.055;
+const NEAR_GROW: f32 = 1.03;
+
+/// What active AI work Jelly acts out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Thinking,
+    Reading,
+    Writing,
+    Running,
+    Searching,
+    Delegating,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
     Rest,
-    Busy,
+    Busy(Work),
     /// Waiting on you.
     Asking,
     Asleep,
+}
+
+/// The acted-out visual scene drawn for a [`Pose`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Scene {
+    Rest,
+    Work(Work),
+    Asking,
+    Loading,
+    Warning,
+    Asleep,
+    Cheering,
+}
+
+impl Scene {
+    /// Camera fit scale, ground line fraction, and top prop clearance inside the square.
+    fn framing(self) -> (f32, f32, f32) {
+        match self {
+            Self::Rest => (1.0, 0.79, 0.06),
+            Self::Work(Work::Writing) => (0.92, 0.80, 0.16),
+            Self::Work(Work::Reading) => (0.96, 0.80, 0.08),
+            Self::Work(Work::Running) => (0.94, 0.81, 0.14),
+            Self::Work(Work::Searching) => (0.92, 0.78, 0.08),
+            Self::Work(Work::Thinking) => (0.88, 0.86, 0.34),
+            Self::Work(Work::Delegating) => (0.78, 0.82, 0.12),
+            Self::Asking => (0.86, 0.84, 0.24),
+            Self::Loading => (0.82, 0.88, 0.34),
+            Self::Warning => (0.94, 0.80, 0.08),
+            Self::Asleep => (0.86, 0.80, 0.06),
+            Self::Cheering => (0.82, 0.85, 0.26),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,40 +130,10 @@ pub struct Mood {
     pub cheer_color: u32,
     /// The pointer is near, so it looks up at you.
     pub near: bool,
-    /// Something it waits on is loading: a spinner by its head, which it watches.
+    /// Something it waits on is loading: it juggles glowing orbs.
     pub loading: bool,
-    /// Something it depends on has gone wrong, such as data that failed to load: it frowns, with a
-    /// red "!" by its head.
+    /// Something it depends on has gone wrong: it shivers nervously with a sweat drop.
     pub warning: bool,
-}
-
-/// What floats by its head.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Extra {
-    None,
-    /// A "!" bobbing at `phase`.
-    Asking(f32),
-    /// Dots typing at `phase`.
-    Busy(f32),
-    /// z's rising at `phase`.
-    Asleep(f32),
-    /// A spinner turning at `phase`.
-    Loading(f32),
-    /// A still red "!".
-    Warning,
-}
-
-impl Extra {
-    fn at(self, phase: f32) -> Self {
-        match self {
-            Self::None => Self::None,
-            Self::Asking(_) => Self::Asking(phase),
-            Self::Busy(_) => Self::Busy(phase),
-            Self::Asleep(_) => Self::Asleep(phase),
-            Self::Loading(_) => Self::Loading(phase),
-            Self::Warning => Self::Warning,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,11 +164,16 @@ impl Feeling {
 /// One still of it, to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pose {
+    scene: Scene,
     color: [f32; 3],
     squash: f32,
     /// Off the ground, in body heights.
     lift: f32,
     grow: f32,
+    fit: f32,
+    ground_frac: f32,
+    prop: f32,
+    clock: f32,
     look: (f32, f32),
     open: f32,
     lid: f32,
@@ -165,9 +182,6 @@ pub struct Pose {
     cheeks: f32,
     worry: f32,
     wobble: [(f32, f32, f32); 4],
-    extra: Extra,
-    /// How far its badge has grown in, from 0 to 1.
-    badge: f32,
     tilt: f32,
     face: (f32, f32),
     yawn: f32,
@@ -175,6 +189,7 @@ pub struct Pose {
     grumpy: bool,
     near: bool,
     tired: f32,
+    bubble_pop: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -203,17 +218,21 @@ fn expire(until: &mut Option<Instant>, now: Instant) -> bool {
 }
 
 /// Moves one character: give it a [`Mood`] as things change, step it each frame, and draw its
-/// [`Body::pose`]. Calm, it bobs while busy or asking and otherwise rests between blinks, glances
-/// and idle habits, so it costs no frames while nothing happens; lively, it breathes and bounces
-/// all the time.
+/// [`Body::pose`]. Calm, it animates while busy, asking, loading or warning and otherwise rests
+/// between blinks, glances and idle habits, so it costs no frames while nothing happens; lively,
+/// it breathes all the time.
 pub struct Body {
     lively: bool,
     mood: Mood,
+    scene: Scene,
     color: [f32; 3],
     /// The colour it is fading to.
     goal: [f32; 3],
     squash: Spring,
     grow: Spring,
+    fit: Spring,
+    ground_frac: Spring,
+    prop: Spring,
     look_x: Spring,
     look_y: Spring,
     lid: Spring,
@@ -221,11 +240,6 @@ pub struct Body {
     alert: Spring,
     cheeks: Spring,
     worry: Spring,
-    badge: Spring,
-    /// The badge showing, or last shown while it shrinks away.
-    shown: Extra,
-    /// Seconds its badge has moved; it stops where it is when it stops moving.
-    badge_clock: f32,
     /// Each wobble's bulges, size and phase.
     wobble: [(f32, Spring, f32); 4],
     tilt: Spring,
@@ -252,10 +266,11 @@ pub struct Body {
     yawn_until: Option<Instant>,
     pokes: Vec<Instant>,
     grumpy_until: Option<Instant>,
+    bubble_popped_until: Option<Instant>,
     pointer: Option<(f32, f32)>,
     breath: f32,
     breath_phase: f32,
-    /// Seconds it has moved, for what cycles.
+    /// Seconds active scenes have moved, for cycling props.
     clock: f32,
     seed: u32,
 }
@@ -265,13 +280,24 @@ impl Body {
     /// at once do not move in step.
     pub fn new(lively: bool, mood: Mood, now: Instant, seed: u64) -> Self {
         let color = rgb(mood.color);
+        let initial_scene = Self::resolve_scene(mood, false, false);
+        let (fit, ground_frac, _) = initial_scene.framing();
+        let initial_squash = if initial_scene == Scene::Asleep {
+            0.80
+        } else {
+            1.0
+        };
         let mut body = Self {
             lively,
             mood,
+            scene: initial_scene,
             color,
             goal: color,
-            squash: Spring::new(1.0, SQUASH, EPSILON),
+            squash: Spring::new(initial_squash, SQUASH, EPSILON),
             grow: Spring::new(1.0, SOFT, EPSILON),
+            fit: Spring::new(fit, FRAME_FIT, EPSILON),
+            ground_frac: Spring::new(ground_frac, FRAME_FIT, EPSILON),
+            prop: Spring::new(1.0, PROP, EPSILON),
             look_x: Spring::new(0.0, LOOK, EPSILON),
             look_y: Spring::new(0.0, LOOK, EPSILON),
             lid: Spring::new(0.0, LID, EPSILON),
@@ -279,9 +305,6 @@ impl Body {
             alert: Spring::new(0.0, POP, EPSILON),
             cheeks: Spring::new(0.0, SOFT, EPSILON),
             worry: Spring::new(0.0, SOFT, EPSILON),
-            badge: Spring::new(0.0, POP, EPSILON),
-            shown: Extra::None,
-            badge_clock: 0.3,
             wobble: WOBBLES
                 .map(|(bulges, config)| (bulges, Spring::new(0.0, config, EPSILON), 0.0)),
             tilt: Spring::new(0.0, TILT, EPSILON),
@@ -308,10 +331,12 @@ impl Body {
             yawn_until: None,
             pokes: Vec::new(),
             grumpy_until: None,
+            bubble_popped_until: None,
             pointer: None,
             breath: 1.0,
             breath_phase: 0.0,
-            clock: 0.0,
+            // Start mid-breath so even a settled calm asleep bubble is visible.
+            clock: 1.0,
             // Xorshift never leaves zero, so no seed may give it.
             seed: (0x9e37_79b9 ^ (seed as u32).wrapping_mul(0x85eb_ca6b)).max(1),
         };
@@ -319,11 +344,23 @@ impl Body {
         body.next_glance = body.after(now, 0.8, 1.6);
         body.next_habit = body.after(now, 8.0, 16.0);
         body.aim(now);
-        body.shown = body.wanted();
-        if body.shown != Extra::None {
-            body.badge.reset(1.0);
-        }
         body
+    }
+
+    fn resolve_scene(mood: Mood, cheering: bool, grumpy: bool) -> Scene {
+        match mood.activity {
+            Activity::Asking => Scene::Asking,
+            Activity::Asleep => Scene::Asleep,
+            _ if cheering && !grumpy => Scene::Cheering,
+            Activity::Busy(work) => Scene::Work(work),
+            Activity::Rest if mood.loading => Scene::Loading,
+            Activity::Rest if mood.warning => Scene::Warning,
+            Activity::Rest => Scene::Rest,
+        }
+    }
+
+    fn current_scene(&self, now: Instant) -> Scene {
+        Self::resolve_scene(self.mood, self.cheering(now), self.grumpy(now))
     }
 
     fn random(&mut self, low: f32, high: f32) -> f32 {
@@ -358,15 +395,19 @@ impl Body {
         self.mood.activity == Activity::Asleep
     }
 
-    /// Lively, it moves all the time; calm, only while busy, asking or loading.
+    /// Lively, it moves all the time; calm, only while busy, asking, loading or warning.
     fn moving(&self) -> bool {
         self.lively
             || self.mood.loading
-            || matches!(self.mood.activity, Activity::Busy | Activity::Asking)
+            || self.mood.warning
+            || matches!(self.mood.activity, Activity::Busy(_) | Activity::Asking)
     }
 
     fn glancing(&self) -> bool {
-        self.mood.activity == Activity::Rest && !self.mood.near && !self.mood.loading
+        self.mood.activity == Activity::Rest
+            && !self.mood.near
+            && !self.mood.loading
+            && !self.mood.warning
     }
 
     fn idle(&self) -> bool {
@@ -392,30 +433,28 @@ impl Body {
         }
     }
 
-    /// What the mood says should float by its head.
-    fn wanted(&self) -> Extra {
-        let phase = self.badge_clock;
-        match self.mood.activity {
-            Activity::Asking => Extra::Asking(phase),
-            _ if self.mood.loading => Extra::Loading(phase),
-            _ if self.mood.warning => Extra::Warning,
-            Activity::Asleep => Extra::Asleep(phase),
-            // Cheering, it stops typing.
-            Activity::Busy if self.happy.target() < 0.5 => Extra::Busy(phase),
-            _ => Extra::None,
-        }
-    }
-
-    /// Points each part where the mood says.
+    /// Points each part where the mood and scene say.
     fn aim(&mut self, now: Instant) {
+        let scene = self.current_scene(now);
+        if scene != self.scene {
+            self.scene = scene;
+            self.prop.reset(0.08);
+            self.prop.kick(2.0);
+        }
+        let (fit, ground_frac, _) = scene.framing();
+        self.fit.retarget(fit, FRAME_FIT);
+        self.ground_frac.retarget(ground_frac, FRAME_FIT);
+        self.prop.retarget(1.0, PROP);
+
         let tired = self.mood.tired.clamp(0.0, 1.0);
-        let asleep = self.asleep();
-        let asking = self.mood.activity == Activity::Asking && !asleep;
+        let asleep = scene == Scene::Asleep;
+        let asking = scene == Scene::Asking;
         let grumpy = self.grumpy(now);
-        let happy = if self.cheering(now) && !asleep && !grumpy {
-            1.0
-        } else {
-            0.0
+        let happy = if scene == Scene::Cheering { 1.0 } else { 0.0 };
+        let focus_lid = match scene {
+            Scene::Work(Work::Writing | Work::Reading) => 0.12,
+            Scene::Work(Work::Thinking) => 0.14,
+            _ => 0.0,
         };
         let (lid, pace) = if self.dozing {
             (0.82, DOZE)
@@ -424,21 +463,27 @@ impl Body {
         } else if asking {
             (tired * 0.3, LID)
         } else {
-            (tired * 0.55, LID)
+            ((tired * 0.55).max(focus_lid), LID)
         };
         self.lid
-            .retarget(if grumpy { lid.max(0.5) } else { lid }, pace);
+            .retarget(if grumpy { lid.max(0.52) } else { lid }, pace);
         self.alert.retarget(if asking { 1.0 } else { 0.0 }, POP);
         self.happy.retarget(happy, SOFT);
         let near = if self.mood.near { 0.6 } else { 0.0 };
+        let delegating = if scene == Scene::Work(Work::Delegating) {
+            0.35
+        } else {
+            0.0
+        };
         let puffed = if grumpy { 1.0 } else { 0.0 };
-        self.cheeks.retarget(happy.max(near).max(puffed), SOFT);
+        self.cheeks
+            .retarget(happy.max(near).max(delegating).max(puffed), SOFT);
         self.puff.retarget(puffed, SOFT);
-        // Asking, cheering or asleep, it forgets its worry for a while.
-        let worried = self.mood.warning && !asking && !asleep && happy == 0.0;
+        let worried = scene == Scene::Warning;
         self.worry.retarget(if worried { 1.0 } else { 0.0 }, SOFT);
         self.grow
             .retarget(if self.mood.near { NEAR_GROW } else { 1.0 }, SOFT);
+
         if before(self.hold_look, now) {
             return;
         }
@@ -446,17 +491,15 @@ impl Body {
             self.follow();
             return;
         }
-        let look = if self.mood.near {
+        let look = if self.mood.near && !asleep && !self.dozing {
             Some((0.0, -0.25))
         } else if asleep || self.dozing {
-            Some((0.0, 0.3))
+            Some((0.0, 0.32))
         } else {
-            match self.mood.activity {
-                Activity::Busy => Some((self.look_x.target(), 0.5)),
-                Activity::Asking => Some((0.0, -0.15)),
-                // Up at the spinner by its head.
-                _ if self.mood.loading => Some((-0.6, -0.4)),
-                // Resting, it glances about on its own.
+            match scene {
+                Scene::Asking => Some((0.0, -0.16)),
+                Scene::Rest | Scene::Cheering => None,
+                // Active scenes drive look_x/look_y each step.
                 _ => None,
             }
         };
@@ -478,21 +521,20 @@ impl Body {
             return;
         }
         let was = self.mood;
+        let was_scene = self.current_scene(now);
         let was_idle = self.idle();
         self.mood = mood;
+        let now_scene = self.current_scene(now);
         if self.dozing && (mood.activity != was.activity || mood.near || mood.loading) {
             self.startle(now);
         }
-        if mood.activity != was.activity {
+        if now_scene != was_scene {
+            self.jiggle(0.75);
             if was.activity == Activity::Asleep && !self.asleep() {
                 self.startle(now);
-            }
-            if mood.activity == Activity::Asking {
-                self.jump(1.7, now);
-                self.look_at((-0.85, -0.6));
-                self.hold_look = Some(now + Duration::from_millis(500));
-            } else if was.activity == Activity::Asleep || mood.activity == Activity::Busy {
-                self.jump(1.1, now);
+                self.jump(1.0, now);
+            } else if now_scene == Scene::Asking {
+                self.jump(1.4, now);
             }
             self.next_beat = now + Duration::from_millis(600);
         }
@@ -525,23 +567,30 @@ impl Body {
         self.cheer_until = Some(now + CHEER + ENCORE * more);
         self.encore = more;
         self.encore_side = 1.0;
-        self.jump(2.6, now);
+        self.jump(2.2, now);
         if more > 0 {
-            self.tilt.kick(2.4);
+            self.tilt.kick(1.8);
         }
         self.aim(now);
     }
 
-    /// Clicked: it wobbles and hops.
+    /// Clicked: it wobbles and hops; while asleep, pops its sleep bubble.
     pub fn poke(&mut self, now: Instant) {
         self.pokes.retain(|at| now.duration_since(*at) < PATIENCE);
         self.pokes.push(now);
-        if self.pokes.len() >= POKES && !self.asleep() {
+        if self.asleep() {
+            self.bubble_popped_until = Some(now + BUBBLE_POP);
+            self.jiggle(1.4);
+            self.jump(1.3, now);
+            self.aim(now);
+            return;
+        }
+        if self.pokes.len() >= POKES {
             self.grumpy_until = Some(now + GRUMPY);
             self.cheer_until = None;
             self.jiggle(1.1);
-            self.squash.kick(-2.4);
-            self.lean(1.0);
+            self.squash.kick(-2.2);
+            self.lean(0.9);
             self.pokes.clear();
             self.aim(now);
             return;
@@ -554,12 +603,10 @@ impl Body {
         if self.dozing {
             self.startle(now);
         }
-        self.jiggle(1.4);
-        if !self.asleep() {
-            self.cheer_until = Some(now + POKE);
-        }
-        self.jump(if self.asleep() { 1.5 } else { 2.1 }, now);
-        self.lean(1.4);
+        self.jiggle(1.3);
+        self.cheer_until = Some(now + POKE);
+        self.jump(1.9, now);
+        self.lean(1.0);
         self.aim(now);
     }
 
@@ -574,10 +621,10 @@ impl Body {
     }
 
     fn flinch(&mut self, now: Instant) {
-        self.squash.kick(-4.0);
+        self.squash.kick(-3.6);
         self.jiggle(1.1);
         self.start_blink(now, 0.22, 1.0);
-        let way = self.either(1.6);
+        let way = self.either(1.4);
         let lean = self.random(0.5, 1.0) * way;
         self.tilt.kick(lean);
         self.face_y.kick(0.5);
@@ -655,11 +702,11 @@ impl Body {
         if self.lift > 0.0 || self.jump_at.is_some() {
             return;
         }
-        self.squash.kick(-3.2);
+        self.squash.kick(-2.2);
         self.jump_at = Some((now + CROUCH, speed));
     }
 
-    /// Starts what its timers say is due: a blink, a glance, a hop, the end of a cheer.
+    /// Starts what its timers say is due: a blink, a glance, an asking hop, the end of a cheer.
     pub fn wake(&mut self, now: Instant) {
         if self.blink.is_some_and(|blink| now >= blink.end()) {
             self.blink = None;
@@ -702,6 +749,9 @@ impl Body {
         if expire(&mut self.grumpy_until, now) {
             self.aim(now);
         }
+        if expire(&mut self.bubble_popped_until, now) {
+            self.aim(now);
+        }
         if expire(&mut self.yawn_until, now) {
             self.yawn.retarget(0.0, YAWN);
         }
@@ -714,23 +764,10 @@ impl Body {
                 self.next_habit = self.after(now, 9.0, 20.0);
             }
         }
-        if self.moving() && !self.asleep() && now >= self.next_beat {
-            let tired = self.mood.tired.clamp(0.0, 1.0);
-            // Calm, it keeps a slower, smaller beat.
-            let (pace, height) = if self.lively { (1.0, 1.0) } else { (1.5, 0.8) };
-            match self.mood.activity {
-                Activity::Busy => {
-                    self.jump(1.1 * height * (1.0 - tired * 0.6), now);
-                    let swing = self.random(0.85, 1.2);
-                    self.next_beat =
-                        now + Duration::from_secs_f32((0.62 + tired * 0.5) * pace * swing);
-                }
-                Activity::Asking => {
-                    self.jump(1.6 * height, now);
-                    self.next_beat = now + Duration::from_secs_f32(1.3 * pace);
-                }
-                _ => self.next_beat = now + Duration::from_millis(200),
-            }
+        if self.mood.activity == Activity::Asking && now >= self.next_beat {
+            let (pace, height) = if self.lively { (1.0, 1.0) } else { (1.4, 0.85) };
+            self.jump(1.35 * height, now);
+            self.next_beat = now + Duration::from_secs_f32(1.4 * pace);
         }
         if let Some((at, speed)) = self.jump_at
             && now >= at
@@ -738,75 +775,171 @@ impl Body {
             self.jump_at = None;
             self.rise = speed;
             self.lift = f32::EPSILON;
-            self.jiggle(0.5);
-            self.lean(0.5);
+            self.jiggle(0.4);
+            self.lean(0.4);
         }
     }
 
     pub fn step(&mut self, dt: f32, now: Instant) {
         self.wake(now);
-        self.clock = (self.clock + dt) % CLOCK_ROUND;
-        if self.mood.activity == Activity::Busy && !self.mood.near {
-            self.look_x
-                .retarget((self.clock * 0.8).fract() * 1.6 - 0.8, LOOK);
+        let scene = self.current_scene(now);
+        if self.moving() || scene == Scene::Cheering {
+            self.clock = (self.clock + dt) % CLOCK_ROUND;
         }
+        let t = self.clock;
+
         if self.lift > 0.0 {
             self.rise -= GRAVITY * dt;
             self.lift += self.rise * dt;
             if self.lift <= 0.0 {
                 let impact = self.rise;
                 if impact < -0.6 {
-                    self.squash.kick(impact * 2.4);
-                    self.jiggle(-impact * 0.6);
-                    self.face_y.kick(-impact * 0.55);
+                    self.squash.kick(impact * 2.0);
+                    self.jiggle(-impact * 0.45);
+                    self.face_y.kick(-impact * 0.45);
                 }
                 self.lift = 0.0;
                 self.rise = 0.0;
                 if self.encore > 0 {
                     self.encore -= 1;
                     self.encore_side = -self.encore_side;
-                    self.jump(2.2, now);
-                    self.tilt.kick(2.4 * self.encore_side);
+                    self.jump(1.85, now);
+                    self.tilt.kick(1.4 * self.encore_side);
                 }
             }
+        }
+
+        // Scene-driven posture, tilt and gaze (without arbitrary vertical bobbing).
+        let (scene_sq, scene_tilt, scene_look) = match scene {
+            Scene::Work(Work::Writing) => {
+                let cycle = (t * 0.52).rem_euclid(1.0);
+                let prog = if cycle < 0.82 {
+                    cycle / 0.82
+                } else {
+                    1.0 - smooth(0.82, 0.98, cycle)
+                };
+                (
+                    Some(0.965 + 0.012 * (t * 1.9).sin()),
+                    -0.075 + (prog - 0.5) * 0.035,
+                    Some((-0.35 + prog * 0.85, 0.42)),
+                )
+            }
+            Scene::Work(Work::Reading) => {
+                // Jelly faces us, so Jelly's left→right reading scans viewer-right (+x) → viewer-left (-x).
+                let cycle = (t * 0.85).rem_euclid(3.0);
+                let line_idx = cycle.floor();
+                let line_prog = cycle.fract();
+                let (lx, ly, tilt) = if cycle > 2.60 {
+                    let frac = smooth(2.60, 2.98, cycle);
+                    (
+                        math::mix(-0.62, 0.62, frac),
+                        0.24 - (frac * PI).sin() * 0.14,
+                        math::mix(-0.04, 0.04, frac),
+                    )
+                } else {
+                    let scan = if line_prog < 0.84 {
+                        line_prog / 0.84
+                    } else {
+                        1.0 - smooth(0.84, 1.0, line_prog)
+                    };
+                    (
+                        0.62 - scan * 1.24,
+                        0.26 + line_idx * 0.10,
+                        (0.5 - scan) * 0.04,
+                    )
+                };
+                (Some(0.96 + 0.015 * (t * 1.8).sin()), tilt, Some((lx, ly)))
+            }
+            Scene::Work(Work::Running) => {
+                let drum = t * 14.0;
+                (
+                    Some(0.97 + drum.cos().abs() * 0.025),
+                    drum.sin() * 0.045,
+                    Some(((t * 2.4).sin() * 0.42, 0.34)),
+                )
+            }
+            Scene::Work(Work::Searching) => {
+                let sweep = props::search_sweep(t);
+                (
+                    Some(0.98 + 0.02 * (t * 2.0).sin()),
+                    sweep * 0.09,
+                    Some((sweep * 0.68, (t * 2.6).cos() * 0.12 + 0.06)),
+                )
+            }
+            Scene::Work(Work::Thinking) => (
+                Some(1.01 + 0.022 * (t * 1.5).sin()),
+                0.13 + (t * 1.0).sin() * 0.02,
+                Some((
+                    0.48 + (t * 0.7).sin() * 0.10,
+                    -0.48 + (t * 0.8).cos() * 0.06,
+                )),
+            ),
+            Scene::Work(Work::Delegating) => (
+                Some(1.0 + 0.02 * (t * 2.4).sin()),
+                (t * 1.9).sin() * 0.04,
+                Some(((t * 1.9).sin() * 0.60, 0.10)),
+            ),
+            Scene::Asking => (Some(1.05), (t * 7.5).sin() * 0.045, Some((0.0, -0.16))),
+            Scene::Loading => {
+                let th = t * 2.8;
+                (
+                    Some(1.0 + 0.025 * (th * 2.0).sin()),
+                    th.cos() * 0.05,
+                    Some((th.cos() * 0.50, -0.48 + th.sin() * 0.18)),
+                )
+            }
+            Scene::Warning => {
+                if self.random(0.0, 1.0) < dt * 2.8 {
+                    self.jiggle(0.32);
+                }
+                (
+                    Some(0.94 + (t * 20.0).sin() * 0.015),
+                    (t * 26.0).sin() * 0.038,
+                    Some(((t * 3.0).sin() * 0.32, -0.08)),
+                )
+            }
+            Scene::Asleep => (None, 0.0, None),
+            Scene::Rest | Scene::Cheering => (None, 0.0, None),
+        };
+
+        if let Some(look) = scene_look
+            && !self.tracking()
+            && !self.mood.near
+            && !before(self.hold_look, now)
+        {
+            self.look_at(look);
+        }
+
+        if self.lift > 0.0 {
             self.squash
-                .retarget(1.0 + (self.rise.abs() * 0.05).min(0.16), SQUASH);
+                .retarget(1.0 + (self.rise.abs() * 0.045).min(0.13), SQUASH);
         } else if self.yawn.value() > 0.02 {
             self.squash.retarget(1.0 + 0.12 * self.yawn.value(), SQUASH);
+        } else if let Some(sq) = scene_sq {
+            self.squash.retarget(sq, SQUASH);
         } else if self.lively {
-            let (depth, pace) = if self.asleep() {
-                (0.05, 1.3)
+            let (base, depth, pace) = if self.asleep() {
+                (0.80, 0.045, 1.5)
             } else {
-                (0.03, 2.2)
+                (1.0, 0.025, 2.1)
             };
             let wander = self.random(0.85, 1.15);
             self.breath += (wander - self.breath) * dt * 0.3;
             self.breath_phase = (self.breath_phase + dt * pace * self.breath) % BREATH_ROUND;
-            let t = self.breath_phase;
-            let breath = (t.sin() + 0.45 * (t * 0.41 + 1.3).sin()) / 1.3;
-            self.squash.retarget(1.0 + depth * breath, SQUASH);
+            let p = self.breath_phase;
+            let breath = (p.sin() + 0.45 * (p * 0.41 + 1.3).sin()) / 1.3;
+            self.squash.retarget(base + depth * breath, SQUASH);
         } else {
-            self.squash.retarget(1.0, SQUASH);
+            self.squash
+                .retarget(if self.asleep() { 0.80 } else { 1.0 }, SQUASH);
         }
+
         self.face_y
-            .retarget((self.rise * 0.03).clamp(-0.07, 0.07), FACE);
-        self.tilt.retarget(-0.05 * self.yawn.value(), TILT);
-        if self.moving() {
-            self.badge_clock = (self.badge_clock + dt) % BADGE_ROUND;
-        }
-        let wanted = self.wanted();
-        if wanted != Extra::None {
-            // Swapped for another, it dips and pops back.
-            if std::mem::discriminant(&wanted) != std::mem::discriminant(&self.shown)
-                && self.badge.value() > 0.5
-            {
-                self.badge.kick(-6.0);
-            }
-            self.shown = wanted;
-        }
-        self.badge
-            .retarget(if wanted == Extra::None { 0.0 } else { 1.0 }, POP);
-        self.goal = rgb(if self.cheering(now) && !self.asleep() {
+            .retarget((self.rise * 0.03).clamp(-0.06, 0.06), FACE);
+        self.tilt
+            .retarget(scene_tilt - 0.05 * self.yawn.value(), TILT);
+
+        self.goal = rgb(if scene == Scene::Cheering {
             self.mood.cheer_color
         } else {
             self.mood.color
@@ -827,10 +960,13 @@ impl Body {
         }
     }
 
-    fn springs(&self) -> [&Spring; 14] {
+    fn springs(&self) -> [&Spring; 16] {
         [
             &self.squash,
             &self.grow,
+            &self.fit,
+            &self.ground_frac,
+            &self.prop,
             &self.look_x,
             &self.look_y,
             &self.lid,
@@ -838,7 +974,6 @@ impl Body {
             &self.alert,
             &self.cheeks,
             &self.worry,
-            &self.badge,
             &self.tilt,
             &self.face_y,
             &self.yawn,
@@ -846,10 +981,13 @@ impl Body {
         ]
     }
 
-    fn springs_mut(&mut self) -> [&mut Spring; 14] {
+    fn springs_mut(&mut self) -> [&mut Spring; 16] {
         [
             &mut self.squash,
             &mut self.grow,
+            &mut self.fit,
+            &mut self.ground_frac,
+            &mut self.prop,
             &mut self.look_x,
             &mut self.look_y,
             &mut self.lid,
@@ -857,7 +995,6 @@ impl Body {
             &mut self.alert,
             &mut self.cheeks,
             &mut self.worry,
-            &mut self.badge,
             &mut self.tilt,
             &mut self.face_y,
             &mut self.yawn,
@@ -870,6 +1007,7 @@ impl Body {
             && self.lift == 0.0
             && self.jump_at.is_none()
             && self.blink.is_none()
+            && self.bubble_popped_until.is_none()
             && self.color == rgb(self.mood.color)
             && self.springs().iter().all(|spring| spring.is_settled())
             && self.wobble.iter().all(|(_, size, _)| size.is_settled())
@@ -880,6 +1018,7 @@ impl Body {
         self.lift == 0.0
             && self.jump_at.is_none()
             && self.blink.is_none()
+            && self.bubble_popped_until.is_none()
             && self
                 .color
                 .iter()
@@ -892,9 +1031,9 @@ impl Body {
                 .all(|spring| spring.motion() < DRIFTING)
     }
 
-    /// Bobbing for a working session, which can last hours, so it is drawn at the drifting pace.
+    /// Acting out a working session, which can last hours, so it is drawn at the drifting pace.
     pub fn is_working(&self) -> bool {
-        self.mood.activity == Activity::Busy && !self.mood.near
+        matches!(self.mood.activity, Activity::Busy(_)) && !self.mood.near
     }
 
     /// When it next has something to do while calm and still.
@@ -916,6 +1055,7 @@ impl Body {
             second,
             self.cheer_until,
             self.grumpy_until,
+            self.bubble_popped_until,
             self.yawn_until,
             self.hold_look,
             self.glance_at.map(|(at, _, _)| at),
@@ -936,20 +1076,25 @@ impl Body {
             }
         });
         let alert = self.alert.value();
-        // Gone, the last badge shrinks away.
-        let extra = match self.wanted() {
-            Extra::None => self.shown.at(self.badge_clock),
-            wanted => wanted,
-        };
         let mut wobble = [(0.0, 0.0, 0.0); 4];
         for (out, (bulges, size, phase)) in wobble.iter_mut().zip(&self.wobble) {
             *out = (*bulges, size.value(), *phase);
         }
+        let bubble_pop = self.bubble_popped_until.and_then(|until| {
+            (now < until).then(|| {
+                1.0 - until.saturating_duration_since(now).as_secs_f32() / BUBBLE_POP.as_secs_f32()
+            })
+        });
         Pose {
+            scene: self.current_scene(now),
             color: self.color,
             squash: self.squash.value(),
             lift: self.lift,
             grow: self.grow.value(),
+            fit: self.fit.value(),
+            ground_frac: self.ground_frac.value(),
+            prop: self.prop.value().clamp(0.0, 1.12),
+            clock: self.clock,
             look: (self.look_x.value(), self.look_y.value()),
             open: (1.0 - blink) * (1.0 + 0.18 * alert),
             lid: self.lid.value().clamp(0.0, 1.0),
@@ -958,71 +1103,20 @@ impl Body {
             cheeks: self.cheeks.value(),
             worry: self.worry.value(),
             wobble,
-            extra,
-            badge: self.badge.value().max(0.0),
-            tilt: self.tilt.value() + self.look_x.value() * 0.07,
+            tilt: self.tilt.value() + self.look_x.value() * 0.05,
             face: (self.look_x.value() * 0.05, self.face_y.value()),
             yawn: self.yawn.value().max(0.0),
             puff: self.puff.value().max(0.0),
             grumpy: self.grumpy(now),
             near: self.mood.near,
             tired: self.mood.tired.clamp(0.0, 1.0),
+            bubble_pop,
         }
     }
 }
 
-fn color([r, g, b]: [f32; 3], a: f32) -> Color {
-    [r, g, b, a]
-}
-
 fn black(a: f32) -> Color {
     [0.0, 0.0, 0.0, a]
-}
-
-fn white(a: f32) -> Color {
-    [1.0, 1.0, 1.0, a]
-}
-
-fn mix(from: [f32; 3], to: [f32; 3], t: f32) -> [f32; 3] {
-    [0, 1, 2].map(|i| math::mix(from[i], to[i], t))
-}
-
-fn fill(shapes: &mut Vec<Shape>, points: &[(f32, f32)], color: Color) {
-    shapes.push(Shape::Fill {
-        points: points.to_vec(),
-        color,
-    });
-}
-
-fn stroke(shapes: &mut Vec<Shape>, points: &[(f32, f32)], width: f32, color: Color) {
-    shapes.push(Shape::Stroke {
-        points: points.to_vec(),
-        width,
-        color,
-    });
-}
-
-fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<(f32, f32)> {
-    (0..24)
-        .map(|i| {
-            let th = i as f32 / 24.0 * TAU;
-            (cx + rx * th.cos(), cy + ry * th.sin())
-        })
-        .collect()
-}
-
-/// A curve from `a` to `b` pulled toward `c`.
-fn curve(a: (f32, f32), c: (f32, f32), b: (f32, f32)) -> Vec<(f32, f32)> {
-    (0..=10)
-        .map(|i| {
-            let t = i as f32 / 10.0;
-            let u = 1.0 - t;
-            (
-                u * u * a.0 + 2.0 * u * t * c.0 + t * t * b.0,
-                u * u * a.1 + 2.0 * u * t * c.1 + t * t * b.1,
-            )
-        })
-        .collect()
 }
 
 /// An eye as one outline that bends from open toward a shut arc and toward a happy arc, so it never
@@ -1099,63 +1193,120 @@ fn squircle(pose: &Pose, cx: f32, cy: f32, a: f32, b: f32) -> Vec<(f32, f32)> {
 }
 
 fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
-    let small = side < GLINT_FROM;
-    let (w, h) = (side * FILL, side * FILL / WIDE);
-    // At rest it sits in the middle of its square.
-    let ground = y0 + (side + h) / 2.0;
+    let small = side < DETAIL_FROM;
+    let detail = !small;
+    let pad = (side * 0.03).max(0.9);
+    let (_, _, top_pad) = pose.scene.framing();
+    let small_fit_adj = if small
+        && matches!(
+            pose.scene,
+            Scene::Work(Work::Delegating | Work::Thinking)
+                | Scene::Loading
+                | Scene::Asking
+                | Scene::Cheering
+        ) {
+        0.94
+    } else {
+        1.0
+    };
+    let fit = (pose.fit * small_fit_adj).clamp(0.70, 1.0);
+    let w = side * FILL * fit;
+    let h = w / WIDE;
+    let ground = y0
+        + (side * pose.ground_frac).clamp(side * 0.62, side - pad - (side * 0.055).max(1.5));
+
     let sy = pose.squash.min(MOST_STRETCH);
-    let sx = (1.0 + (1.0 - sy) * 0.9).min(MOST_SPREAD) * (1.0 + 0.05 * pose.puff);
+    let asleep_melt = if pose.scene == Scene::Asleep {
+        1.11
+    } else {
+        1.0
+    };
+    let sx = (1.0 + (1.0 - sy) * 0.85).min(MOST_SPREAD) * (1.0 + 0.05 * pose.puff) * asleep_melt;
     let g = pose.grow;
-    // Never higher than the room above it, so a hop does not leave its square.
-    let hop = if small { 0.22 } else { 0.45 };
-    let room = (ground - y0 - h * sy * g * MOST_WOBBLE - 1.0).max(0.0);
+
+    // Reserve clearance above the body for tall props so a hop never clips the square.
+    let top_need = h * sy * g * MOST_WOBBLE + side * top_pad;
+    let hop = if small { 0.16 } else { 0.30 };
+    let room = (ground - (y0 + pad) - top_need).max(0.0);
     let lift = (pose.lift * side * hop).min(room);
     let (base_x, base_y) = (x0 + side / 2.0, ground - lift);
     let (sin, cos) = pose.tilt.sin_cos();
-    let at = |(x, y): (f32, f32)| {
-        let (x, y) = (x * sx * g, y * sy * g);
-        (base_x + x * cos - y * sin, base_y + x * sin + y * cos)
-    };
-    let place = |points: Vec<(f32, f32)>| points.into_iter().map(at).collect::<Vec<_>>();
     let (face_x, face_y) = (pose.face.0 * w, pose.face.1 * h);
-    let face = |points: Vec<(f32, f32)>| {
-        points
-            .into_iter()
-            .map(|(x, y)| at((x + face_x, y + face_y)))
-            .collect::<Vec<_>>()
+    let (mx, my, mw) = (pose.look.0 * w * 0.04, -h * 0.30, w * 0.06);
+
+    let frame = Frame {
+        x0,
+        y0,
+        side,
+        pad,
+        small,
+        detail,
+        w,
+        h,
+        ground,
+        base_x,
+        base_y,
+        sx,
+        sy,
+        g,
+        sin,
+        cos,
+        face_x,
+        face_y,
+        color: pose.color,
+        prop: pose.prop,
+        clock: pose.clock,
+        mouth: (mx, my),
+        bubble_pop: pose.bubble_pop,
     };
     let ink = color(rgb(CRUST), 1.0);
 
-    let off = (lift / (side * 0.2)).clamp(0.0, 1.0);
+    props::paint_back(pose.scene, &frame, shapes);
+
+    let off = (lift / (side * 0.18)).clamp(0.0, 1.0);
     let shadow = ellipse(
         base_x,
-        (ground + 1.0).min(y0 + side - 1.5),
+        (ground + 1.0).min(y0 + side - pad),
         w * 0.42 * sx * (1.0 - off * 0.3),
-        (side * 0.03).max(1.0),
+        (side * 0.028).max(1.0),
     );
     fill(shapes, &shadow, black(0.32 * (1.0 - off * 0.6)));
 
     fill(
         shapes,
-        &place(squircle(pose, 0.0, -h / 2.0, w / 2.0, h / 2.0)),
-        color(pose.color, 0.92),
+        &frame.place(squircle(pose, 0.0, -h / 2.0, w / 2.0, h / 2.0)),
+        color(pose.color, 0.93),
     );
-    // A darker core shows through the jelly.
-    let core = mix(pose.color, rgb(CRUST), 0.12);
+    // Darker inner core swirls gently while juggling orbs in Loading.
+    let (core_x, core_y) = if pose.scene == Scene::Loading {
+        (
+            (pose.clock * 4.2).cos() * w * 0.055,
+            (pose.clock * 4.2).sin() * h * 0.045,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let core = mix(pose.color, rgb(CRUST), 0.13);
     fill(
         shapes,
-        &place(squircle(pose, 0.0, -h * 0.42, w * 0.3, h * 0.28)),
+        &frame.place(squircle(
+            pose,
+            core_x,
+            -h * 0.42 + core_y,
+            w * 0.3,
+            h * 0.28,
+        )),
         color(core, 0.6),
     );
     fill(
         shapes,
-        &place(ellipse(-w * 0.2, -h * 0.8, w * 0.13, h * 0.07)),
-        white(0.2),
+        &frame.place(ellipse(-w * 0.2, -h * 0.8, w * 0.13, h * 0.07)),
+        white(0.22),
     );
     fill(
         shapes,
-        &place(ellipse(-w * 0.3, -h * 0.68, w * 0.025, w * 0.025)),
-        white(0.35),
+        &frame.place(ellipse(-w * 0.3, -h * 0.68, w * 0.025, w * 0.025)),
+        white(0.36),
     );
 
     if pose.cheeks > 0.02 {
@@ -1164,7 +1315,7 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
         for side in [-1.0, 1.0] {
             fill(
                 shapes,
-                &face(ellipse(
+                &frame.face(ellipse(
                     side * w * 0.3,
                     -h * 0.36,
                     w * 0.07 * big,
@@ -1175,57 +1326,87 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
         }
     }
 
-    let (cy, dx, ew, eh) = (-h * 0.52, w * 0.18, w * 0.075, h * 0.17);
+    let lens = props::lens_local(pose.scene, small, w, h, pose.clock);
+    let cy = -h * 0.52;
+    let dx = w * 0.18;
+    let ew = w * if small { 0.088 } else { 0.075 };
+    let eh = h * if small { 0.19 } else { 0.17 };
     let joy = pose.happy.clamp(0.0, 1.0);
     let shut = smooth(0.35, 0.1, pose.open)
         .max(smooth(0.75, 0.95, pose.lid))
         .max(smooth(0.1, 0.6, pose.yawn));
-    let eye = Eye {
-        ew,
-        eh,
-        shut,
-        sag: 0.2 + 0.35 * smooth(0.9, 1.0, pose.lid),
-        joy,
-        // Never thinner than a pixel once drawn.
-        half: (ew * 0.3).max(0.5 / g),
-    };
-    for side in [-1.0, 1.0] {
-        let x = side * dx + pose.look.0 * w * 0.08;
+    let sag = 0.2 + 0.35 * smooth(0.9, 1.0, pose.lid);
+    let half = (ew * 0.32).max(if small { 0.65 / g } else { 0.5 / g });
+
+    for eye_side in [-1.0, 1.0] {
+        let x = eye_side * dx + pose.look.0 * w * 0.08;
         let y = cy + pose.look.1 * h * 0.08;
-        let open = eh * pose.open;
+        let mag = lens.map_or(1.0, |(lx, ly)| {
+            let dist = (x - lx).hypot(y - ly);
+            let boost = if small { 0.72 } else { 0.52 };
+            1.0 + boost * smooth(w * 0.24, w * 0.04, dist) * pose.prop
+        });
+        let eye = Eye {
+            ew: ew * mag,
+            eh: eh * mag,
+            shut,
+            sag,
+            joy,
+            half,
+        };
+        let open = eh * pose.open * mag;
         let lid = y - open + open * 2.0 * pose.lid;
-        fill(shapes, &face(eye.outline(x, y, open, lid)), ink);
+        fill(shapes, &frame.face(eye.outline(x, y, open, lid)), ink);
         let glint = 0.85 * (1.0 - shut) * (1.0 - joy);
-        if !small && glint > 0.02 {
+        if detail && glint > 0.02 {
             // Cut off by its lid, as its eye is.
-            let spot = ellipse(x - ew * 0.32, y - open * 0.4, ew * 0.32, ew * 0.32)
-                .into_iter()
-                .map(|(gx, gy)| (gx, gy.max(lid)))
-                .collect();
-            fill(shapes, &face(spot), white(glint));
+            let spot = ellipse(
+                x - ew * mag * 0.32,
+                y - open * 0.4,
+                ew * mag * 0.32,
+                ew * mag * 0.32,
+            )
+            .into_iter()
+            .map(|(gx, gy)| (gx, gy.max(lid)))
+            .collect();
+            fill(shapes, &frame.face(spot), white(glint));
+        }
+        if pose.scene == Scene::Warning {
+            let by = y - eh * if small { 1.25 } else { 1.18 };
+            stroke(
+                shapes,
+                &frame.face(vec![
+                    (x - eye_side * ew * 0.95, by - eh * 0.22),
+                    (x + eye_side * ew * 0.95, by + eh * 0.16),
+                ]),
+                if small {
+                    1.25
+                } else {
+                    (side * 0.028).max(1.2)
+                },
+                ink,
+            );
         }
     }
 
-    // The "o" of asking gives way to a smile as it cheers.
-    let (mx, my, mw) = (pose.look.0 * w * 0.04, -h * 0.3, w * 0.06);
+    // Mouth expressions.
     if joy > 0.05 {
         let (sw, dip) = (mw * joy, mw * 1.3 * joy);
         stroke(
             shapes,
-            &face(curve((mx - sw, my), (mx, my + dip), (mx + sw, my))),
+            &frame.face(curve((mx - sw, my), (mx, my + dip), (mx + sw, my))),
             (mw * 0.28 * g * joy).max(1.0),
             ink,
         );
     }
-    // Worried, its mouth bends into a small frown.
     let frown = pose.worry.clamp(0.0, 1.0) * (1.0 - joy);
     if frown > 0.05 {
-        let (sw, base) = (mw * 0.9, my + mw * 0.35);
+        let (sw, base) = (mw * 0.95, my + mw * 0.4);
         stroke(
             shapes,
-            &face(curve(
+            &frame.face(curve(
                 (mx - sw, base),
-                (mx, base - mw * 1.1 * frown),
+                (mx, base - mw * 1.2 * frown),
                 (mx + sw, base),
             )),
             (mw * 0.28 * g).max(1.0),
@@ -1236,7 +1417,7 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
     if gasp > 0.02 {
         fill(
             shapes,
-            &face(ellipse(
+            &frame.face(ellipse(
                 mx,
                 my + mw * 0.2,
                 mw * 0.38 * gasp,
@@ -1248,7 +1429,7 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
     if pose.yawn > 0.03 {
         fill(
             shapes,
-            &face(ellipse(
+            &frame.face(ellipse(
                 mx,
                 my + mw * 0.35,
                 mw * 0.5 * pose.yawn,
@@ -1258,10 +1439,10 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
         );
     }
     if pose.grumpy && pose.puff > 0.05 {
-        let (sw, y) = (mw * 0.55, my + mw * 0.3);
+        let (sw, y) = (mw * 0.6, my + mw * 0.3);
         stroke(
             shapes,
-            &face(vec![(mx - sw, y), (mx + sw, y)]),
+            &frame.face(vec![(mx - sw, y), (mx + sw, y)]),
             (mw * 0.26 * g).max(1.0),
             color(rgb(CRUST), pose.puff.min(1.0)),
         );
@@ -1271,85 +1452,35 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
         * (1.0 - (gasp * 3.0).clamp(0.0, 1.0))
         * (1.0 - (pose.yawn * 3.0).clamp(0.0, 1.0))
         * (1.0 - pose.puff.min(1.0));
-    if !small && rest > 0.05 {
-        let smile = if pose.near { 0.85 } else { 0.4 } - pose.tired * 0.7;
-        let (sw, y) = (mw * 0.6, my + mw * 0.1);
-        stroke(
-            shapes,
-            &face(curve(
-                (mx - sw, y),
-                (mx, y + mw * 0.75 * smile),
-                (mx + sw, y),
-            )),
-            (mw * 0.22 * g).max(1.0),
-            color(rgb(CRUST), rest),
-        );
-    }
-
-    // Its state, on a dot at the body's top-left corner, kept inside the square.
-    let (tint, phase) = match pose.extra {
-        Extra::Asking(phase) => (YELLOW, phase),
-        Extra::Busy(phase) => (PEACH, phase),
-        Extra::Asleep(phase) => (OVERLAY1, phase),
-        Extra::Loading(phase) => (SAPPHIRE, phase),
-        Extra::Warning => (CRITICAL, 0.0),
-        Extra::None => return,
-    };
-    if pose.badge < 0.02 {
-        return;
-    }
-    let pop = if matches!(pose.extra, Extra::Asking(_)) {
-        1.0 + 0.08 * (phase * 7.0).sin()
-    } else {
-        1.0
-    };
-    let r = (side * 0.13).max(4.5) * pop * pose.badge;
-    let ring = BADGE_RING * pose.badge.min(1.0);
-    let edge = r + ring + 0.5;
-    let top = ground - lift - h * sy * g;
-    let x = (x0 + side / 2.0 - w * sx * g / 2.0 + r * 0.55).clamp(x0 + edge, x0 + side - edge);
-    let y = (top + r * 0.45).clamp(y0 + edge, y0 + side - edge);
-    fill(shapes, &(ellipse(x, y, r + ring, r + ring)), ink);
-    fill(shapes, &(ellipse(x, y, r, r)), color(rgb(tint), 1.0));
-    match pose.extra {
-        Extra::Asking(_) | Extra::Warning => {
+    if detail && rest > 0.05 && pose.scene != Scene::Asleep {
+        if pose.scene == Scene::Work(Work::Thinking) {
             stroke(
                 shapes,
-                &[(x, y - r * 0.5), (x, y + r * 0.08)],
-                r * 0.26,
-                ink,
+                &frame.face(curve(
+                    (mx - mw * 0.3, my + mw * 0.2),
+                    (mx + mw * 0.15, my + mw * 0.05),
+                    (mx + mw * 0.55, my + mw * 0.25),
+                )),
+                (mw * 0.24 * g).max(1.0),
+                color(rgb(CRUST), rest),
             );
-            fill(shapes, &(ellipse(x, y + r * 0.45, r * 0.14, r * 0.14)), ink);
-        }
-        Extra::Busy(_) => {
-            for i in 0..3 {
-                let up = (phase * 7.0 - i as f32 * 0.7).sin().max(0.0) * r * 0.22;
-                let dot = ellipse(x + (i as f32 - 1.0) * r * 0.42, y - up, r * 0.13, r * 0.13);
-                fill(shapes, &(dot), ink);
-            }
-        }
-        Extra::Loading(_) => {
-            // Three quarters of a ring, going round once a second.
-            let start = phase * TAU;
-            let arc: Vec<_> = (0..=16)
-                .map(|i| {
-                    let th = start + i as f32 / 16.0 * TAU * 0.75;
-                    (x + r * 0.5 * th.cos(), y + r * 0.5 * th.sin())
-                })
-                .collect();
-            stroke(shapes, &(arc), r * 0.24, ink);
-        }
-        _ => {
-            let z = r * 0.36;
-            let path = vec![
-                (x - z, y - z),
-                (x + z, y - z),
-                (x - z, y + z),
-                (x + z, y + z),
-            ];
-            stroke(shapes, &(path), r * 0.2, ink);
+        } else {
+            let smile = if pose.near { 0.85 } else { 0.4 } - pose.tired * 0.7;
+            let (sw, y) = (mw * 0.6, my + mw * 0.1);
+            stroke(
+                shapes,
+                &frame.face(curve(
+                    (mx - sw, y),
+                    (mx, y + mw * 0.75 * smile),
+                    (mx + sw, y),
+                )),
+                (mw * 0.22 * g).max(1.0),
+                color(rgb(CRUST), rest),
+            );
         }
     }
+
+    props::paint_front(pose.scene, &frame, shapes);
 }
 
 pub fn mark(pose: Pose) -> Mark {
@@ -1358,11 +1489,23 @@ pub fn mark(pose: Pose) -> Mark {
 
 impl Pose {
     pub fn feeling(feeling: Option<Feeling>) -> Self {
+        let scene = match feeling {
+            None | Some(Feeling::Tired) => Scene::Rest,
+            Some(Feeling::Happy) => Scene::Cheering,
+            Some(Feeling::Asking) => Scene::Asking,
+            Some(Feeling::Asleep) => Scene::Asleep,
+        };
+        let (fit, ground_frac, _) = scene.framing();
         let rest = Self {
+            scene,
             color: rgb(LAVENDER),
             squash: 1.0,
             lift: 0.0,
             grow: 1.0,
+            fit,
+            ground_frac,
+            prop: 1.0,
+            clock: 0.35,
             look: (0.0, 0.0),
             open: 1.0,
             lid: 0.0,
@@ -1371,8 +1514,6 @@ impl Pose {
             cheeks: 0.0,
             worry: 0.0,
             wobble: WOBBLES.map(|(bulges, _)| (bulges, 0.0, 0.0)),
-            extra: Extra::None,
-            badge: 0.0,
             tilt: 0.0,
             face: (0.0, 0.0),
             yawn: 0.0,
@@ -1380,6 +1521,7 @@ impl Pose {
             grumpy: false,
             near: false,
             tired: 0.0,
+            bubble_pop: None,
         };
         match feeling {
             None => rest,
@@ -1387,15 +1529,16 @@ impl Pose {
                 color: rgb(GREEN),
                 happy: 1.0,
                 cheeks: 1.0,
+                clock: 0.35,
                 ..rest
             },
             Some(Feeling::Asking) => Self {
                 color: rgb(YELLOW),
+                squash: 1.05,
                 open: 1.18,
                 alert: 1.0,
-                look: (0.0, -0.15),
-                extra: Extra::Asking(0.0),
-                badge: 1.0,
+                look: (0.0, -0.16),
+                clock: 0.16,
                 ..rest
             },
             Some(Feeling::Tired) => Self {
@@ -1407,10 +1550,10 @@ impl Pose {
             },
             Some(Feeling::Asleep) => Self {
                 color: rgb(OVERLAY1),
+                squash: 0.80,
                 lid: 1.0,
-                look: (0.0, 0.3),
-                extra: Extra::Asleep(0.0),
-                badge: 1.0,
+                look: (0.0, 0.32),
+                clock: 1.0,
                 ..rest
             },
         }
