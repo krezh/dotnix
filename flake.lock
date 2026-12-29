@@ -731,16 +731,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796832537,
-        "narHash": "sha256-tnzh4eE67W+zN1mEITob313hTaKkKk1D5a7RrsgQc64=",
+        "lastModified": 1798550425,
+        "narHash": "sha256-QhXxQD0ildZj6ueWJwGD/D/MakdMhgMVZNo2j5m/wGU=",
         "owner": "krezh",
         "repo": "kauth",
-        "rev": "1e4f4c2ddd18bceb75221789f6bace5a348781ca",
+        "rev": "f37d111fa4809c392802cf21b747c2c52e2bf228",
         "type": "github"
       },
       "original": {
         "owner": "krezh",
-        "ref": "0.5.0",
+        "ref": "0.6.0",
         "repo": "kauth",
         "type": "github"
       }
