@@ -134,3 +134,35 @@ fn battery_alerts_need_critical_below_low() {
     assert!(error.contains("critical below low"), "{error}");
     assert!(parse("[features.battery]\nlow = 120").is_err());
 }
+
+#[test]
+fn log_level_spec_is_validated() {
+    let parse = |raw: &str| {
+        toml::from_str::<Config>(raw)
+            .map_err(|error| error.to_string())
+            .and_then(Config::check)
+    };
+    assert!(parse("[log]\nlevel = \"info,controller=debug\"").is_ok());
+    let error = parse("[log]\nlevel = \"loud\"").unwrap_err();
+    assert!(error.contains("[log] level"), "{error}");
+}
+
+#[test]
+fn check_args_accept_positional_or_flag() {
+    let s = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+    assert_eq!(parse_check_args(&s(&[])).unwrap(), None);
+    assert_eq!(
+        parse_check_args(&s(&["/tmp/a.toml"])).unwrap(),
+        Some(PathBuf::from("/tmp/a.toml"))
+    );
+    assert_eq!(
+        parse_check_args(&s(&["--config", "/tmp/b.toml"])).unwrap(),
+        Some(PathBuf::from("/tmp/b.toml"))
+    );
+    assert_eq!(
+        parse_check_args(&s(&["--config=/tmp/c.toml"])).unwrap(),
+        Some(PathBuf::from("/tmp/c.toml"))
+    );
+    assert!(parse_check_args(&s(&["/tmp/a.toml", "/tmp/b.toml"])).is_err());
+    assert!(parse_check_args(&s(&["--bogus"])).is_err());
+}

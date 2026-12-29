@@ -62,6 +62,7 @@
         "btrfs"
         "vfat"
         "xfs"
+        "zfs"
       ];
 
       # enable SSH in the boot process

@@ -15,6 +15,10 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     hash = "sha256-J6MQtE9Epz6to6RWSBoLEN5OTr1XMCHdh4EfIq92vdY=";
   };
 
+  patches = [
+    ./mouse-click-actions.patch
+  ];
+
   zigDeps = pkgs.zig_0_17.fetchDeps {
     inherit (finalAttrs) src pname version;
     fetchAll = true;

@@ -167,7 +167,11 @@ pub fn find(name: &str) -> Option<(Option<&'static str>, &'static Command)> {
 
 /// Every panel `open` takes, with the views it can be opened on.
 pub fn panels() -> Vec<(&'static str, &'static [&'static str])> {
-    [("dashboard", &[][..]), ("system", &[][..])]
+    [
+        ("dashboard", &[][..]),
+        ("devices", &[][..]),
+        ("system", &[][..]),
+    ]
         .into_iter()
         .chain(
             crate::features::panels()

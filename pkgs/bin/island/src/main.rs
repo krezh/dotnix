@@ -167,6 +167,10 @@ fn main() {
             args.next();
             std::process::exit(greet::run(args.collect()));
         }
+        Some("check") => {
+            args.next();
+            std::process::exit(config::check_cli(args.collect()));
+        }
         Some("completions") => {
             args.next();
             std::process::exit(cli::completions(args.collect()));

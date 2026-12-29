@@ -182,8 +182,10 @@ fn ring_meter(view: Meter) -> Node {
                 .clone()
                 .map(|path| glyph(path, RING_GLYPH, SUBTEXT1)),
         );
-    div()
+    let body = div()
         .w(RING_W)
+        .py(6.0)
+        .px(4.0)
         .col()
         .items_center()
         .gap(4.0)
@@ -197,12 +199,16 @@ fn ring_meter(view: Meter) -> Node {
         )
         .child(
             div()
-                .max_w(RING_W)
+                .max_w(RING_W - 8.0)
                 .truncate()
                 .text_size(11.0)
                 .color(OVERLAY2)
                 .child(moving(view.label)),
-        )
+        );
+    match view.on_click {
+        Some(on_click) => body.hover(CONTROL_RADIUS).on_click(on_click),
+        None => body,
+    }
 }
 
 fn history_meter(view: Meter) -> Node {

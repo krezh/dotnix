@@ -8,7 +8,7 @@ use crate::bar_widget::BarWidget;
 use crate::{
     control::{self, Command, Group, Report, Row, SWITCH, Shown, Takes},
     features::{Battery, Dashboard, Feature, Feed, GlyphSpec, PanelCx, Surface, WidgetCx},
-    panel::PanelView,
+    panel::{Block, PanelView},
 };
 
 impl Feature for Bluetooth {
@@ -90,5 +90,9 @@ impl Surface for Bluetooth {
             switches: overview::switches(state, p),
             ..Dashboard::default()
         }
+    }
+
+    fn device_cards(&self, state: &State, p: &PanelCx<'_>) -> Vec<Block> {
+        overview::device_cards(state, p)
     }
 }

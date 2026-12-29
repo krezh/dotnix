@@ -1,4 +1,5 @@
 use std::{
+    any::Any,
     sync::{
         Arc, LazyLock, Mutex, Weak,
         mpsc::{self, Sender},
@@ -9,14 +10,17 @@ use std::{
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use super::{Battery as Power, Feature, Feed, Refreshed, Surface, Wake, WidgetCx};
+use super::{Battery as Power, Feature, Feed, PanelCx, Refreshed, Surface, Wake, WidgetCx};
 use crate::{
     bar_widget::{BarWidget, Gauge},
-    run,
+    components::card,
+    panel::{Block, Item, Lead, Mark, Slider, Trail, TrailButton},
+    panels, run,
     stage::Panel,
     sync::{Watchers, Watching, lock},
-    theme::{GREEN, MAUVE, OVERLAY2, TEXT},
+    theme::{BLUE, GREEN, MAUVE, OVERLAY2, TEXT},
     tooltip::{AgendaRow, Tooltip},
+    ui::TITLE_SIZE,
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -220,12 +224,93 @@ impl Feature for Headset {
 impl Surface for Headset {
     const DASHBOARD_ORDER: u8 = 40;
 
-    const GLYPHS: &'static [super::GlyphSpec] = &[("headset", &["headset"])];
+    const GLYPHS: &'static [super::GlyphSpec] = &[
+        ("headset", &["headset"]),
+        ("headset-refresh", &["refresh-cw"]),
+    ];
 
     type Local = ();
 
     fn present(_: &str, state: &Refreshed<Reading>) -> bool {
         matches!(state.value, Reading::Present(_))
+    }
+
+    fn dashboard_opened(&self) -> Option<Box<dyn Any>> {
+        Some(Box::new(watch()))
+    }
+
+    fn device_cards(&self, state: &Refreshed<Reading>, p: &PanelCx<'_>) -> Vec<Block> {
+        let Reading::Present(battery) = &state.value else {
+            return Vec::new();
+        };
+        let level_color = if battery.charging {
+            GREEN
+        } else {
+            battery.level.map_or(OVERLAY2, super::battery::level_color)
+        };
+        let refresh = TrailButton {
+            label: None,
+            glyph: p.glyph("headset-refresh"),
+            turned: false,
+            tint: None,
+            on_click: p.call(Headset::refresh),
+        };
+        let header = Item {
+            id: "devices-headset".into(),
+            lead: Some(Lead {
+                mark: p.glyph("headset").map(|path| Mark::Glyph(path, MAUVE)),
+                size: Some(16.0),
+                whole: true,
+                ..Default::default()
+            }),
+            title: battery.name.clone().into(),
+            title_size: Some(TITLE_SIZE),
+            trail: vec![Trail::Button(refresh)],
+            ..Default::default()
+        };
+        let mut blocks = vec![
+            Block::Item(header, Vec::new()),
+            panels::battery_bar(
+                "devices-headset-battery",
+                if battery.charging { "Charging" } else { "" },
+                battery.level,
+                level_color,
+            ),
+        ];
+        if let Some(value) = battery.chatmix.filter(|value| (0..=128).contains(value)) {
+            let (game, chat) = chatmix(value);
+            let bar = |id: &str, label: &str, share: f32, color: u32| {
+                let item = Item {
+                    id: id.into(),
+                    title: label.into(),
+                    trail: vec![Trail::Text(
+                        format!("{:.0}%", (share * 100.0).round()).into(),
+                        TEXT,
+                    )],
+                    ..Default::default()
+                };
+                Block::Item(
+                    item,
+                    vec![Block::Slider(Slider {
+                        thin: false,
+                        bars: None,
+                        value: share,
+                        color,
+                        signal: None,
+                        on_change: None,
+                        label: None,
+                    })],
+                )
+            };
+            blocks.push(Block::grid(
+                2,
+                vec![
+                    bar("devices-chatmix-game", "Game", game, BLUE),
+                    bar("devices-chatmix-chat", "Chat", chat, MAUVE),
+                ],
+            ));
+        }
+        vec![Block::Card(None, card::Size::Medium, blocks)]
     }
 
     fn widget(

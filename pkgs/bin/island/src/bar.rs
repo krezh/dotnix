@@ -39,6 +39,7 @@ pub const DIVIDER_ALPHA: u8 = 0x4d;
 /// Island's own glyphs; each feature's tab glyph comes with the feature's glyphs.
 pub const GLYPHS: &[features::GlyphSpec] = &[
     ("tab-dashboard", &["layout-grid"]),
+    ("tab-devices", &["cable"]),
     ("dashboard-warning", &["triangle-alert"]),
     ("dashboard-battery", &["battery-full"]),
     (DROPDOWN_CHEVRON, &["chevron-down"]),
@@ -58,7 +59,10 @@ pub struct Tab {
 /// The dashboard's views follow one another where its tab goes, the overview first.
 pub fn tab_list() -> &'static [Tab] {
     static TABS: LazyLock<Vec<Tab>> = LazyLock::new(|| {
-        let mut views = vec![(Panel::Dashboard, "Dashboard", 0)];
+        let mut views = vec![
+            (Panel::Dashboard, "Dashboard", 0),
+            (Panel::Devices, "Devices", 5),
+        ];
         views.extend(
             features::dashboard_tabs()
                 .into_iter()

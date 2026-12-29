@@ -3,6 +3,7 @@
   flake.nixosConfigurations = inputs.self.lib.mkNixos {
     name = "jotunheim";
     system = "x86_64-linux";
-    stateVersion = "24.05";
+    stateVersion = "26.11";
+    description = "NAS";
   };
 }

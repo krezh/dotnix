@@ -16,7 +16,7 @@
           flock 9
           if ! zfs list -H -o name "$dataset" >/dev/null 2>&1; then
             zfs create "$dataset"
-            chown "$user:" "/mnt/tank/shares/$user"
+            chown "$user:$user" "/mnt/tank/shares/$user"
             chmod 0700 "/mnt/tank/shares/$user"
           fi
         '';

@@ -12,6 +12,10 @@ pub fn check_level(text: &str) -> Result<LevelFilter, String> {
     })
 }
 
+pub fn check_spec(text: &str) -> Result<(), String> {
+    Spec::parse(text).map(drop)
+}
+
 pub fn targets(name: &str) -> Vec<String> {
     let name = name.replace('-', "_");
     if name == CRATE || name.starts_with("island::") {

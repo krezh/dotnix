@@ -5,9 +5,10 @@
 
 use std::path::PathBuf;
 
-use crate::panel::SharedString;
-
-use crate::components::chart::{Phase, Series};
+use crate::{
+    components::chart::{Phase, Series},
+    panel::{Handler, SharedString},
+};
 
 pub enum Shape {
     Bar,
@@ -31,4 +32,5 @@ pub struct Meter {
     pub level: Option<(f32, bool)>,
     pub color: u32,
     pub shape: Shape,
+    pub on_click: Option<Handler>,
 }

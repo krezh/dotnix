@@ -3,12 +3,13 @@ use std::{fs, path::PathBuf, rc::Rc};
 use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{
+    cli,
     features::{
-        self, Feature, ai::Ai, audio::Audio, caffeine::Caffeine, clock::Clock, headset::Headset,
-        media::Media, molt::Molt, notifications::Notifications, tray::Tray, workspaces::Workspaces,
-        zowie::Zowie,
+        self, Feature, ai::Ai, audio::Audio, caffeine::Caffeine, clock::Clock,
+        controller::Controller, headset::Headset, media::Media, molt::Molt,
+        notifications::Notifications, tray::Tray, workspaces::Workspaces, zowie::Zowie,
     },
-    lock, paths, screensaver, theme,
+    lock, logging, paths, screensaver, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -61,6 +62,7 @@ impl Default for Bar {
                 Widget(Ai::NAME),
                 Widget(Headset::NAME),
                 Widget(Zowie::NAME),
+                Widget(Controller::NAME),
                 Widget(Audio::NAME),
                 Widget(Caffeine::NAME),
                 Widget(Media::NAME),
@@ -291,8 +293,84 @@ impl Config {
                 battery.critical, battery.low
             ));
         }
+        logging::check_spec(&self.log.level)
+            .map_err(|error| format!("[log] level: {error}"))?;
         Ok(self)
     }
+}
+
+/// `island check [path | --config <path>]`; validates a config file and returns an exit code.
+pub fn check_cli(args: Vec<String>) -> i32 {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        cli::print_help(Some("check"));
+        return 0;
+    }
+    let path = match parse_check_args(&args) {
+        Ok(path) => path,
+        Err(mistake) => {
+            cli::print_error(&mistake.lines());
+            return 2;
+        }
+    };
+    let display = path.clone().or_else(default_path);
+    match load(path) {
+        Ok(_) => {
+            let line = match display {
+                Some(path) => cli::Line::new()
+                    .push(cli::Tone::Good, "✓ ")
+                    .plain("Config is valid ")
+                    .push(cli::Tone::Faint, path.display().to_string()),
+                None => cli::Line::new()
+                    .push(cli::Tone::Good, "✓ ")
+                    .plain("Config is valid"),
+            };
+            cli::print(&[line]);
+            0
+        }
+        Err(error) => {
+            cli::print_error(&[cli::Line::new()
+                .push(cli::Tone::Bad, "✗ ")
+                .plain(error)]);
+            1
+        }
+    }
+}
+
+fn parse_check_args(args: &[String]) -> Result<Option<PathBuf>, cli::Mistake> {
+    let mut path: Option<PathBuf> = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let candidate = if arg == "--config" {
+            let Some(value) = iter.next() else {
+                return Err(cli::Mistake::new(
+                    cli::Line::new()
+                        .push(cli::Tone::Command, "--config")
+                        .plain(" needs a path"),
+                ));
+            };
+            PathBuf::from(value)
+        } else if let Some(value) = arg.strip_prefix("--config=") {
+            PathBuf::from(value)
+        } else if arg.starts_with('-') {
+            return Err(cli::Mistake::new(
+                cli::Line::new()
+                    .plain("No option ")
+                    .push(cli::Tone::Strong, arg),
+            )
+            .see_help("island check"));
+        } else {
+            PathBuf::from(arg)
+        };
+        if path.replace(candidate).is_some() {
+            return Err(cli::Mistake::new(
+                cli::Line::new()
+                    .push(cli::Tone::Command, "island check")
+                    .plain(" takes at most one config path"),
+            )
+            .see_help("island check"));
+        }
+    }
+    Ok(path)
 }
 
 pub fn default_path() -> Option<PathBuf> {

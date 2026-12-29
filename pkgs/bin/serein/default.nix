@@ -23,6 +23,7 @@ let
     libxi
     libxrandr
     libxcursor
+    (lib.getLib fontconfig)
   ];
 in
 pkgs.rustPlatform.buildRustPackage (finalAttrs: {

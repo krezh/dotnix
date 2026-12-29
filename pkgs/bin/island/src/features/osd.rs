@@ -83,6 +83,7 @@ pub fn shown_popup(shown: &Shown, p: &PanelCx<'_>) -> Option<PanelView> {
             level: osd.level,
             color: osd.color,
             shape: MeterShape::Bar,
+            on_click: None,
         })],
     })
 }

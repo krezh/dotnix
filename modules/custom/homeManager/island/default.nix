@@ -258,6 +258,7 @@
         "ai-chat"
         "headset"
         "zowie"
+        "controller"
         "caffeine"
         "disk"
         "power"
@@ -440,7 +441,11 @@
         slide_down = "bottom";
         instant = "none";
       };
-      configFile = toml.generate "island.toml" (lib.recursiveUpdate configured cfg.settings);
+      rawConfigFile = toml.generate "island-raw.toml" (lib.recursiveUpdate configured cfg.settings);
+      configFile = pkgs.runCommand "island.toml" { } ''
+        ${lib.getExe cfg.package} check ${rawConfigFile}
+        cp ${rawConfigFile} $out
+      '';
       configured = {
         bar = {
           inherit (cfg.bar)
@@ -674,6 +679,7 @@
               "ai"
               "headset"
               "zowie"
+              "controller"
               "audio"
               "caffeine"
               "media"

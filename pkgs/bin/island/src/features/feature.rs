@@ -179,6 +179,11 @@ pub trait Surface: Feature {
         Dashboard::default()
     }
 
+    /// Cards this feature puts in the dashboard's Devices view.
+    fn device_cards(&self, _: &Self::State, _: &PanelCx<'_>) -> Vec<Block> {
+        Vec::new()
+    }
+
     /// For content that moves without new state, such as a play position. Readings a worker takes
     /// for the panel redraw it through `Feed::panel_moved` instead, as each arrives.
     const PANEL_REFRESH: Option<Duration> = None;

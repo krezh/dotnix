@@ -75,6 +75,7 @@ fn history_meter(
             history: history.map(|(values, name)| series(values, 1.0, color, name, percent)),
             phase: Some(phase),
         },
+        on_click: None,
     }
 }
 
