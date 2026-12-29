@@ -4,8 +4,8 @@ schema = 4
 
 [mod]
   [mod."charm.land/bubbletea/v2"]
-    version = "v2.4.1"
-    hash = "sha256-YhyDwwQwU9ThiqeCbhonMIERp67v5ppmB/QkqvbbKF4="
+    version = "v2.4.2"
+    hash = "sha256-qXtNg8f2mZppH9MJnXrgDo1wJjWXAuwPo/yzK9DXli4="
     go = "1.26.0"
     packages = ["charm.land/bubbletea/v2"]
   [mod."filippo.io/age"]
@@ -39,8 +39,8 @@ schema = 4
     go = "1.25.0"
     packages = ["github.com/charmbracelet/colorprofile"]
   [mod."github.com/charmbracelet/ultraviolet"]
-    version = "v0.0.0-20261204153200-39a299002c94"
-    hash = "sha256-bYWWJ/4+Gg4+w3oVGWJiV25ZBFtFtWpvNvWLipheInU="
+    version = "v0.0.0-20261229025949-248a43a2084f"
+    hash = "sha256-XcZdQI/u1tIqHd6ajNu39TitM+vbEiFiSVBzrJ6qUbI="
     go = "1.26.0"
     packages = ["github.com/charmbracelet/ultraviolet"]
   [mod."github.com/charmbracelet/x/ansi"]
