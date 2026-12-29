@@ -14,8 +14,8 @@ schema = 4
     go = "1.26.0"
     packages = ["charm.land/bubbletea/v2"]
   [mod."charm.land/lipgloss/v2"]
-    version = "v2.1.1"
-    hash = "sha256-ppnSfXTbOLfQhP5Awri/JIW4xH92AvDazdKnQWaEkk4="
+    version = "v2.1.2"
+    hash = "sha256-jU2qRcWiD0i0lXfCY91+vkAc3L02TH+MvTJ3O8t+bto="
     go = "1.26.0"
     packages = ["charm.land/lipgloss/v2", "charm.land/lipgloss/v2/table"]
   [mod."charm.land/log/v2"]
@@ -59,8 +59,8 @@ schema = 4
     go = "1.16"
     packages = ["github.com/charmbracelet/harmonica"]
   [mod."github.com/charmbracelet/ultraviolet"]
-    version = "v0.0.0-20261008173134-6b8d4baf91b4"
-    hash = "sha256-1r9yJFWHGBJnT0SZEgrXqNdh8ggzCX6Us/Ui5n53hGI="
+    version = "v0.0.0-20261229025949-248a43a2084f"
+    hash = "sha256-XcZdQI/u1tIqHd6ajNu39TitM+vbEiFiSVBzrJ6qUbI="
     go = "1.26.0"
     packages = ["github.com/charmbracelet/ultraviolet"]
   [mod."github.com/charmbracelet/x/ansi"]
