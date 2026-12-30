@@ -293,8 +293,7 @@ impl Config {
                 battery.critical, battery.low
             ));
         }
-        logging::check_spec(&self.log.level)
-            .map_err(|error| format!("[log] level: {error}"))?;
+        logging::check_spec(&self.log.level).map_err(|error| format!("[log] level: {error}"))?;
         Ok(self)
     }
 }
@@ -328,9 +327,7 @@ pub fn check_cli(args: Vec<String>) -> i32 {
             0
         }
         Err(error) => {
-            cli::print_error(&[cli::Line::new()
-                .push(cli::Tone::Bad, "✗ ")
-                .plain(error)]);
+            cli::print_error(&[cli::Line::new().push(cli::Tone::Bad, "✗ ").plain(error)]);
             1
         }
     }

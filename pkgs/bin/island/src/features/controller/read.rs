@@ -273,7 +273,9 @@ impl Slot {
         if self.input_count < 10 {
             return None;
         }
-        let elapsed = self.last_input?.saturating_duration_since(self.first_input?);
+        let elapsed = self
+            .last_input?
+            .saturating_duration_since(self.first_input?);
         if elapsed < Duration::from_millis(50) {
             return None;
         }
@@ -300,8 +302,7 @@ impl Slot {
             charge: battery.charge,
             transport: self.info.transport,
             voltage_mv: (battery.battery_voltage_mv > 0).then_some(battery.battery_voltage_mv),
-            system_voltage_mv: (battery.system_voltage_mv > 0)
-                .then_some(battery.system_voltage_mv),
+            system_voltage_mv: (battery.system_voltage_mv > 0).then_some(battery.system_voltage_mv),
             input_voltage_mv: (battery.input_voltage_mv > 0).then_some(battery.input_voltage_mv),
             current_ma: Some(battery.battery_current_ma),
             input_current_ma: Some(battery.input_current_ma),
@@ -408,10 +409,7 @@ fn read_hidraw(candidates: &[Candidate]) -> Result<Vec<Device>, String> {
         }
 
         let any_battery = slots.iter().any(|slot| slot.battery.is_some());
-        let all_active_complete = slots
-            .iter()
-            .filter(|slot| slot.active)
-            .all(Slot::complete);
+        let all_active_complete = slots.iter().filter(|slot| slot.active).all(Slot::complete);
         if start.elapsed() >= MULTI_SLOT_GRACE && any_battery && all_active_complete {
             break;
         }

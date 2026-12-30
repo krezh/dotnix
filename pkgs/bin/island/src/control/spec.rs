@@ -172,11 +172,11 @@ pub fn panels() -> Vec<(&'static str, &'static [&'static str])> {
         ("devices", &[][..]),
         ("system", &[][..]),
     ]
-        .into_iter()
-        .chain(
-            crate::features::panels()
-                .into_iter()
-                .map(|panel| (panel, crate::features::views(panel))),
-        )
-        .collect()
+    .into_iter()
+    .chain(
+        crate::features::panels()
+            .into_iter()
+            .map(|panel| (panel, crate::features::views(panel))),
+    )
+    .collect()
 }

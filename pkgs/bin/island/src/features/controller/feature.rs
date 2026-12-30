@@ -13,9 +13,7 @@ use super::{
 use crate::{
     bar_widget::BarWidget,
     control::{self, Command, Group, Report, Row, Shown, Takes},
-    features::{
-        Battery as Power, Feature, Feed, GlyphSpec, PanelCx, Refreshed, Surface, WidgetCx,
-    },
+    features::{Battery as Power, Feature, Feed, GlyphSpec, PanelCx, Refreshed, Surface, WidgetCx},
     panel::Block,
     stage::Panel,
     supervisor::Ended,
@@ -126,7 +124,10 @@ fn power_row(device: &Device) -> Option<AgendaRow> {
 
 fn puck_detail(puck: &PuckInfo) -> String {
     match &puck.serial {
-        Some(serial) => format!("Puck {serial} · {}/{} slots", puck.active_slots, puck.total_slots),
+        Some(serial) => format!(
+            "Puck {serial} · {}/{} slots",
+            puck.active_slots, puck.total_slots
+        ),
         None => format!("Puck · {}/{} slots", puck.active_slots, puck.total_slots),
     }
 }
@@ -166,7 +167,8 @@ fn device_rows(device: &Device, power: &Power, puck: Option<&PuckInfo>) -> Vec<A
 
     match (device.rssi_dbm, device.poll_hz) {
         (Some(rssi), Some(hz)) => {
-            let mut row = AgendaRow::new("Signal", format!("{rssi} dBm · {hz} Hz"), rssi_color(rssi));
+            let mut row =
+                AgendaRow::new("Signal", format!("{rssi} dBm · {hz} Hz"), rssi_color(rssi));
             if let Some(puck) = puck {
                 row.detail = Some(puck_detail(puck).into());
             }
@@ -233,7 +235,10 @@ fn tip(snapshot: &Snapshot, powers: &[Power]) -> Tooltip {
         })
         .collect();
     let heading = match &snapshot.puck {
-        Some(puck) => format!("Steam Controllers · {}/{}", puck.active_slots, puck.total_slots),
+        Some(puck) => format!(
+            "Steam Controllers · {}/{}",
+            puck.active_slots, puck.total_slots
+        ),
         None => "Steam Controllers".to_owned(),
     };
     Tooltip::Details {

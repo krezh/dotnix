@@ -1212,8 +1212,8 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
     let fit = (pose.fit * small_fit_adj).clamp(0.70, 1.0);
     let w = side * FILL * fit;
     let h = w / WIDE;
-    let ground = y0
-        + (side * pose.ground_frac).clamp(side * 0.62, side - pad - (side * 0.055).max(1.5));
+    let ground =
+        y0 + (side * pose.ground_frac).clamp(side * 0.62, side - pad - (side * 0.055).max(1.5));
 
     let sy = pose.squash.min(MOST_STRETCH);
     let asleep_melt = if pose.scene == Scene::Asleep {
@@ -1379,11 +1379,7 @@ fn paint(pose: &Pose, x0: f32, y0: f32, side: f32, shapes: &mut Vec<Shape>) {
                     (x - eye_side * ew * 0.95, by - eh * 0.22),
                     (x + eye_side * ew * 0.95, by + eh * 0.16),
                 ]),
-                if small {
-                    1.25
-                } else {
-                    (side * 0.028).max(1.2)
-                },
+                if small { 1.25 } else { (side * 0.028).max(1.2) },
                 ink,
             );
         }

@@ -65,13 +65,7 @@ fn builds_verified_triton_action_reports() {
 #[test]
 fn estimates_charge_and_discharge_duration() {
     // 50% remaining of 8.39 Wh at 4.0 V * 1.0 A = 4.0 W -> ~1.05 h (~3776 s).
-    let charging = estimate_time(
-        ChargeState::Charging,
-        50,
-        Some(4000),
-        Some(1000),
-        None,
-    );
+    let charging = estimate_time(ChargeState::Charging, 50, Some(4000), Some(1000), None);
     assert!(matches!(charging, Some(Estimate::ToFull(secs)) if (3700..=3850).contains(&secs)));
 
     // 4% drop over 1 hour with 80% remaining -> 20 hours left (72_000 s).

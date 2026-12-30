@@ -78,7 +78,10 @@ fn meta_caption(device: &Device) -> String {
         match device.input_current_ma.filter(|&ma| ma > 0) {
             Some(in_ma) => {
                 let watts = (f32::from(in_v) * f32::from(in_ma)) / 1_000_000.0;
-                parts.push(format!("Dock {:.2} V · {watts:.2} W", f32::from(in_v) / 1000.0));
+                parts.push(format!(
+                    "Dock {:.2} V · {watts:.2} W",
+                    f32::from(in_v) / 1000.0
+                ));
             }
             None => parts.push(format!("Dock {:.2} V", f32::from(in_v) / 1000.0)),
         }

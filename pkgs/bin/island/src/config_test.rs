@@ -149,7 +149,12 @@ fn log_level_spec_is_validated() {
 
 #[test]
 fn check_args_accept_positional_or_flag() {
-    let s = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect::<Vec<_>>();
+    let s = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(parse_check_args(&s(&[])).unwrap(), None);
     assert_eq!(
         parse_check_args(&s(&["/tmp/a.toml"])).unwrap(),

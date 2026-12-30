@@ -13,9 +13,7 @@ use crate::features::ai::{
 use crate::{
     features::PanelCx,
     panel::HeaderLead,
-    theme::{
-        GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, PEACH, RED, SAPPHIRE, SKY, TEAL, YELLOW,
-    },
+    theme::{GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, PEACH, RED, SAPPHIRE, SKY, TEAL, YELLOW},
     units::plural,
 };
 
@@ -50,16 +48,13 @@ fn work_from_doing(doing: &str) -> Work {
 }
 
 fn session_work(session: &Session) -> Work {
-    let current = session
-        .history
-        .last()
-        .and_then(|exchange| {
-            exchange
-                .steps
-                .iter()
-                .rev()
-                .find(|step| step.state == StepState::Now)
-        });
+    let current = session.history.last().and_then(|exchange| {
+        exchange
+            .steps
+            .iter()
+            .rev()
+            .find(|step| step.state == StepState::Now)
+    });
     let Some(step) = current else {
         return work_from_doing(&session.doing);
     };

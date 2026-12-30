@@ -188,10 +188,8 @@ impl Feature for Zowie {
 impl Surface for Zowie {
     const DASHBOARD_ORDER: u8 = 50;
 
-    const GLYPHS: &'static [super::GlyphSpec] = &[
-        ("mouse", &["mouse"]),
-        ("zowie-refresh", &["refresh-cw"]),
-    ];
+    const GLYPHS: &'static [super::GlyphSpec] =
+        &[("mouse", &["mouse"]), ("zowie-refresh", &["refresh-cw"])];
 
     type Local = ();
 
