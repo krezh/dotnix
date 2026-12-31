@@ -1,7 +1,7 @@
 {
   description = "Krezh's NixOS Flake";
   nixConfig = {
-    extra-trusted-substituters = [
+    extra-substituters = [
       "https://xilo.plexuz.xyz/c/admin/main"
       "https://nix-community.cachix.org"
       "https://cache.numtide.com"
