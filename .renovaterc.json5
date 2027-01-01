@@ -43,7 +43,7 @@
       description: "Treat CachyOS kernel revisions as builds, not prereleases",
       matchManagers: ["custom.regex"],
       matchPackageNames: ["krezh/nix-cachyos-kernel"],
-      versioning: "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$",
+      versioning: "regex:^v?(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)(?:\\.(?<revision>\\d+))?$",
     },
     {
       matchManagers: ["custom.regex"],
