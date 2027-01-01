@@ -31,16 +31,16 @@ in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "winc";
   # renovate: datasource=github-releases depName=DEEIX-AI/Winc
-  version = "0.4.0";
+  version = "0.4.408";
 
   src = pkgs.fetchFromGitHub {
     owner = "DEEIX-AI";
     repo = "Winc";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-g7kQSxwxo2/lwhtwMPrcPN6Uii1RFtTN8nsxevZcaEQ=";
+    hash = "sha256-hjwnzUd7W+3BEI+TH2mfymfttI2m/eD+6zZKjN/ECbg=";
   };
 
-  cargoHash = "sha256-Eal0iMIriIaRwnosZFB9OmPf2dy3eSiCvDaMnOD8grU=";
+  cargoHash = "sha256-QdjK+43dMwcCvx/BBgHlYa9xdMlm0obG6s4Tgae84wY=";
 
   cargoBuildFlags = [
     "--package"
