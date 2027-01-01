@@ -10,7 +10,7 @@ use super::{colors, data, state::Language};
 pub struct Settings {
     pub enable: Option<bool>,
     /// What holidays are called in: `native` or `english`.
-    pub language: Option<String>,
+    pub language: Option<Language>,
     /// The date in the bar takes the color of a day off.
     pub color_date: Option<bool>,
     /// Countries can be added in the panel.
@@ -26,7 +26,7 @@ pub struct CountrySetting {
     pub country: String,
     pub region: Option<String>,
     pub categories: Option<Vec<String>>,
-    pub color: Option<String>,
+    pub color: Option<colors::Name>,
 }
 
 fn one_of(all: &[&str]) -> String {
@@ -40,14 +40,6 @@ fn one_of(all: &[&str]) -> String {
 impl CountrySetting {
     fn check(&self) -> Result<(), String> {
         let code = self.country.trim();
-        if let Some(color) = &self.color
-            && colors::named(color).is_none()
-        {
-            return Err(format!(
-                "holidays of {code:?} have color {color:?}; pick one of {}",
-                colors::NAMES.join(", ")
-            ));
-        }
         if data::index().is_none() {
             return Ok(());
         }
@@ -82,18 +74,7 @@ impl CountrySetting {
 }
 
 impl Settings {
-    pub fn language(&self) -> Option<Language> {
-        self.language.as_deref().and_then(Language::named)
-    }
-
     pub fn check(&self) -> Result<(), String> {
-        if let Some(name) = &self.language
-            && Language::named(name).is_none()
-        {
-            return Err(format!(
-                "holidays.language must be native or english, got {name:?}"
-            ));
-        }
         for (index, each) in self.countries.iter().enumerate() {
             each.check()?;
             let code = each.country.trim();

@@ -56,11 +56,15 @@ pub enum Wake {
     Retimed,
 }
 
+/// What is wrong comes with where it is, such as ``in `calendars[2].color` ``, counted from 0.
 pub fn parse_settings<T: DeserializeOwned>(settings: &toml::Value) -> Result<T, String> {
-    settings
-        .clone()
-        .try_into()
-        .map_err(|error: toml::de::Error| error.to_string().trim().to_owned())
+    serde_path_to_error::deserialize(settings.clone()).map_err(|error| {
+        let message = error.inner().message();
+        if error.path().iter().next().is_none() {
+            return message.to_owned();
+        }
+        format!("{message}\nin `{}`", error.path())
+    })
 }
 
 impl<S: Send + 'static, E: Send + 'static> Feed<S, E> {

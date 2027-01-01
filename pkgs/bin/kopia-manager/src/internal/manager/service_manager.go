@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -73,34 +74,50 @@ func (sm *ServiceManager) GetServicesStatus() (string, error) {
 }
 
 // GetServiceLogs returns recent logs for kopia-related services
-func (sm *ServiceManager) GetServiceLogs(lines int, follow bool) (string, error) {
-	if lines <= 0 {
-		lines = 50 // Default number of lines
-	}
-
-	var args []string
-	args = append(args, "--user", "-n", fmt.Sprintf("%d", lines))
-
-	if follow {
-		args = append(args, "-f")
-	}
-
-	// Add kopia-related unit patterns
-	args = append(args, "-u", "kopia-*")
-
-	cmd := exec.Command("journalctl", args...)
-
-	if follow {
-		// For follow mode, we need to handle it differently
-		return "", fmt.Errorf("follow mode not supported in this implementation - use 'journalctl --user -f -u kopia-*' directly")
-	}
-
-	output, err := cmd.Output()
+func (sm *ServiceManager) GetServiceLogs(lines int) (string, error) {
+	output, err := logsCommand(lines).Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get logs: %w", err)
 	}
 
 	return string(output), nil
+}
+
+// FollowServiceLogs streams logs for kopia-related services to the terminal
+func (sm *ServiceManager) FollowServiceLogs(lines int) error {
+	cmd := logsCommand(lines, "-f")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("failed to follow logs: %w", err)
+	}
+
+	return nil
+}
+
+func logsCommand(lines int, extraArgs ...string) *exec.Cmd {
+	if lines <= 0 {
+		lines = 50 // Default number of lines
+	}
+
+	args := append([]string{"--user", "-n", fmt.Sprintf("%d", lines), "-u", "kopia-*"}, extraArgs...)
+	return exec.Command("journalctl", args...)
+}
+
+// statusIcon maps a unit state, or the "Active:" line of systemctl status, to an icon
+func statusIcon(active string) string {
+	state, _, _ := strings.Cut(strings.TrimPrefix(active, "Active: "), " ")
+	switch state {
+	case "activating", "deactivating":
+		return "⏳"
+	case "inactive":
+		return "⏸️"
+	case "active":
+		return "✅"
+	default:
+		return "❌"
+	}
 }
 
 // TriggerBackupService starts a systemd backup service
@@ -127,7 +144,7 @@ func (sm *ServiceManager) TriggerBackupService(backupName string) error {
 	}
 
 	// Start the service
-	cmd := exec.Command("systemctl", "--user", "start", serviceName)
+	cmd := exec.Command("systemctl", "--user", "start", "--no-block", serviceName)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		outputStr := strings.TrimSpace(string(output))
@@ -193,26 +210,10 @@ func (sm *ServiceManager) getServiceStatus(serviceName string) (string, error) {
 		activeOutput, _ := cmd.Output()
 		activeState := strings.TrimSpace(string(activeOutput))
 
-		statusIcon := "❌"
-		if activeState == "active" {
-			statusIcon = "✅"
-		} else if activeState == "inactive" {
-			statusIcon = "⏸️"
-		} else if activeState == "failed" {
-			statusIcon = "❌"
-		}
-
-		return fmt.Sprintf("%s %s: %s", statusIcon, serviceName, activeState), nil
+		return fmt.Sprintf("%s %s: %s", statusIcon(activeState), serviceName, activeState), nil
 	}
 
-	statusIcon := "❌"
-	if strings.Contains(activeLine, "active (") {
-		statusIcon = "✅"
-	} else if strings.Contains(activeLine, "inactive") {
-		statusIcon = "⏸️"
-	}
-
-	result := fmt.Sprintf("%s %s", statusIcon, serviceLine)
+	result := fmt.Sprintf("%s %s", statusIcon(activeLine), serviceLine)
 	if activeLine != "" {
 		result += fmt.Sprintf("\n   %s", activeLine)
 	}
@@ -234,12 +235,7 @@ func (sm *ServiceManager) getTimerStatus(timerName string) (string, error) {
 		activeOutput, _ := cmd.Output()
 		activeState := strings.TrimSpace(string(activeOutput))
 
-		statusIcon := "❌"
-		if activeState == "active" {
-			statusIcon = "✅"
-		}
-
-		return fmt.Sprintf("%s %s: %s", statusIcon, timerName, activeState), nil
+		return fmt.Sprintf("%s %s: %s", statusIcon(activeState), timerName, activeState), nil
 	}
 
 	// Parse the systemctl status output
@@ -257,12 +253,7 @@ func (sm *ServiceManager) getTimerStatus(timerName string) (string, error) {
 		}
 	}
 
-	statusIcon := "❌"
-	if strings.Contains(activeLine, "active (") {
-		statusIcon = "✅"
-	}
-
-	result := fmt.Sprintf("%s %s", statusIcon, timerLine)
+	result := fmt.Sprintf("%s %s", statusIcon(activeLine), timerLine)
 	if activeLine != "" {
 		result += fmt.Sprintf("\n   %s", activeLine)
 	}

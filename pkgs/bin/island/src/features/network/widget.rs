@@ -9,9 +9,10 @@ use crate::{
     bar::ICON_GAP,
     bar_widget::{BarWidget, Gauge},
     features::{Surface, WidgetCx},
-    theme::{GREEN, MAUVE, OVERLAY2, PEACH, TEXT, YELLOW},
-    tooltip::{AgendaRow, Tooltip},
+    theme::{BLUE, GREEN, MAUVE, OVERLAY2, PEACH, SKY, TEXT, YELLOW},
+    tooltip::{Row, Tooltip},
 };
+use std::path::Path;
 
 pub fn strength_color(strength: u8) -> u32 {
     match strength {
@@ -21,57 +22,68 @@ pub fn strength_color(strength: u8) -> u32 {
     }
 }
 
-fn tip(state: &State) -> Tooltip {
-    let mut rows = Vec::new();
+fn tip<'a>(state: &State, glyph: impl Fn(&str) -> Option<&'a Path>) -> Tooltip {
+    let wifi = || Tooltip::named("Wi-Fi");
     let issue = match state.internet {
         Internet::Portal => Some("Sign in to get online"),
-        Internet::None | Internet::Limited => Some("No internet access"),
+        Internet::None | Internet::Limited => Some("No internet"),
         _ => None,
     }
     .filter(|_| state.link.is_some());
-    let heading = if let Some(joining) = state.connecting() {
-        format!("Joining {}…", joining.ssid)
-    } else if let Some(wifi) = state.wifi.as_ref().filter(|_| !state.on_cable()) {
-        if !wifi.enabled {
-            return Tooltip::text("Wi-Fi is off");
+    let color = if issue.is_some() { YELLOW } else { BLUE };
+    let tip = if let Some(joining) = state.connecting() {
+        wifi()
+            .glyph(glyph("tab-network"), BLUE)
+            .pill("Joining…", BLUE)
+            .row(Row::new("Network", BLUE, joining.ssid.clone()))
+    } else if let Some(radio) = state.wifi.as_ref().filter(|_| !state.on_cable()) {
+        if !radio.enabled {
+            return wifi()
+                .glyph(glyph("network-wifi-off"), OVERLAY2)
+                .pill("Off", OVERLAY2);
         }
-        let Some(active) = wifi.active() else {
-            return Tooltip::text("Not connected");
+        let Some(active) = radio.active() else {
+            return wifi()
+                .glyph(glyph("tab-network"), OVERLAY2)
+                .pill("Not connected", OVERLAY2);
         };
-        let strength = format!("{}%", active.strength);
-        if let Some(problem) = issue {
-            rows.push(AgendaRow::new("Wi-Fi", active.ssid.clone(), YELLOW).tagged(strength));
-            problem.to_owned()
+        let strength = strength_color(active.strength);
+        let band = if active.frequency > 0 {
+            active.band()
         } else {
-            if active.frequency > 0 {
-                rows.push(AgendaRow::new(
-                    "Wi-Fi",
-                    active.band(),
-                    strength_color(active.strength),
-                ));
-            }
-            format!("{} · {strength}", active.ssid)
-        }
+            ""
+        };
+        wifi().glyph(glyph("tab-network"), color).note(band).row(
+            Row::new(
+                "Network",
+                if issue.is_some() { YELLOW } else { strength },
+                active.ssid.clone(),
+            )
+            .figure(format!("{}%", active.strength), strength),
+        )
     } else if let Some(wired) = state.wired.as_ref().filter(|wired| wired.active) {
-        if let Some(problem) = issue {
-            rows.push(AgendaRow::new("Ethernet", wired.name.clone(), YELLOW));
-            problem.to_owned()
-        } else {
-            wired.name.clone()
-        }
+        Tooltip::named("Ethernet")
+            .glyph(glyph("network-wired"), color)
+            .row(Row::new(
+                "Network",
+                if issue.is_some() { YELLOW } else { GREEN },
+                wired.name.clone(),
+            ))
     } else {
-        return Tooltip::text("No connection");
+        return Tooltip::named("Network")
+            .glyph(glyph("network-wired"), OVERLAY2)
+            .pill("Not connected", OVERLAY2);
     };
-    if let Some(ipv4) = state.link.as_ref().and_then(|link| link.ipv4.as_ref()) {
-        rows.push(AgendaRow::new("IPv4", ipv4.clone(), crate::theme::BLUE));
-    }
-    if let Some(vpn) = state.active_vpn() {
-        rows.push(AgendaRow::new("VPN", vpn.name.clone(), MAUVE));
-    }
-    Tooltip::Details {
-        heading: heading.into(),
-        rows,
-    }
+    let tip = match issue.filter(|_| state.connecting().is_none()) {
+        Some(issue) => tip.pill(issue, YELLOW),
+        None => tip,
+    };
+    let ipv4 = state.link.as_ref().and_then(|link| link.ipv4.clone());
+    tip.rows(ipv4.map(|ipv4| Row::new("IPv4", SKY, ipv4))).rows(
+        state
+            .active_vpn()
+            .map(|vpn| Row::new("VPN", MAUVE, vpn.name.clone())),
+    )
 }
 
 pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
@@ -102,7 +114,7 @@ pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
     };
     let shield = state.active_vpn().and_then(|_| w.glyph("network-vpn"));
     base.glyph(shield, MAUVE)
-        .tooltip(tip(state))
+        .tooltip(tip(state, |key| w.glyph(key)))
         .on_click(w.toggle(Network::panel_handle()))
 }
 

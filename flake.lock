@@ -23,14 +23,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798549139,
-        "narHash": "sha256-NuHs7CUuosYADh1Ir4nPYkMrqTEhvaPd2mQKLtub1F4=",
+        "dir": "packaging/nix",
+        "lastModified": 1798849750,
+        "narHash": "sha256-WUeuw/oD/7zThBW8+NB8A51wOZ3pev0qUb0Ew3tLPn8=",
         "owner": "ardia-browser",
         "repo": "ardia",
-        "rev": "b19b5b2472d948813604b7e363ebcc3e49f2048e",
+        "rev": "5b57836528addff838c6caf49068a52fd2856e56",
         "type": "github"
       },
       "original": {
+        "dir": "packaging/nix",
         "owner": "ardia-browser",
         "repo": "ardia",
         "type": "github"
@@ -270,6 +272,28 @@
       "original": {
         "owner": "Mic92",
         "repo": "fast-nix-gc",
+        "type": "github"
+      }
+    },
+    "fenix": {
+      "inputs": {
+        "nixpkgs": [
+          "nib",
+          "nixpkgs"
+        ],
+        "rust-analyzer-src": "rust-analyzer-src"
+      },
+      "locked": {
+        "lastModified": 1797112326,
+        "narHash": "sha256-0ncpjIJXktcXMzmo7vffIra7C3X6xG5gl9mcfq9o7Yk=",
+        "owner": "nix-community",
+        "repo": "fenix",
+        "rev": "2d8b7ddf13dbde7c672784fb3dc9dce9f7adf9a7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "fenix",
         "type": "github"
       }
     },
@@ -864,6 +888,27 @@
         "type": "github"
       }
     },
+    "nib": {
+      "inputs": {
+        "fenix": "fenix",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798752157,
+        "narHash": "sha256-sGDnkh/JjAXDIOkSdQntqQguYUyWejXZvtviqskubug=",
+        "owner": "manic-systems",
+        "repo": "nib",
+        "rev": "ff9ea4b36355346de9dcb79230b1b3e6d4da8e7f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "manic-systems",
+        "repo": "nib",
+        "type": "github"
+      }
+    },
     "nix-cachyos-kernel": {
       "inputs": {
         "nixpkgs": "nixpkgs_3"
@@ -1235,6 +1280,7 @@
         "lanzaboote": "lanzaboote",
         "llm-agents-nix": "llm-agents-nix",
         "luciole": "luciole",
+        "nib": "nib",
         "nix-cachyos-kernel": "nix-cachyos-kernel",
         "nix-index": "nix-index",
         "nix4vscode": "nix4vscode",
@@ -1251,6 +1297,23 @@
         "umbriel": "umbriel",
         "xilo": "xilo",
         "zen-browser": "zen-browser"
+      }
+    },
+    "rust-analyzer-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796950381,
+        "narHash": "sha256-BbR8+M4xH/fu1OZJQW9wHql+CHuAbvLMK/ha11Y3keE=",
+        "owner": "rust-lang",
+        "repo": "rust-analyzer",
+        "rev": "271bcc0ad9d89541511fbd9288e8a613b53bafc5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rust-lang",
+        "ref": "nightly",
+        "repo": "rust-analyzer",
+        "type": "github"
       }
     },
     "rust-overlay": {

@@ -14,7 +14,7 @@
           ];
           dnsProvider = "cloudflare";
           credentialFiles.CF_DNS_API_TOKEN_FILE = config.sops.secrets."cloudflare/dnsToken".path;
-          group = config.services.nginx.group;
+          inherit (config.services.nginx) group;
           reloadServices = [ "nginx.service" ];
         };
       };

@@ -1,13 +1,13 @@
 use super::providers::{
     agy::settings::AgySettings, claude::settings::ClaudeSettings, codex::settings::CodexSettings,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::{
-    chat::conversation::{EFFORTS, MODELS},
+    chat::conversation::{EFFORTS, MODELS, effort_index, model_index},
     state::Source,
 };
-use crate::features::parse_settings;
+use crate::limits::{distinct, filled, program, read_as, within};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -33,7 +33,9 @@ pub enum Mascot {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Settings {
     pub(super) mascot: Mascot,
+    #[serde(deserialize_with = "distinct")]
     pub(super) sources: Vec<Source>,
+    #[serde(deserialize_with = "within::<1, 60, _, _>")]
     pub(super) refresh_minutes: u64,
     pub(super) widget: Widget,
     pub(super) alerts: Alerts,
@@ -56,16 +58,31 @@ impl Settings {
     pub(in crate::features::ai) fn command(&self, source: Source) -> &str {
         (source.info().settings)(self).0
     }
+
+    pub(super) fn check(&self) -> Result<(), String> {
+        let model = &MODELS[self.chat.model];
+        if self.chat.effort >= model.efforts {
+            return Err(format!(
+                "chat.effort {} is not supported by {}",
+                EFFORTS[self.chat.effort].1, model.name
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Chat {
-    /// The model a new chat starts with.
-    pub(super) model: String,
-    /// How hard a new chat thinks: low, medium, high, xhigh or max.
-    pub(super) effort: String,
+    /// The model a new chat starts with, written by its name and held by its place in [`MODELS`].
+    #[serde(deserialize_with = "model")]
+    pub(super) model: usize,
+    /// How hard a new chat thinks: low, medium, high, xhigh or max, held by its place in
+    /// [`EFFORTS`].
+    #[serde(deserialize_with = "effort")]
+    pub(super) effort: usize,
     /// Runs a command in a terminal, given it after these: where a chat continues.
+    #[serde(deserialize_with = "program")]
     pub(super) terminal: Vec<String>,
     /// The starters island comes with show beside your own.
     pub(super) builtin_starters: bool,
@@ -83,11 +100,13 @@ pub(super) struct Chat {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OwnStarter {
+    #[serde(deserialize_with = "filled")]
     pub(super) label: String,
     /// A Lucide icon's name, such as `git-commit`.
     #[serde(default)]
     pub(super) glyph: Option<String>,
     /// What it puts in the field.
+    #[serde(deserialize_with = "filled")]
     pub(super) fill: String,
     /// Window classes it belongs to; it shows only while one of them is focused. Empty for always.
     #[serde(default)]
@@ -97,8 +116,8 @@ pub(super) struct OwnStarter {
 impl Default for Chat {
     fn default() -> Self {
         Self {
-            model: "haiku".to_owned(),
-            effort: "low".to_owned(),
+            model: model_index("haiku").unwrap_or(0),
+            effort: effort_index("low").unwrap_or(0),
             terminal: vec!["xdg-terminal-exec".to_owned()],
             builtin_starters: true,
             starters: Vec::new(),
@@ -132,6 +151,7 @@ pub(super) struct Sessions {
     pub(super) enable: bool,
     /// How long a request waits for an answer before it goes back to the terminal; shorter than
     /// the hook's own timeout.
+    #[serde(deserialize_with = "within::<5, 3600, _, _>")]
     pub(super) answer_seconds: u64,
 }
 
@@ -164,6 +184,7 @@ impl Default for Widget {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Alerts {
     pub(super) notifications: bool,
+    #[serde(deserialize_with = "within::<50, 99, _, _>")]
     pub(super) high_usage_threshold: f64,
     pub(super) pace_alerts: bool,
 }
@@ -178,78 +199,22 @@ impl Default for Alerts {
     }
 }
 
-pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
-    let settings: Settings = parse_settings(settings)?;
-    if !(1..=60).contains(&settings.refresh_minutes) {
-        return Err("refresh_minutes must be from 1 to 60".to_owned());
-    }
-    let Some(model) = MODELS
-        .iter()
-        .find(|model| model.alias == settings.chat.model || model.slug == settings.chat.model)
-    else {
-        let choices = MODELS
-            .iter()
-            .map(|model| model.alias)
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!("chat.model must be one of {choices}"));
-    };
-    let Some(effort) = EFFORTS
-        .iter()
-        .position(|(_, level)| *level == settings.chat.effort)
-    else {
-        return Err("chat.effort must be low, medium, high, xhigh or max".to_owned());
-    };
-    if effort >= model.efforts {
-        return Err(format!(
-            "chat.effort {} is not supported by {}",
-            settings.chat.effort, model.name
-        ));
-    }
-    if settings
-        .chat
-        .terminal
-        .first()
-        .is_none_or(|program| program.trim().is_empty())
-    {
-        return Err(
-            "chat.terminal must contain a nonempty program followed by optional arguments"
-                .to_owned(),
-        );
-    }
-    if settings
-        .chat
-        .starters
-        .iter()
-        .any(|starter| starter.label.trim().is_empty() || starter.fill.trim().is_empty())
-    {
-        return Err("each of chat.starters must have a nonempty label and fill".to_owned());
-    }
-    for source in Source::ALL {
-        if settings.command(source).trim().is_empty() {
-            return Err(format!(
-                "{}.command must not be empty",
-                source.info().command
-            ));
-        }
-    }
-    settings.claude.permissions.check()?;
-    settings.agy.permissions.check()?;
-    if !(5..=3600).contains(&settings.sessions.answer_seconds) {
-        return Err("sessions.answer_seconds must be from 5 to 3600".to_owned());
-    }
-    if !(50.0..=99.0).contains(&settings.alerts.high_usage_threshold) {
-        return Err("alerts.high_usage_threshold must be from 50 to 99".to_owned());
-    }
-    if settings
-        .sources
-        .iter()
-        .enumerate()
-        .any(|(index, source)| settings.sources[..index].contains(source))
-    {
-        return Err("sources must not contain duplicates".to_owned());
-    }
-    Ok(())
+fn model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    read_as(deserializer, |name| {
+        model_index(name).ok_or_else(|| {
+            let choices: Vec<&str> = MODELS.iter().map(|model| model.alias).collect();
+            format!("no model {name:?}; pick one of {}", choices.join(", "))
+        })
+    })
+}
+
+fn effort<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    read_as(deserializer, |level| {
+        effort_index(level).ok_or_else(|| {
+            let choices = EFFORTS.map(|(_, level)| level);
+            format!("no effort {level:?}; pick one of {}", choices.join(", "))
+        })
+    })
 }
 
 #[cfg(test)]

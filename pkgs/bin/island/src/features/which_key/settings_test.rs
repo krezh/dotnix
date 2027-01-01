@@ -1,7 +1,8 @@
-use super::check;
+use super::Settings;
+use crate::features::parse_settings;
 
 fn checked(text: &str) -> Result<(), String> {
-    check(&toml::from_str::<toml::Value>(text).unwrap())
+    parse_settings::<Settings>(&toml::from_str(text).unwrap())?.check()
 }
 
 #[test]
@@ -37,10 +38,12 @@ fn a_key_is_one_character() {
         desc = "Helium"
         cmd = "helium"
     "#;
-    assert_eq!(
-        checked(text),
-        Err("menu browser: key \"F1\" must be one character".to_owned())
+    let error = checked(text).unwrap_err();
+    assert!(
+        error.contains("key \"F1\" must be one character"),
+        "{error}"
     );
+    assert!(error.contains("in `menus.browser[0].key`"), "{error}");
 }
 
 #[test]
@@ -133,9 +136,14 @@ fn a_submenu_is_checked_too() {
         desc = "Mail"
         cmd = "proton-mail"
     "#;
-    assert_eq!(
-        checked(text),
-        Err("menu browser › Web apps: key \"mm\" must be one character".to_owned())
+    let error = checked(text).unwrap_err();
+    assert!(
+        error.contains("key \"mm\" must be one character"),
+        "{error}"
+    );
+    assert!(
+        error.contains("in `menus.browser[0].submenu[0].key`"),
+        "{error}"
     );
 }
 

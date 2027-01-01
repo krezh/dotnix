@@ -1,6 +1,7 @@
-use chrono::Weekday;
+use chrono::NaiveTime;
 
 use super::*;
+use crate::features::parse_settings;
 
 fn parse(text: &str) -> Result<Settings, String> {
     let value: toml::Value = toml::from_str(text).unwrap();
@@ -125,7 +126,15 @@ fn a_calendar_has_its_own_reminders() {
     assert_eq!(leads(2, None).before, None);
     assert_eq!(leads(3, None).before, Some(vec![60, 1_440]));
     let wrong = "[[calendars]]\nname = \"A\"\nurl_file = \"/a\"\nreminders.before = [\"soon\"]";
-    assert!(parse(wrong).unwrap_err().contains("\"A\""));
+    let error = parse(wrong).unwrap_err();
+    assert!(error.contains("got \"soon\""), "{error}");
+    assert!(
+        error.contains("calendars[0].reminders.before[0]"),
+        "{error}"
+    );
+    let second = "[[calendars]]\nname = \"A\"\nurl_file = \"/a\"\n[[calendars]]\nname = \"B\"\nurl_file = \"/b\"\ncolor = \"beige\"";
+    let error = parse(second).unwrap_err();
+    assert!(error.contains("in `calendars[1].color`"), "{error}");
 }
 
 #[test]

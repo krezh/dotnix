@@ -81,7 +81,7 @@ fn country(
             || usual(known),
         ),
         color: Setting::of(
-            config.and_then(|config| colors::named(config.color.as_deref()?)),
+            config.and_then(|config| config.color).map(|color| color.0),
             picked.and_then(|row| colors::named(row.color.as_deref()?)),
             || colors::nth(index),
         ),
@@ -128,7 +128,7 @@ pub fn follow(settings: &Settings, allow_adding: bool) -> Holidays {
     Holidays {
         on: Setting::of(settings.enable, flag(store::ON), || true),
         language: Setting::of(
-            settings.language(),
+            settings.language,
             kept(store::LANGUAGE).and_then(|name| Language::named(&name)),
             Language::default,
         ),

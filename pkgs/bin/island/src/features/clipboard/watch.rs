@@ -34,7 +34,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 
 use super::{
     entry::{Kind, files},
-    paste::{Keyboard, Shortcut},
+    paste::Keyboard,
     runtime::Request,
     settings::Settings,
     state::State,
@@ -427,7 +427,7 @@ impl Worker<'_> {
         } else {
             &settings.paste.keys
         };
-        let Ok(Some(shortcut)) = Shortcut::parse(keys) else {
+        let Some(shortcut) = keys else {
             return;
         };
         if watch.keyboard.is_none() {
@@ -439,8 +439,8 @@ impl Worker<'_> {
             }
         }
         if let Some(keyboard) = &watch.keyboard {
-            debug!(?class, keys, "pasting");
-            keyboard.press(&shortcut);
+            debug!(?class, ?shortcut, "pasting");
+            keyboard.press(shortcut);
         }
     }
 

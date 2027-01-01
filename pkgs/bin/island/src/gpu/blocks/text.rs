@@ -17,6 +17,7 @@ use crate::{
     math::color,
     panel::{ButtonRow, Hero, IconButton, SharedString, Warning},
     theme::{ACCENT, ACCENT_TINT_ALPHA, ON_ACCENT, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, TINT},
+    tooltip::{Row, Tooltip},
     ui::{CONTROL_RADIUS, HEADING_SIZE, SMALL_SIZE, TEXT_SIZE},
 };
 
@@ -160,7 +161,8 @@ pub(super) fn empty(view: EmptyView) -> Node {
 /// One line of a warning, however many it was given; the rest shows in its tooltip.
 pub(super) fn warning(warning: Warning) -> Node {
     let tint = warning.color;
-    let full = format!("{} {}", warning.label, warning.value);
+    let full = Tooltip::fact(Row::new(warning.label.clone(), tint, warning.value.clone()))
+        .glyph(warning.glyph.as_deref(), tint);
     let value: SharedString = warning
         .value
         .lines()

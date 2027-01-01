@@ -5,8 +5,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::{
-    config::number,
     gpu::{Coming, Reveal},
+    limits::{above, at_least, within},
     math::bezier,
 };
 
@@ -69,14 +69,14 @@ pub struct Transition {
     /// Where `grow` starts and `outer` ends.
     pub position: Position,
     /// Which way `wipe` and `wave` go, in degrees: 0 right to left, 90 top to bottom.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "within::<0, 360, _, _>")]
     pub angle: f32,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub seconds: f32,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "above::<0, _, _>")]
     pub fps: f32,
     /// How much nearer its new colour a pixel comes each frame, of 255.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "within::<1, 255, _, _>")]
     pub step: f32,
 }
 

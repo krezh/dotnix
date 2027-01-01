@@ -1,9 +1,12 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 
+use crate::limits::filled;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(in crate::features::ai) struct ClaudeSettings {
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) command: String,
     pub(in crate::features::ai) disabled_limits: HashSet<String>,
     pub(in crate::features::ai) permissions: ClaudePermissions,
@@ -22,8 +25,11 @@ impl Default for ClaudeSettings {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(in crate::features::ai) struct ClaudePermissions {
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) tools: Vec<String>,
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) allow: Vec<String>,
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) deny: Vec<String>,
 }
 
@@ -38,22 +44,5 @@ impl Default for ClaudePermissions {
             allow: vec!["WebSearch".to_owned(), "WebFetch".to_owned()],
             deny: Vec::new(),
         }
-    }
-}
-
-impl ClaudePermissions {
-    pub(in crate::features::ai) fn check(&self) -> Result<(), String> {
-        for (name, entries) in [
-            ("tools", &self.tools),
-            ("allow", &self.allow),
-            ("deny", &self.deny),
-        ] {
-            if entries.iter().any(|entry| entry.trim().is_empty()) {
-                return Err(format!(
-                    "claude.permissions.{name} entries must not be empty"
-                ));
-            }
-        }
-        Ok(())
     }
 }

@@ -1,4 +1,4 @@
-use super::{Series, sample, text};
+use super::{Series, reading, sample};
 
 #[test]
 fn scrolling_samples_follow_the_painted_positions() {
@@ -41,7 +41,15 @@ fn tooltip_formats_each_series_without_inventing_missing_history() {
             format: |value| format!("{value:.0}°C"),
         },
     ];
-    assert_eq!(text(&series, 6, 0.5, 1.0), "Usage: 62%\nTemperature: 50°C");
-    assert_eq!(text(&series, 6, 0.5, 0.625), "Usage: 25%");
-    assert_eq!(text(&series, 6, 0.5, 0.0), "");
+    let read = |fraction| {
+        let tooltip = reading(&series, 6, 0.5, fraction)?;
+        let rows = tooltip.groups()[0].rows().iter();
+        Some(
+            rows.map(|row| format!("{} {}", row.label(), row.value()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(read(1.0).unwrap(), ["Usage 62%", "Temperature 50°C"]);
+    assert_eq!(read(0.625).unwrap(), ["Usage 25%"]);
+    assert_eq!(read(0.0), None);
 }

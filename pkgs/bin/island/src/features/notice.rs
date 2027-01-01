@@ -91,6 +91,8 @@ pub struct NoticeAction {
     pub label: String,
     /// A panel, by name, and its view, that it opens, such as the session it is about.
     pub opens: Option<(String, String)>,
+    /// Lit, as the one most likely wanted.
+    pub main: bool,
 }
 
 /// Why a source cannot deliver now: what is wrong, and more about it.

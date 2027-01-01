@@ -31,6 +31,7 @@ use crate::{
         CARD_SHADOW_ALPHA, CARD_SHADOW_DROP, CARD_SHADOW_SIGMA, CRUST, RAISED_UNDER_ALPHA,
         SHEET_OPACITY, SHEET_SHADOW_ALPHA, SHEET_SHADOW_DROP, SHEET_SHADOW_SIGMA, SURFACE, TINT,
     },
+    tooltip::Tooltip,
     ui::{CONTROL_RADIUS, PANEL_RADIUS},
 };
 
@@ -285,7 +286,7 @@ pub struct Hit {
     pub on_hover: Option<Handler>,
     pub on_point: Option<Point>,
     pub on_rows: Option<Rows>,
-    pub tip: Option<SharedString>,
+    pub tip: Option<Tooltip>,
     /// Acts as the button goes down rather than when it comes back up.
     pub immediate: bool,
     /// Nothing under it shows a hover or a tip.

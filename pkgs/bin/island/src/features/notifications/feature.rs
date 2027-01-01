@@ -8,7 +8,7 @@ use super::{
     cards::{self, Cards},
     commands,
     runtime::Notifications,
-    settings,
+    settings::Settings,
     state::{Event, State},
     suggest,
 };
@@ -16,8 +16,8 @@ use crate::{
     components::pieces::Piece,
     control::{Command, Report, Row, Switch},
     features::{
-        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Islands, PanelCx, Suggestion, Surface,
-        WidgetCx, notice,
+        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Islands, PanelCx, Reads, Suggestion,
+        Surface, WidgetCx, notice, reads,
     },
     panel::{ActionTile, PanelView},
     theme::FLAMINGO,
@@ -32,12 +32,10 @@ impl Feature for Notifications {
 
     type Event = Event;
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<State, Event>) -> Self {
         Self::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

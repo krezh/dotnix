@@ -4,18 +4,19 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::config::number;
+use crate::limits::{at_least, within};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// The most frames a second, or the nearest that divides a screen's own; every refresh without.
+    #[serde(deserialize_with = "within::<15, 240, _, _>")]
     pub fps: Option<u32>,
     /// How fast the waves go, 1 being as they were made.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "within::<0, 10, _, _>")]
     pub speed: f32,
-    /// How dark the session behind them is, from 0 to 1.
-    #[serde(deserialize_with = "number")]
+    /// How dark the session behind them is.
+    #[serde(deserialize_with = "within::<0, 1, _, _>")]
     pub opacity: f32,
     /// Whether the compositor blurs the session behind them.
     pub blur: bool,
@@ -26,10 +27,10 @@ pub struct Settings {
     /// Whether the waves are one scene across every screen.
     pub span_outputs: bool,
     /// How far the pointer moves before that ends it, in pixels.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub motion_threshold: f32,
     /// Seconds it takes to come in.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub fade: f32,
 }
 

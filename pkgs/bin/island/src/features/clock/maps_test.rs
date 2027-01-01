@@ -32,9 +32,3 @@ fn words_are_searched_for_encoded() {
     );
     assert_eq!(Maps::Google.link(None, None), None);
 }
-
-#[test]
-fn every_name_is_known() {
-    assert!(NAMES.iter().all(|name| Maps::named(name).is_some()));
-    assert_eq!(Maps::named("bing"), None);
-}

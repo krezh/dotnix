@@ -18,8 +18,8 @@ use crate::{
     panels, run,
     stage::Panel,
     sync::{Watchers, Watching, lock},
-    theme::{BLUE, GREEN, MAUVE, OVERLAY2, TEXT},
-    tooltip::{AgendaRow, Tooltip},
+    theme::{BLUE, GREEN, MAUVE, OVERLAY2, RED, TEAL, TEXT},
+    tooltip::{Row, Tooltip},
     ui::TITLE_SIZE,
 };
 
@@ -145,32 +145,34 @@ fn tip(battery: &Battery) -> Tooltip {
     } else {
         battery.level.map_or(OVERLAY2, super::battery::level_color)
     };
-    let mut row = AgendaRow::new("Battery", level, color);
+    let mut row = Row::new("Battery", color, level).tinted();
     if battery.charging {
-        row = row.tagged("Charging");
+        row = row.pill("Charging", GREEN);
     } else if battery
         .level
         .is_some_and(|level| level <= super::battery::low_at())
     {
-        row = row.tagged("Low");
+        row = row.pill("Low", RED);
     }
-    let mut rows = vec![row];
-    if let Some(value) = battery.chatmix.filter(|value| (0..=128).contains(value)) {
-        let (game, chat) = chatmix(value);
-        let mix = if game == chat {
-            "Balanced".to_owned()
-        } else {
-            format!(
-                "Game {:.0}% · Chat {:.0}%",
-                (game * 100.0).round(),
-                (chat * 100.0).round()
-            )
-        };
-        rows.push(AgendaRow::new("ChatMix", mix, MAUVE));
-    }
-    Tooltip::Details {
-        heading: battery.name.clone().into(),
-        rows,
+    let mix = battery
+        .chatmix
+        .filter(|value| (0..=128).contains(value))
+        .map(mix_row);
+    Tooltip::named(battery.name.clone()).row(row).rows(mix)
+}
+
+/// The side the dial turned down, as the other is always at its full volume.
+fn mix_row(value: i64) -> Row {
+    let (game, chat) = chatmix(value);
+    let lowered = |name: &'static str, share: f32, color| {
+        Row::new("ChatMix", MAUVE, name).figure(format!("{:.0}%", (share * 100.0).round()), color)
+    };
+    if game < chat {
+        lowered("Game", game, BLUE)
+    } else if chat < game {
+        lowered("Chat", chat, MAUVE)
+    } else {
+        Row::new("ChatMix", MAUVE, "Balanced")
     }
 }
 
@@ -335,7 +337,7 @@ impl Surface for Headset {
         };
         Some(
             gauge
-                .tooltip(tip(battery))
+                .tooltip(tip(battery).glyph(w.glyph("headset"), TEAL))
                 .on_click(w.toggle(Panel::Dashboard))
                 .on_right(w.call(Headset::refresh)),
         )

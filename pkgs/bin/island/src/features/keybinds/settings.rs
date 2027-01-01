@@ -1,7 +1,5 @@
 use serde::Deserialize;
 
-use crate::features::parse_settings;
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum View {
@@ -17,8 +15,4 @@ pub(super) enum View {
 pub(super) struct Settings {
     /// The view it opens on until the other is picked.
     pub(super) view: View,
-}
-
-pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
-    parse_settings::<Settings>(settings).map(drop)
 }

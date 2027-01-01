@@ -3,11 +3,11 @@
 use super::{
     icons::{self, Icons},
     runtime::Tray,
-    settings,
+    settings::Settings,
     sni::TrayItem,
 };
 use crate::bar_widget::BarWidget;
-use crate::features::{Feature, Feed, IslandInfo, Surface, WidgetCx};
+use crate::features::{Feature, Feed, IslandInfo, Reads, Surface, WidgetCx, reads};
 
 impl Feature for Tray {
     const NAME: &'static str = "tray";
@@ -16,12 +16,10 @@ impl Feature for Tray {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<Vec<TrayItem>>) -> Self {
         Self::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

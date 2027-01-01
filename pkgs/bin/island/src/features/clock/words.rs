@@ -41,6 +41,17 @@ pub fn hours(event: &Event) -> String {
     }
 }
 
+/// `Until 15:00`, or on a later day `Until Tue 01:00`.
+pub fn ending(event: &Event) -> String {
+    let (first, last) = event.days();
+    let end = clock(event.ends());
+    if first == last {
+        format!("Until {end}")
+    } else {
+        format!("Until {} {end}", weekday(event.ends()))
+    }
+}
+
 /// `Day 2 of 4` for a multi-day all-day event on `day`.
 pub fn day_progress(event: &Event, day: NaiveDate) -> Option<String> {
     if !event.all_day() {

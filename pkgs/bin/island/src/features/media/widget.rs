@@ -7,8 +7,8 @@ use crate::{
     bar::{self, GLYPH, ICON_GAP},
     bar_widget::{BarWidget, Part},
     features::{Surface, WidgetCx},
-    theme::{ACCENT, MAUVE, OVERLAY2},
-    tooltip::{AgendaRow, Tooltip},
+    theme::{ACCENT, GREEN, MAUVE, OVERLAY2, PINK},
+    tooltip::{Row, Tooltip},
 };
 
 const MEDIA_W: f32 = 180.0;
@@ -22,26 +22,39 @@ fn playing(track: Option<&Track>) -> bool {
     track.is_some_and(|track| track.playing)
 }
 
-fn tip(track: &Track) -> Tooltip {
-    let mut rows = Vec::new();
-    if !track.artist.is_empty() {
-        rows.push(AgendaRow::new("Artist", track.artist.clone(), MAUVE));
-    }
-    if !track.album.is_empty() {
-        rows.push(AgendaRow::new("Album", track.album.clone(), OVERLAY2));
-    }
-    let status = if track.stopped {
-        "Stopped"
-    } else if track.playing {
-        "Playing"
-    } else {
-        "Paused"
+fn tip(track: Option<&Track>, w: &WidgetCx<'_>) -> Tooltip {
+    let Some(track) = track else {
+        return Tooltip::named("Media")
+            .glyph(w.glyph("play"), OVERLAY2)
+            .pill("Nothing playing", OVERLAY2);
     };
-    rows.push(AgendaRow::new("Player", track.identity.clone(), ACCENT).tagged(status));
-    Tooltip::Details {
-        heading: track.title.clone().into(),
-        rows,
+    let (glyph, status, color) = if track.stopped {
+        ("pause", "Stopped", OVERLAY2)
+    } else if track.playing {
+        ("play", "Playing", GREEN)
+    } else {
+        ("pause", "Paused", OVERLAY2)
+    };
+    let credits = [
+        ("Artist", MAUVE, &track.artist),
+        ("Album", PINK, &track.album),
+    ];
+    let mut rows: Vec<Row> = credits
+        .into_iter()
+        .filter(|(_, _, name)| !name.is_empty())
+        .map(|(label, color, name)| Row::new(label, color, name.clone()))
+        .collect();
+    // The player stands at the end of the first row, or alone when nothing else is known.
+    if rows.is_empty() {
+        rows.push(Row::new("Player", GREEN, track.identity.clone()));
+    } else {
+        let first = rows.remove(0).figure(track.identity.clone(), GREEN);
+        rows.insert(0, first);
     }
+    Tooltip::named(track.title.clone())
+        .glyph(w.glyph(glyph), color)
+        .pill(status, color)
+        .rows(rows)
 }
 
 impl Media {
@@ -57,7 +70,7 @@ impl Media {
         let slot = MEDIA_W - 2.0 * w.padding() - GLYPH - ICON_GAP;
         let widget = w
             .compact()
-            .tooltip(track.map_or_else(|| Tooltip::text("Nothing playing"), tip))
+            .tooltip(tip(track, w))
             .parts(glyph.map(|path| Part::glyph(path, tint).fixed()))
             .parts(track.map(|track| Part::marquee(track.title.clone(), slot)))
             .on_click(w.toggle(Self::panel_handle()))
@@ -100,7 +113,7 @@ pub(super) fn widget(widget: &str, track: Option<&Track>, w: &WidgetCx<'_>) -> O
     match widget {
         VISUALIZER => track
             .filter(|track| track.playing)
-            .map(|track| Media::spectrum(w).tooltip(tip(track))),
+            .map(|track| Media::spectrum(w).tooltip(tip(Some(track), w))),
         _ => Some(Media::now_playing(track, w)),
     }
 }

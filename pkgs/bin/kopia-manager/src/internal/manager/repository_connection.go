@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -10,25 +11,30 @@ import (
 	"github.com/kopia/kopia/repo"
 )
 
+// Paths set by the --config and --password-file flags
+var (
+	ConfigPathFlag   string
+	PasswordPathFlag string
+)
+
 // NewKopiaManager creates a new KopiaManager instance
 func NewKopiaManager() *KopiaManager {
 	homeDir, _ := os.UserHomeDir()
+	configPath := cmp.Or(ConfigPathFlag, os.Getenv("KM_CONFIG_FILE"),
+		filepath.Join(homeDir, ".config", "kopia", "repository.config"))
+	if abs, err := filepath.Abs(configPath); err == nil {
+		configPath = abs
+	}
+
 	return &KopiaManager{
-		ConfigPath:   filepath.Join(homeDir, ".config", "kopia", "repository.config"),
-		PasswordPath: filepath.Join(homeDir, ".config", "kopia", "repository.password"),
+		ConfigPath: configPath,
+		PasswordPath: cmp.Or(PasswordPathFlag, os.Getenv("KM_PASSWORD_FILE"),
+			filepath.Join(homeDir, ".config", "kopia", "repository.password")),
 	}
 }
 
-// openRepository opens a connection to the repository with caching
+// openRepository opens a connection to the repository, which the caller must close
 func (km *KopiaManager) openRepository(ctx context.Context) (repo.Repository, error) {
-	km.mu.Lock()
-	defer km.mu.Unlock()
-
-	// Return cached connection if available
-	if km.cachedRepo != nil {
-		return km.cachedRepo, nil
-	}
-
 	password, err := os.ReadFile(km.PasswordPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read password file: %w", err)
@@ -39,23 +45,7 @@ func (km *KopiaManager) openRepository(ctx context.Context) (repo.Repository, er
 		return nil, fmt.Errorf("failed to open repository: %w", err)
 	}
 
-	// Cache the connection and context
-	km.cachedRepo = r
-	km.cachedCtx = ctx
-
 	return r, nil
-}
-
-// closeRepository closes the cached repository connection
-func (km *KopiaManager) closeRepository() {
-	km.mu.Lock()
-	defer km.mu.Unlock()
-
-	if km.cachedRepo != nil && km.cachedCtx != nil {
-		km.cachedRepo.Close(km.cachedCtx)
-		km.cachedRepo = nil
-		km.cachedCtx = nil
-	}
 }
 
 // Snapshots returns a SnapshotManager for snapshot operations

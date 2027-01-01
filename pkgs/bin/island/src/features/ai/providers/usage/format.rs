@@ -32,20 +32,21 @@ pub(in crate::features::ai) fn day(at: i64) -> Option<String> {
     Some(at.format("%a %-d %b").to_string())
 }
 
-/// What the widget's tooltip says of an account's saved resets, while it has any.
+/// An account's saved resets, while it has any: `1 saved reset until 7 Jan`.
 pub(in crate::features::ai) fn saved_resets(provider: &Provider) -> Option<String> {
+    use chrono::TimeZone;
     let credits = provider
         .credits
         .as_ref()
         .filter(|credits| credits.count > 0)?;
-    let mut line = units::plural(credits.count, "saved reset", "saved resets");
-    if let Some(day) = credits.expires_at.and_then(day) {
-        line.push_str(&format!(" · expires {day}"));
-    }
-    if credits.next.is_some() {
-        line.push_str(" · click the chip in the panel to use it");
-    }
-    Some(line)
+    let saved = units::plural(credits.count, "saved reset", "saved resets");
+    let until = credits
+        .expires_at
+        .and_then(|at| chrono::Local.timestamp_millis_opt(at).single());
+    Some(match until {
+        Some(until) => format!("{saved} until {}", until.format("%-d %b")),
+        None => saved,
+    })
 }
 
 /// How much of the limit's window has passed, from 0 to 1, when it says how long its window is.
@@ -92,23 +93,20 @@ pub(in crate::features::ai) fn quota_color(limit: &Limit) -> u32 {
 
 pub(in crate::features::ai) fn freshness(freshness: Freshness) -> &'static str {
     match freshness {
-        Freshness::Cached => "Cached · pending verification",
+        Freshness::Cached => "Pending verification",
         Freshness::Fresh => "Fresh",
-        Freshness::Stale => "Stale · refresh failed",
+        Freshness::Stale => "Refresh failed",
     }
 }
 
-pub(in crate::features::ai) fn reset(
-    at: Option<i64>,
-    freshness: Freshness,
-    now: i64,
-) -> (&'static str, String) {
+/// When a limit resets; nothing for an old reading that may no longer hold.
+pub(in crate::features::ai) fn reset(at: Option<i64>, freshness: Freshness, now: i64) -> String {
     match at {
-        Some(at) if at <= now && !freshness.is_fresh() => ("", "Reset unverified".to_owned()),
-        _ if !freshness.is_fresh() => ("", "Last reported".to_owned()),
-        Some(at) if at <= now => ("", "Reset due now".to_owned()),
-        Some(at) => ("Resets in", countdown(at, now)),
-        None => ("", "Reset time not reported".to_owned()),
+        Some(at) if at <= now && !freshness.is_fresh() => "reset unverified".to_owned(),
+        _ if !freshness.is_fresh() => String::new(),
+        Some(at) if at <= now => "reset due now".to_owned(),
+        Some(at) => format!("resets in {}", countdown(at, now)),
+        None => "reset time not reported".to_owned(),
     }
 }
 

@@ -3,7 +3,6 @@ use std::{fs, path::PathBuf, time::Duration};
 use serde::Deserialize;
 
 use super::state::Endpoint;
-use crate::features::parse_settings;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -73,10 +72,6 @@ impl Settings {
         }
         Ok(token.to_owned())
     }
-}
-
-pub fn check(settings: &toml::Value) -> Result<(), String> {
-    parse_settings::<Settings>(settings).and_then(|settings| settings.check())
 }
 
 #[cfg(test)]

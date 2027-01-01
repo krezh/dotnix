@@ -1,9 +1,12 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 
+use crate::limits::filled;
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(in crate::features::ai) struct AgySettings {
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) command: String,
     pub(in crate::features::ai) disabled_limits: HashSet<String>,
     pub(in crate::features::ai) permissions: AgyPermissions,
@@ -44,8 +47,11 @@ impl AgyPermissionMode {
 #[serde(default, deny_unknown_fields)]
 pub(in crate::features::ai) struct AgyPermissions {
     pub(in crate::features::ai) mode: AgyPermissionMode,
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) allow: Vec<String>,
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) ask: Vec<String>,
+    #[serde(deserialize_with = "filled")]
     pub(in crate::features::ai) deny: Vec<String>,
 }
 
@@ -64,20 +70,5 @@ impl Default for AgyPermissions {
                 "download_url(*)".to_owned(),
             ],
         }
-    }
-}
-
-impl AgyPermissions {
-    pub(in crate::features::ai) fn check(&self) -> Result<(), String> {
-        for (name, entries) in [
-            ("allow", &self.allow),
-            ("ask", &self.ask),
-            ("deny", &self.deny),
-        ] {
-            if entries.iter().any(|entry| entry.trim().is_empty()) {
-                return Err(format!("agy.permissions.{name} entries must not be empty"));
-            }
-        }
-        Ok(())
     }
 }

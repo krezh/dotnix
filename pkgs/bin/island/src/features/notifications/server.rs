@@ -194,6 +194,7 @@ impl Server {
                     label: bounded(label.clone(), TITLE_MOST),
                     icon: action_icons.then(|| icons::lookup(key)).flatten(),
                     opens: None,
+                    main: false,
                 })
                 .collect(),
             received: SystemTime::now(),

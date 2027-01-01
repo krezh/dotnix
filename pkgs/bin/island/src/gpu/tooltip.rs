@@ -1,5 +1,6 @@
 //! Lays a [`Tooltip`] out into sprites, centered under the pointer (above it when there is no room
-//! below) and kept on the surface, long text wrapped rather than cut.
+//! below) and kept on the surface, long text wrapped rather than cut. Every tooltip is the same
+//! columns: labels, the bar, values, and figures at the right edge.
 
 use std::{path::PathBuf, rc::Rc};
 
@@ -13,8 +14,10 @@ use crate::{
     components::popover::SHADOW_SPREAD,
     math::color,
     stage::{SURFACE_H, SURFACE_W},
-    theme::{ACCENT, FONT, SHADOW_ALPHA, SUBTEXT0, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TEXT},
-    tooltip::{AgendaRow, MeterGroup, Tooltip},
+    theme::{
+        FONT, OVERLAY2, SHADOW_ALPHA, SUBTEXT0, SURFACE, SURFACE_BORDER_ALPHA, SURFACE1, TEXT,
+    },
+    tooltip::{Figure, Group, Pill, Row, Tooltip},
     ui::SMALL_SIZE,
 };
 
@@ -24,18 +27,37 @@ const ABOVE_GAP: f32 = 8.0;
 /// The widest its content grows before text wraps.
 const MOST_W: f32 = 480.0;
 const EDGE: f32 = 4.0;
-const LEADING: f32 = 1.618;
 const PAD: (f32, f32) = (12.0, 7.0);
 const RADIUS: f32 = 10.0;
-const RULE_GAP: f32 = 6.0;
+/// A line of text, and between two rows, and two rows of different groups.
+const LINE_H: f32 = 20.0;
+const ROW_GAP: f32 = 2.0;
+const APART_GAP: f32 = 8.0;
+const RULE_GAP: f32 = 5.0;
 const RULE_ALPHA: u8 = 0x99;
-const COLUMN_GAP: f32 = 10.0;
+/// Either side of the bar.
+const COLUMN_GAP: f32 = 9.0;
 const BAR_W: f32 = 2.0;
+/// The bar stops this short of its row's top and foot.
+const BAR_INSET: f32 = 1.0;
+const GLYPH: f32 = 15.0;
+/// Between the glyph, the name, its note and the pills.
+const HEAD_GAP: f32 = 7.0;
+/// The least between the heading's words and its pills.
+const PILLS_GAP: f32 = 25.0;
+/// The least between a value and its figure.
+const FIGURE_GAP: f32 = 18.0;
+/// The least room words keep beside a figure, and the most a label takes of it all.
+const LEAST_W: f32 = 80.0;
+const LABEL_SHARE: f32 = 0.5;
 const TAG_SIZE: f32 = 11.0;
 const TAG_H: f32 = 16.0;
 const TAG_PAD: f32 = 6.0;
-const TAG_GAP: f32 = 6.0;
 const TAG_ALPHA: u8 = 0x33;
+/// A meter's value keeps this much room, so the tracks line up.
+const METER_VALUE_W: f32 = 30.0;
+const TRACK_W: f32 = 96.0;
+const TRACK_H: f32 = 4.0;
 
 /// Something placed from the top left of the tooltip's content.
 enum Mark {
@@ -46,6 +68,15 @@ enum Mark {
     Rule(f32),
 }
 
+/// Something ending this far short of the right edge, placed once the width is known.
+struct Ending {
+    line: Rc<Line>,
+    short: f32,
+    top: f32,
+    color: u32,
+    pill: bool,
+}
+
 pub fn sprites(
     painter: &mut Painter,
     gpu: &Gpu,
@@ -54,15 +85,7 @@ pub fn sprites(
     scale: f32,
     out: &mut Vec<Sprite>,
 ) {
-    let row = (SMALL_SIZE * LEADING).round();
-    let (marks, width, height) = match tooltip {
-        Tooltip::Text(text) => lines(painter, text, row, scale),
-        Tooltip::Meters { groups, footer } => {
-            meters(painter, groups, footer.as_deref(), row, scale)
-        }
-        Tooltip::Agenda { heading, rows } => agenda(painter, heading, rows, row, scale, false),
-        Tooltip::Details { heading, rows } => agenda(painter, heading, rows, row, scale, true),
-    };
+    let (marks, width, height) = Layout::new(painter, scale).of(tooltip);
     let (w, h) = (width + 2.0 * PAD.0, height + 2.0 * PAD.1);
     let x = (pointer.0 - w / 2.0).min(SURFACE_W - w - EDGE).max(EDGE);
     let below = pointer.1 + GAP;
@@ -123,9 +146,9 @@ pub fn sprites(
     }
 }
 
-/// Where text of `size` starts down a row `row` high, so it sits in its middle.
-fn centered(row: f32, size: f32) -> f32 {
-    (row - size * 1.2) / 2.0
+/// Where text of `size` starts down a line `height` high, so it sits in its middle.
+fn centered(height: f32, size: f32) -> f32 {
+    (height - size * 1.2) / 2.0
 }
 
 /// How wide its content may grow before text wraps.
@@ -133,244 +156,294 @@ fn room() -> f32 {
     MOST_W.min(SURFACE_W - 2.0 * (EDGE + PAD.0))
 }
 
-/// `text` broken into rows no wider than `room`, none of it cut.
-fn wrapped(painter: &mut Painter, text: &str, weight: u16, room: f32, scale: f32) -> Vec<Rc<Line>> {
-    let fit = Fit {
-        room: Some(room),
-        wraps: true,
-        ellipsis: false,
-        most: None,
-    };
-    painter.fitted(FONT, text, (SMALL_SIZE, weight), fit, scale)
+fn strength(group: &Group) -> u16 {
+    if group.single() { SEMIBOLD } else { MEDIUM }
 }
 
-/// Rows of `tint` from `top` down, each as wide as it is; how far across the widest reaches.
-fn stack(
-    marks: &mut Vec<Mark>,
-    rows: Vec<Rc<Line>>,
-    (x, top): (f32, f32),
-    row: f32,
-    tint: u32,
-) -> f32 {
-    let mut width: f32 = 0.0;
-    for (index, line) in rows.into_iter().enumerate() {
-        width = width.max(line.width);
-        let y = top + index as f32 * row + centered(row, SMALL_SIZE);
-        marks.push(Mark::Text(line, (x, y), tint));
+/// How far in a group's labels start, past the glyph that leads a single row.
+fn indent(group: &Group) -> f32 {
+    if group.single() && group.mark().is_some() {
+        GLYPH + HEAD_GAP
+    } else {
+        0.0
     }
-    width
 }
 
-fn lines(painter: &mut Painter, text: &str, row: f32, scale: f32) -> (Vec<Mark>, f32, f32) {
-    let mut marks = Vec::new();
-    let rows = wrapped(painter, text, MEDIUM, room(), scale);
-    let height = rows.len() as f32 * row;
-    let width = stack(&mut marks, rows, (0.0, 0.0), row, TEXT);
-    (marks, width, height)
-}
-
-/// The heading, a rule, then each row: its time right-aligned in a column, a bar in its color as
-/// tall as the row, and its title, tag and detail beside.
-fn agenda(
-    painter: &mut Painter,
-    heading: &str,
-    rows: &[AgendaRow],
-    row: f32,
+struct Layout<'a> {
+    painter: &'a mut Painter,
     scale: f32,
-    align_tags: bool,
-) -> (Vec<Mark>, f32, f32) {
-    let mut marks = Vec::new();
-    let room = room();
-    let heading = wrapped(painter, heading, SEMIBOLD, room, scale);
-    let mut y = heading.len() as f32 * row;
-    let mut width = stack(&mut marks, heading, (0.0, 0.0), row, TEXT);
-    if rows.is_empty() {
-        return (marks, width, y);
-    }
-    y += RULE_GAP;
-    marks.push(Mark::Rule(y));
-    y += 1.0 + RULE_GAP;
-    let times: Vec<_> = rows
-        .iter()
-        .map(|entry| painter.line(&entry.time, SMALL_SIZE, MEDIUM, scale))
-        .collect();
-    let column = times.iter().map(|line| line.width).fold(0.0, f32::max);
-    let content = column + COLUMN_GAP + BAR_W + COLUMN_GAP;
-    let text_room = (room - content).max(row);
-    let text_y = centered(row, SMALL_SIZE);
-    let mut tags = Vec::new();
-    for (index, (entry, time)) in rows.iter().zip(times).enumerate() {
-        if align_tags && index > 0 {
-            y += RULE_GAP;
+    marks: Vec<Mark>,
+    endings: Vec<Ending>,
+    width: f32,
+    y: f32,
+}
+
+impl<'a> Layout<'a> {
+    fn new(painter: &'a mut Painter, scale: f32) -> Self {
+        Self {
+            painter,
+            scale,
+            marks: Vec::new(),
+            endings: Vec::new(),
+            width: 0.0,
+            y: 0.0,
         }
-        let tag = entry
-            .tag
-            .as_ref()
-            .map(|tag| painter.line(tag, TAG_SIZE, MEDIUM, scale));
-        let pill_w = tag.as_ref().map(|tag| tag.width + 2.0 * TAG_PAD);
-        let title_room = (text_room - pill_w.map_or(0.0, |pill_w| pill_w + TAG_GAP)).max(row);
-        let titles = wrapped(painter, &entry.title, MEDIUM, title_room, scale);
-        let first_w = titles.first().map_or(0.0, |line| line.width);
-        let details = entry
-            .detail
-            .as_ref()
-            .map(|detail| wrapped(painter, detail, MEDIUM, text_room, scale))
-            .unwrap_or_default();
-        let (title_rows, detail_rows) = (titles.len() as f32, details.len() as f32);
-        marks.push(Mark::Text(
-            Rc::clone(&time),
-            (column - time.width, y + text_y),
-            SUBTEXT0,
-        ));
-        marks.push(Mark::Shape(
-            [
-                column + COLUMN_GAP,
-                y,
-                BAR_W,
-                (title_rows + detail_rows) * row,
-            ],
-            color(entry.color),
-            BAR_W / 2.0,
-        ));
-        let mut across = stack(&mut marks, titles, (content, y), row, TEXT);
-        if let (Some(tag), Some(pill_w)) = (tag, pill_w) {
-            let x = content + first_w + TAG_GAP;
-            across = across.max(first_w + TAG_GAP + pill_w);
-            tags.push((tag, x, y, pill_w, entry.color));
-        }
-        let detail_top = y + title_rows * row;
-        across = across.max(stack(
-            &mut marks,
-            details,
-            (content, detail_top),
-            row,
-            SUBTEXT0,
-        ));
-        width = width.max(content + across);
-        y = detail_top + detail_rows * row;
     }
-    for (tag, x, top, pill_w, tint) in tags {
-        let (left, tint) = if align_tags {
-            (width - pill_w, tint)
-        } else {
-            (x, ACCENT)
+
+    fn of(mut self, tooltip: &Tooltip) -> (Vec<Mark>, f32, f32) {
+        let groups = tooltip.groups();
+        let rows = || groups.iter().flat_map(Group::rows);
+        let labels = self.label_width(groups);
+        let values = rows()
+            .filter(|row| row.percent().is_some())
+            .map(|row| self.line(row.value(), SEMIBOLD).width.ceil())
+            .fold(METER_VALUE_W, f32::max);
+        // What is metered sits right under its name, so the rules only part one from the next.
+        let ruled = groups.len() == 1 && rows().all(|row| row.percent().is_none());
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                self.rule();
+            }
+            if !group.name().is_empty() {
+                self.heading(group);
+                if !group.rows().is_empty() {
+                    if ruled {
+                        self.rule();
+                    } else {
+                        self.y += ROW_GAP;
+                    }
+                }
+            }
+            for (index, row) in group.rows().iter().enumerate() {
+                if index > 0 {
+                    self.y += if row.is_apart() { APART_GAP } else { ROW_GAP };
+                }
+                self.row(group, row, labels, values);
+            }
+        }
+        self.finish()
+    }
+
+    fn line(&mut self, text: &str, weight: u16) -> Rc<Line> {
+        self.painter.line(text, SMALL_SIZE, weight, self.scale)
+    }
+
+    /// The column every group's labels share.
+    fn label_width(&mut self, groups: &[Group]) -> f32 {
+        let mut widest: f32 = 0.0;
+        for group in groups {
+            for row in group.rows() {
+                let line = self.line(row.label(), strength(group));
+                widest = widest.max(indent(group) + line.width.ceil());
+            }
+        }
+        widest.min(room() * LABEL_SHARE)
+    }
+
+    fn rule(&mut self) {
+        self.marks.push(Mark::Rule(self.y + RULE_GAP));
+        self.y += 2.0 * RULE_GAP + 1.0;
+    }
+
+    /// `text` from `x` at the current height, none of it cut; how many lines it took and how far
+    /// the first and the widest reach.
+    fn words(
+        &mut self,
+        text: &str,
+        (x, y): (f32, f32),
+        (weight, tint): (u16, u32),
+        room: f32,
+    ) -> (f32, f32, f32) {
+        let fit = Fit {
+            room: Some(room.max(LEAST_W)),
+            wraps: true,
+            ellipsis: false,
+            most: None,
         };
-        let top = top + ((row - TAG_H) / 2.0).round();
-        marks.push(Mark::Shape(
-            [left, top, pill_w, TAG_H],
-            tinted(tint, TAG_ALPHA),
-            TAG_H / 2.0,
-        ));
-        marks.push(Mark::Text(
-            tag,
-            (left + TAG_PAD, top + centered(TAG_H, TAG_SIZE)),
+        let lines = self
+            .painter
+            .fitted(FONT, text, (SMALL_SIZE, weight), fit, self.scale);
+        let count = lines.len().max(1) as f32;
+        let first = lines.first().map_or(0.0, |line| line.width);
+        let mut widest: f32 = 0.0;
+        for (index, line) in lines.into_iter().enumerate() {
+            widest = widest.max(line.width);
+            let top = y + index as f32 * LINE_H + centered(LINE_H, SMALL_SIZE);
+            self.marks.push(Mark::Text(line, (x, top), tint));
+        }
+        (count, first, widest)
+    }
+
+    fn glyph(&mut self, group: &Group) -> f32 {
+        let Some((path, tint)) = group.mark() else {
+            return 0.0;
+        };
+        let top = self.y + ((LINE_H - GLYPH) / 2.0).round();
+        self.marks.push(Mark::Icon(
+            path.to_path_buf(),
+            [0.0, top, GLYPH, GLYPH],
             tint,
         ));
+        GLYPH + HEAD_GAP
     }
-    (marks, width, y)
-}
 
-fn meters(
-    painter: &mut Painter,
-    groups: &[MeterGroup],
-    footer: Option<&str>,
-    row: f32,
-    scale: f32,
-) -> (Vec<Mark>, f32, f32) {
-    const ICON: f32 = 16.0;
-    const TRACK: f32 = 85.0;
-    const THICKNESS: f32 = 3.0;
-    let mut marks = Vec::new();
-    let mut label_w: f32 = 54.0;
-    let mut value_w: f32 = 36.0;
-    let mut detail_w: f32 = 105.0;
-    for entry in groups.iter().flat_map(|group| &group.rows) {
-        label_w = label_w.max(painter.line(&entry.label, SMALL_SIZE, MEDIUM, scale).width);
-        value_w = value_w.max(
-            painter
-                .line(&entry.value, SMALL_SIZE, SEMIBOLD, scale)
-                .width,
-        );
-        let mut detail = painter.line(&entry.detail, SMALL_SIZE, MEDIUM, scale).width;
-        if !entry.detail_label.is_empty() {
-            detail += painter
-                .line(&entry.detail_label, SMALL_SIZE, MEDIUM, scale)
-                .width
-                + RULE_GAP;
-        }
-        detail_w = detail_w.max(detail);
+    /// Puts `pill` `short` of the right edge; how much it takes.
+    fn pill(&mut self, pill: &Pill, short: f32) -> f32 {
+        let line = self.painter.line(&pill.text, TAG_SIZE, MEDIUM, self.scale);
+        let width = line.width.ceil() + 2.0 * TAG_PAD;
+        self.endings.push(Ending {
+            line,
+            short,
+            top: self.y,
+            color: pill.color,
+            pill: true,
+        });
+        width
     }
-    let value_w = value_w.ceil();
-    let detail_w = detail_w.ceil();
-    let fixed = TRACK + value_w + detail_w + 3.0 * COLUMN_GAP;
-    label_w = label_w.ceil().min(room() - fixed);
-    let width = label_w + fixed;
-    let track_x = label_w + COLUMN_GAP;
-    let value_end = width - detail_w - COLUMN_GAP;
-    let text_y = centered(row, SMALL_SIZE);
-    let mut y = 0.0;
-    for group in groups {
-        if y > 0.0 {
-            marks.push(Mark::Rule(y + RULE_GAP));
-            y += 2.0 * RULE_GAP + 1.0;
+
+    fn heading(&mut self, group: &Group) {
+        let start = self.glyph(group);
+        let mut pills = 0.0;
+        for pill in group.pills().iter().rev() {
+            if pills > 0.0 {
+                pills += HEAD_GAP;
+            }
+            pills += self.pill(pill, pills);
         }
-        marks.push(Mark::Icon(
-            group.icon.clone(),
-            [0.0, y + ((row - ICON) / 2.0).round(), ICON, ICON],
-            group.color,
-        ));
-        let indent = ICON + RULE_GAP;
-        let title = wrapped(painter, &group.title, SEMIBOLD, width - indent, scale);
-        let height = title.len() as f32 * row;
-        stack(&mut marks, title, (indent, y), row, TEXT);
-        y += height;
-        for entry in &group.rows {
-            let labels = wrapped(painter, &entry.label, MEDIUM, label_w, scale);
-            let height = labels.len().max(1) as f32 * row;
-            stack(&mut marks, labels, (0.0, y), row, SUBTEXT0);
-            let middle = y + height / 2.0;
-            let track_y = (middle - THICKNESS / 2.0).round();
-            let fill = TRACK * f32::from(entry.percent) / 100.0;
-            for (length, tint) in [(TRACK, SURFACE1), (fill, entry.color)] {
+        if pills > 0.0 {
+            pills += PILLS_GAP;
+        }
+        let note = (!group.aside().is_empty()).then(|| self.line(group.aside(), MEDIUM));
+        let aside = note.as_ref().map_or(0.0, |note| HEAD_GAP + note.width);
+        let y = self.y;
+        let (lines, first, widest) = self.words(
+            group.name(),
+            (start, y),
+            (SEMIBOLD, TEXT),
+            room() - start - aside - pills,
+        );
+        if let Some(note) = note {
+            let at = (start + first + HEAD_GAP, y + centered(LINE_H, SMALL_SIZE));
+            self.marks.push(Mark::Text(note, at, OVERLAY2));
+        }
+        self.width = self
+            .width
+            .max(start + widest)
+            .max(start + first + aside + pills);
+        self.y += lines * LINE_H;
+    }
+
+    fn row(&mut self, group: &Group, row: &Row, labels: f32, values: f32) {
+        let y = self.y;
+        let start = if group.single() {
+            self.glyph(group)
+        } else {
+            0.0
+        };
+        let label_tint = if group.single() { TEXT } else { SUBTEXT0 };
+        let (label_lines, _, _) = self.words(
+            row.label(),
+            (start, y),
+            (strength(group), label_tint),
+            labels - start,
+        );
+        let content = labels + 2.0 * COLUMN_GAP + BAR_W;
+        let end = match row.end() {
+            Some(Figure::Pill(pill)) => FIGURE_GAP + self.pill(pill, 0.0),
+            Some(Figure::Text(text, tint)) => {
+                let line = self.line(text, MEDIUM);
+                let width = line.width;
+                self.endings.push(Ending {
+                    line,
+                    short: 0.0,
+                    top: y,
+                    color: *tint,
+                    pill: false,
+                });
+                FIGURE_GAP + width
+            }
+            None => 0.0,
+        };
+        let tint = if row.is_tinted() { row.color() } else { TEXT };
+        let weight = if row.percent().is_some() {
+            SEMIBOLD
+        } else {
+            MEDIUM
+        };
+        let (mut lines, first, widest) = self.words(
+            row.value(),
+            (content, y),
+            (weight, tint),
+            room() - content - end,
+        );
+        let mut across = widest.max(first + end);
+        if let Some(percent) = row.percent() {
+            let track = content + values + COLUMN_GAP;
+            let top = y + (LINE_H - TRACK_H) / 2.0;
+            let fill = TRACK_W * f32::from(percent) / 100.0;
+            for (length, tint) in [(TRACK_W, SURFACE1), (fill, row.color())] {
                 if length > 0.0 {
-                    marks.push(Mark::Shape(
-                        [track_x, track_y, length, THICKNESS],
+                    self.marks.push(Mark::Shape(
+                        [track, top, length, TRACK_H],
                         color(tint),
-                        THICKNESS / 2.0,
+                        TRACK_H / 2.0,
                     ));
                 }
             }
-            let top = middle - row / 2.0 + text_y;
-            if !entry.detail_label.is_empty() {
-                let line = painter.line(&entry.detail_label, SMALL_SIZE, MEDIUM, scale);
-                marks.push(Mark::Text(line, (width - detail_w, top), SUBTEXT0));
-            }
-            for (text, weight, end, tint) in [
-                (&entry.value, SEMIBOLD, value_end, entry.color),
-                (&entry.detail, MEDIUM, width, SUBTEXT0),
-            ] {
-                let line = painter.line(text, SMALL_SIZE, weight, scale);
-                let at = (end - line.width, top);
-                marks.push(Mark::Text(line, at, tint));
-            }
-            y += height;
+            across = across.max(values + COLUMN_GAP + TRACK_W + end);
         }
-        for (note, tint) in &group.notes {
-            let lines = wrapped(painter, note, MEDIUM, width, scale);
-            let height = lines.len() as f32 * row;
-            stack(&mut marks, lines, (0.0, y), row, *tint);
-            y += height;
+        if !row.under().is_empty() {
+            let (under, _, widest) = self.words(
+                row.under(),
+                (content, y + lines * LINE_H),
+                (MEDIUM, SUBTEXT0),
+                room() - content,
+            );
+            lines += under;
+            across = across.max(widest);
         }
+        let height = lines.max(label_lines) * LINE_H;
+        self.marks.push(Mark::Shape(
+            [
+                labels + COLUMN_GAP,
+                y + BAR_INSET,
+                BAR_W,
+                height - 2.0 * BAR_INSET,
+            ],
+            color(row.color()),
+            BAR_W / 2.0,
+        ));
+        self.width = self.width.max(content + across);
+        self.y += height;
     }
-    if let Some(footer) = footer {
-        marks.push(Mark::Rule(y + RULE_GAP));
-        y += 2.0 * RULE_GAP + 1.0;
-        let line = painter.line(footer, SMALL_SIZE, MEDIUM, scale);
-        let x = width - line.width;
-        marks.push(Mark::Text(line, (x, y + text_y), SUBTEXT0));
-        y += row;
+
+    fn finish(mut self) -> (Vec<Mark>, f32, f32) {
+        let width = self.width.ceil();
+        for ending in self.endings {
+            let right = width - ending.short;
+            if ending.pill {
+                let wide = ending.line.width.ceil() + 2.0 * TAG_PAD;
+                let (left, top) = (right - wide, ending.top + (LINE_H - TAG_H) / 2.0);
+                self.marks.push(Mark::Shape(
+                    [left, top, wide, TAG_H],
+                    tinted(ending.color, TAG_ALPHA),
+                    TAG_H / 2.0,
+                ));
+                self.marks.push(Mark::Text(
+                    ending.line,
+                    (left + TAG_PAD, top + centered(TAG_H, TAG_SIZE)),
+                    ending.color,
+                ));
+            } else {
+                let at = (
+                    right - ending.line.width,
+                    ending.top + centered(LINE_H, SMALL_SIZE),
+                );
+                self.marks.push(Mark::Text(ending.line, at, ending.color));
+            }
+        }
+        (self.marks, width, self.y)
     }
-    (marks, width, y)
 }
 
 #[cfg(test)]

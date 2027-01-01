@@ -260,6 +260,7 @@ impl Entry {
                         key: key.to_owned(),
                         label: OPEN.to_owned(),
                         opens: None,
+                        main: false,
                     })
                 })
                 .collect(),

@@ -22,8 +22,8 @@
               ];
             };
           }
-        else if osConfig.networking.hostName == "odin" then
-          {
+        else
+          lib.optionalAttrs (osConfig.networking.hostName == "odin") {
             "eDP-1" = {
               mode = "1920x1080@60.0";
               scale = 1.0;
@@ -33,8 +33,6 @@
               ];
             };
           }
-        else
-          { }
       );
     };
 }

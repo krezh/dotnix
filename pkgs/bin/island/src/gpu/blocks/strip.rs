@@ -91,7 +91,9 @@ impl Blocks<'_, '_> {
                         .bg(color(tint), PILL)
                 }));
             node = match tab.glyph {
-                Some(path) => node.child(glyph(path, STRIP_GLYPH, tint)).tip(tab.label),
+                Some(path) => node
+                    .child(glyph(path, STRIP_GLYPH, tint))
+                    .tip_name(tab.label),
                 None => node.child(text(tab.label).nowrap()),
             };
             if let Some(count) = tab.count {

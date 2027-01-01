@@ -24,6 +24,8 @@
         interval = 300;
       };
 
+      nix.daemonCPUSchedPolicy = "idle";
+
       programs.gdk-pixbuf.modulePackages = [ pkgs.librsvg ];
       environment.pathsToLink = [ "share/thumbnailers" ];
 

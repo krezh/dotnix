@@ -123,7 +123,7 @@
     };
 
     ardia = {
-      url = "github:ardia-browser/ardia";
+      url = "github:ardia-browser/ardia?dir=packaging/nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -181,6 +181,11 @@
 
     spicetify-nix = {
       url = "github:Gerg-L/spicetify-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    nib = {
+      url = "github:manic-systems/nib";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

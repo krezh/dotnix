@@ -23,6 +23,7 @@
             Description = "Kopia backup: ${name}";
             After = [ "kopia-init.service" ];
             Requires = [ "kopia-init.service" ];
+            OnFailure = [ "kopia-failure@%N.service" ];
           };
           Service = {
             Type = "oneshot";
@@ -49,6 +50,14 @@
           text = json;
         };
 
+      mkKeepOption =
+        kind:
+        lib.mkOption {
+          type = lib.types.nullOr lib.types.ints.unsigned;
+          default = null;
+          description = "Number of ${kind} snapshots to keep. Inherited from the repository's global policy when null. Kopia keeps every snapshot if all keep options are 0.";
+        };
+
       mkBackupTimer = name: backup: {
         Unit = {
           Description = "Timer for Kopia backup: ${name}";
@@ -67,14 +76,7 @@
 
         repository = {
           type = lib.mkOption {
-            type = lib.types.enum [
-              "filesystem"
-              "s3"
-              "gcs"
-              "azure"
-              "sftp"
-              "webdav"
-            ];
+            type = lib.types.enum [ "filesystem" ];
             default = "filesystem";
             description = "Repository type for Kopia backups";
           };
@@ -82,7 +84,7 @@
           path = lib.mkOption {
             type = lib.types.str;
             default = repositoryPath;
-            description = "Path to repository (for filesystem type) or endpoint URL";
+            description = "Path to repository";
           };
 
           passwordFile = lib.mkOption {
@@ -146,46 +148,17 @@
                 };
 
                 retentionPolicy = {
-                  keepDaily = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of daily snapshots to keep";
-                  };
-
-                  keepWeekly = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of weekly snapshots to keep";
-                  };
-
-                  keepMonthly = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of monthly snapshots to keep";
-                  };
-
-                  keepAnnual = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of annual snapshots to keep";
-                  };
-
-                  keepHourly = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of hourly snapshots to keep";
-                  };
-
-                  keepLatest = lib.mkOption {
-                    type = lib.types.int;
-                    default = 0;
-                    description = "Number of latest snapshots to keep";
-                  };
+                  keepDaily = mkKeepOption "daily";
+                  keepWeekly = mkKeepOption "weekly";
+                  keepMonthly = mkKeepOption "monthly";
+                  keepAnnual = mkKeepOption "annual";
+                  keepHourly = mkKeepOption "hourly";
+                  keepLatest = mkKeepOption "latest";
 
                   ignoreIdenticalSnapshots = lib.mkOption {
-                    type = lib.types.bool;
-                    default = false;
-                    description = "Ignore identical snapshots";
+                    type = lib.types.nullOr lib.types.bool;
+                    default = null;
+                    description = "Ignore identical snapshots. Inherited from the repository's global policy when null.";
                   };
                 };
               };
@@ -199,7 +172,7 @@
           enable = lib.mkOption {
             type = lib.types.bool;
             default = false;
-            description = "Enable repository maintenance";
+            description = "Enable repository maintenance. Only works if this user and host own maintenance for the repository.";
           };
 
           schedule = lib.mkOption {
@@ -238,9 +211,29 @@
         ]
         ++ lib.optionals cfg.gui.enable [ pkgs.kopia-ui ];
 
+        xdg.configFile."kopia/backups.json".text = builtins.toJSON (
+          lib.mapAttrsToList (name: backup: {
+            inherit name;
+            inherit (backup) paths;
+          }) cfg.backups
+        );
+
+        home.sessionVariables = {
+          KM_BACKUPS_FILE = "${config.xdg.configHome}/kopia/backups.json";
+          KM_CONFIG_FILE = configFile;
+          KM_PASSWORD_FILE = cfg.repository.passwordFile;
+        };
+
         xdg.dataFile."icons/hicolor/scalable/apps/kopia.svg".source = cfg.notificationIcon;
 
         systemd.user.services = {
+          "kopia-failure@" = {
+            Unit.Description = "Notify about failed Kopia unit: %i";
+            Service = {
+              Type = "oneshot";
+              ExecStart = "${pkgs.writeShellScript "kopia-notify-failure" (builtins.readFile ./scripts/notify-failure.sh)} ${cfg.notificationIcon} %i";
+            };
+          };
           kopia-init = {
             Unit = {
               Description = "Initialize Kopia repository";
@@ -251,10 +244,7 @@
               Type = "oneshot";
               RemainAfterExit = true;
               ExecStart = "${pkgs.writeShellScript "kopia-init" (builtins.readFile ./scripts/init-repository.sh)} ${cfg.repository.type} ${cfg.repository.path} ${configFile} ${cfg.repository.passwordFile} ${lib.boolToString cfg.repository.requireMountPoint}";
-              Environment = [
-                "KOPIA_REPO_CONFIG=${cfg.repository.type}:${cfg.repository.path}"
-                "KOPIA_CHECK_FOR_UPDATES=false"
-              ];
+              Environment = "KOPIA_CHECK_FOR_UPDATES=false";
             };
             Install.WantedBy = [ "default.target" ];
           };
@@ -263,10 +253,11 @@
               Description = "Kopia repository maintenance";
               After = [ "kopia-init.service" ];
               Requires = [ "kopia-init.service" ];
+              OnFailure = [ "kopia-failure@%N.service" ];
             };
             Service = {
               Type = "oneshot";
-              ExecStart = "${pkgs.writeShellScript "kopia-maintenance" (builtins.readFile ./scripts/maintenance.sh)} ${configFile} ${cfg.repository.passwordFile} ${cfg.notificationIcon}";
+              ExecStart = "${pkgs.writeShellScript "kopia-maintenance" (builtins.readFile ./scripts/maintenance.sh)} ${configFile} ${cfg.repository.passwordFile}";
               Environment = "KOPIA_CHECK_FOR_UPDATES=false";
             };
           };

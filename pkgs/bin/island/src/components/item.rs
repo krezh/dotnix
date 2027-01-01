@@ -11,7 +11,7 @@ use crate::{
         badge::Mark, chip::Chip, dropdown::Dropdown, input::InputView, keycap::Keys, picks::Picks,
         search::Filters, stepper::Stepper, tick::Tick,
     },
-    panel::Handler,
+    panel::{Handler, IconButton},
     spring::SpringConfig,
 };
 
@@ -82,6 +82,9 @@ pub enum Trail {
     Input(Box<InputView>),
     /// A strip of tabs, each as wide as its words and count, such as which rows a list shows.
     Strip(Filters),
+    /// Buttons as large as a control, each showing its glyph, such as what can be done with a
+    /// taller row.
+    Icons(Vec<IconButton>),
     /// Keys as caps, such as the shortcut the row stands for.
     Keys(Keys),
 }
@@ -124,6 +127,8 @@ pub struct Item {
     pub title_first: bool,
     /// Fainter, on a line under the title, such as a place's address; `wrap` goes for it too.
     pub note: SharedString,
+    /// In place of the note's own color, such as what went wrong.
+    pub note_color: Option<u32>,
     /// The title as heavy as running text, such as one of a list of facts.
     pub plain: bool,
     /// Words in a color of their own, after the line they belong to.

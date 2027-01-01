@@ -47,19 +47,6 @@ fn over_fullscreen_names_widgets() {
 }
 
 #[test]
-fn disk_settings_are_checked() {
-    assert!(Disk::default().paths.is_empty());
-    let config = toml::from_str::<Config>("[features.disk]\npaths = ['/']\nlow_gib = 5")
-        .map_err(|error| error.to_string())
-        .and_then(Config::check);
-    assert!(config.is_ok());
-    let config = toml::from_str::<Config>("[features.disk]\nlow = 5")
-        .map_err(|error| error.to_string())
-        .and_then(Config::check);
-    assert!(config.is_err());
-}
-
-#[test]
 fn invalid_feature_settings_are_rejected() {
     for raw in [
         "[features.notifications.privacy]\nprivat = true",
@@ -81,26 +68,59 @@ fn invalid_feature_settings_are_rejected() {
 }
 
 #[test]
-fn partitions_are_hidden_or_picked() {
-    let mounts = ["/", "/boot", "/home", "/mnt/data"];
-    let shown = |system: System| {
-        system
-            .storage
-            .shown_partitions(&mounts, |mount| *mount)
-            .into_iter()
-            .copied()
-            .collect::<Vec<_>>()
+fn numbers_out_of_bounds_are_rejected() {
+    let parse = |section: &str, setting: &str| {
+        toml::from_str::<Config>(&format!("[{section}]\n{setting}"))
+            .map_err(|error| error.to_string())
+            .and_then(Config::check)
     };
-    // The section reaches the System feature as its settings.
-    let section = |raw: &str| {
-        let config: Config = toml::from_str(raw).unwrap();
-        crate::features::parse_settings::<System>(&config.features.settings["system"]).unwrap()
-    };
-    assert_eq!(shown(System::default()), ["/", "/home", "/mnt/data"]);
-    let picked = section("[features.system.storage]\npartitions = [\"/home\", \"/\", \"/gone\"]");
-    assert_eq!(shown(picked), ["/home", "/"]);
-    let everything = section("[features.system.storage]\nhidden_partitions = []");
-    assert_eq!(shown(everything), mounts);
+    for (section, name, good, bad) in [
+        ("bar", "spacing", "0", "-1"),
+        ("appearance", "opacity", "1", "5"),
+        ("appearance", "radius", "0", "-5"),
+        ("appearance", "power", "0.5", "0"),
+        ("appearance", "border", "0", "-1"),
+        ("appearance", "shadow", "0", "-1"),
+        ("screensaver", "fps", "15", "1"),
+        ("screensaver", "speed", "10", "50"),
+        ("screensaver", "opacity", "1", "1.1"),
+        ("screensaver", "motion_threshold", "0", "-1"),
+        ("screensaver", "fade", "0", "-1"),
+        ("lock", "blur", "0", "-1"),
+        ("lock", "tint", "1", "7"),
+        ("lock", "grace", "0", "-1"),
+        ("lock.transition", "angle", "360", "361"),
+        ("lock.transition", "seconds", "0", "-1"),
+        ("lock.transition", "fps", "1", "0"),
+        ("lock.transition", "step", "255", "0"),
+        ("features.visualizer", "glow", "1", "9"),
+        ("features.battery", "critical", "1", "0"),
+        ("features.battery", "low", "100", "101"),
+        ("features.ai", "refresh_minutes", "60", "99"),
+        ("features.ai.sessions", "answer_seconds", "5", "0"),
+        ("features.ai.alerts", "high_usage_threshold", "99", "500"),
+        ("features.notifications.chime", "volume", "100", "101"),
+        ("features.disk", "low_gib", "0", "-3"),
+        ("features.idle", "grace", "0", "-1"),
+        ("features.notifications", "history_days", "1", "0"),
+        ("features.clipboard.history", "max_entries", "1", "0"),
+        ("features.clipboard.history", "max_total_mb", "1", "0"),
+        ("features.clipboard.history", "max_item_mb", "1", "0"),
+        ("features.clock", "sync_seconds", "86400", "86401"),
+        ("features.clock.dashboard", "days", "1", "0"),
+        ("features.clock.dashboard", "max_events", "1", "0"),
+        ("features.network", "latency_target", "'9.9.9.9'", "'x'"),
+    ] {
+        let allowed = parse(section, &format!("{name} = {good}"));
+        assert!(allowed.is_ok(), "[{section}] {name}: {allowed:?}");
+        let error = parse(section, &format!("{name} = {bad}")).unwrap_err();
+        assert!(error.contains(name), "[{section}] {name}: {error}");
+    }
+}
+
+#[test]
+fn the_defaults_are_within_their_limits() {
+    assert!(Config::default().check().is_ok());
 }
 
 #[test]
@@ -144,7 +164,17 @@ fn log_level_spec_is_validated() {
     };
     assert!(parse("[log]\nlevel = \"info,controller=debug\"").is_ok());
     let error = parse("[log]\nlevel = \"loud\"").unwrap_err();
-    assert!(error.contains("[log] level"), "{error}");
+    assert!(error.contains("level = \"loud\""), "{error}");
+    assert!(error.contains("'loud' is not a log level"), "{error}");
+}
+
+#[test]
+fn a_feature_without_settings_has_no_section() {
+    let error = features::check_settings("caffeine", &toml::from_str("on = true").unwrap());
+    assert_eq!(
+        error,
+        Err("[features.caffeine]: takes no settings".to_owned())
+    );
 }
 
 #[test]

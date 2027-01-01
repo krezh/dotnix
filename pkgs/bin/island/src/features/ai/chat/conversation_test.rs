@@ -111,12 +111,14 @@ fn read_url_content_counts_as_a_read_page() {
 
 #[test]
 fn model_aliases_slugs_and_efforts_resolve() {
-    assert_eq!(model_backend(model_index("haiku")), Backend::Claude);
-    assert_eq!(model_backend(model_index("hydrogen")), Backend::Agy);
-    assert_eq!(model_index("gemini-4-neon"), model_index("neon"));
-    assert_eq!(model(model_index("carbon")).efforts, 3);
-    assert_eq!(model(model_index("hydrogen")).efforts, 4);
-    assert_eq!(model(model_index("opus")).efforts, 5);
+    let index = |alias| model_index(alias).unwrap();
+    assert_eq!(model_backend(index("haiku")), Backend::Claude);
+    assert_eq!(model_backend(index("hydrogen")), Backend::Agy);
+    assert_eq!(index("gemini-4-neon"), index("neon"));
+    assert_eq!(model(index("carbon")).efforts, 3);
+    assert_eq!(model(index("hydrogen")).efforts, 4);
+    assert_eq!(model(index("opus")).efforts, 5);
+    assert_eq!(model_index("hal"), None);
 }
 
 #[test]

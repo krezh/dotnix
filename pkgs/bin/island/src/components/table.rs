@@ -8,6 +8,7 @@
 use crate::{
     components::chip::Chip,
     panel::{Handler, SharedString},
+    tooltip::Tooltip,
 };
 
 pub enum Width {
@@ -75,7 +76,7 @@ impl Cell {
 pub struct Line {
     pub cells: Vec<Cell>,
     /// What it says when pointed at, such as what clicking it opens.
-    pub tip: Option<SharedString>,
+    pub tip: Option<Tooltip>,
     /// A second, quieter line in the monospaced face, from this column's start across the cells
     /// beside it to the row's end-aligned columns, such as what a build is doing now.
     pub under: Option<(usize, SharedString)>,
@@ -97,7 +98,7 @@ pub enum Row {
 }
 
 impl Row {
-    pub fn cells(cells: Vec<Cell>, tip: Option<SharedString>) -> Self {
+    pub fn cells(cells: Vec<Cell>, tip: Option<Tooltip>) -> Self {
         Self::Line(Line {
             cells,
             tip,

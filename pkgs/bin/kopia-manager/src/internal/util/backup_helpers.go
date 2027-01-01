@@ -4,14 +4,12 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strings"
 	"time"
 
 	"kopia-manager/internal/manager"
 )
 
 // dateTimeLayouts are the accepted layouts for --before/--after flags.
-// Date-only inputs are interpreted as the end of that day (inclusive).
 var dateTimeLayouts = []string{
 	time.RFC3339,
 	"2006-01-02 15:04:05",
@@ -22,38 +20,18 @@ var dateTimeLayouts = []string{
 }
 
 // ParseDateTime parses a user-supplied date/time string into a time.Time.
-// If only a date is given (no time component), it is expanded to the end of
-// that day so that --before/--after behave inclusively for whole days.
+// Values without a timezone are local; a date without a time is the start of that day.
 func ParseDateTime(value string) (time.Time, error) {
 	var lastErr error
 	for _, layout := range dateTimeLayouts {
-		t, err := time.Parse(layout, value)
+		t, err := time.ParseInLocation(layout, value, time.Local)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		// Date-only layout: no time component was specified.
-		if layout == "2006-01-02" || layout == "01/02/2006" {
-			t = t.Add(24*time.Hour - time.Nanosecond)
-		}
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("unrecognized date/time %q (use e.g. 2006-01-02 or 2006-01-02T15:04:05): %w", value, lastErr)
-}
-
-// ExtractBackupName extracts the backup name from a snapshot's description or source path
-func ExtractBackupName(snap manager.SnapshotSummary) string {
-	desc := snap.Description
-	if strings.HasPrefix(desc, "Automated backup: ") {
-		return strings.TrimPrefix(desc, "Automated backup: ")
-	}
-	if strings.HasPrefix(desc, "Manual backup: ") {
-		return strings.TrimPrefix(desc, "Manual backup: ")
-	}
-	if desc != "" {
-		return desc
-	}
-	return snap.Source
 }
 
 // FormatHostUserGroupKey formats a hostname and username into a group key for display.
@@ -74,31 +52,6 @@ func GetCurrentHostname() string {
 		return ""
 	}
 	return hostname
-}
-
-// GetAvailableBackupNames returns unique backup names extracted from snapshot descriptions
-func GetAvailableBackupNames(km *manager.KopiaManager, hostname, username string) []string {
-	if hostname == "" {
-		hostname = GetCurrentHostname()
-	}
-
-	snapshots, err := km.ListSnapshots(hostname, username)
-	if err != nil {
-		return []string{}
-	}
-
-	backupNames := make(map[string]bool)
-	for _, snap := range snapshots {
-		name := ExtractBackupName(snap)
-		backupNames[name] = true
-	}
-
-	var names []string
-	for name := range backupNames {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // GetAvailableSnapshotIDs returns all snapshot IDs for completion
@@ -133,8 +86,7 @@ func GetAvailableBackupGroups(km *manager.KopiaManager, hostname, username strin
 
 	groups := make(map[string]bool)
 	for _, snap := range snapshots {
-		name := ExtractBackupName(snap)
-		groups[name] = true
+		groups[manager.ExtractBackupName(snap)] = true
 	}
 
 	var groupNames []string

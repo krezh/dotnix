@@ -18,7 +18,14 @@ var LogsCmd = &cobra.Command{
 		lines, _ := cmd.Flags().GetInt("lines")
 		follow, _ := cmd.Flags().GetBool("follow")
 
-		logs, err := km.GetServiceLogs(lines, follow)
+		if follow {
+			if err := km.FollowServiceLogs(lines); err != nil {
+				log.Fatal("Failed to follow logs", "error", err)
+			}
+			return
+		}
+
+		logs, err := km.GetServiceLogs(lines)
 		if err != nil {
 			log.Fatal("Failed to get logs", "error", err)
 		}
@@ -32,6 +39,6 @@ func init() {
 		LogsCmd.Flags().IntP("lines", "n", 50, "Number of log lines to show")
 	}
 	if LogsCmd.Flags().Lookup("follow") == nil {
-		LogsCmd.Flags().BoolP("follow", "f", false, "Follow log output (not supported in this implementation)")
+		LogsCmd.Flags().BoolP("follow", "f", false, "Follow log output")
 	}
 }

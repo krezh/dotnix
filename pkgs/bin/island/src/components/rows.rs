@@ -1,5 +1,6 @@
-//! The motion a notification list's rows share: one that goes slides out and the rows below rise
-//! into its room, new ones drift in, and a swap to another set slides or fades each row.
+//! The motion the rows of a list that changes share, such as notifications: one that goes slides
+//! out and the rows below rise into its room, new ones drift in, and a swap to another set slides
+//! or fades each row.
 
 use std::{
     ops::Deref,
@@ -7,11 +8,10 @@ use std::{
 };
 
 use super::{
-    card,
     exit::{Exit, Turns},
+    stack,
 };
 use crate::{
-    components::stack,
     spring::Spring,
     stage::{CONTENT_IN, CONTENT_OUT, SHAPE_SPRING},
 };
@@ -29,6 +29,9 @@ pub trait Kind: Sized {
     type Place;
     /// What a row keeps beyond the shared springs.
     type Extra;
+
+    /// How wide its rows are, which one sliding off has to clear.
+    const WIDTH: f32;
 
     /// How tall the list shows before it scrolls.
     const MAX_VISIBLE_H: f32;
@@ -275,7 +278,7 @@ impl<K: Kind> Rows<K> {
                     let mut row = Row {
                         body: place.body.clone(),
                         y: Spring::new(place.y - ENTER_DRIFT, motion, 0.1),
-                        exit: Exit::new(card::LIST_W),
+                        exit: Exit::new(K::WIDTH),
                         alpha: Spring::new(0.0, fade_in, 0.002),
                         leaving: false,
                         extra: K::enter(&place.extra, animate, reveal_at),

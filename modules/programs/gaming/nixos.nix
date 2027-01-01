@@ -78,13 +78,7 @@
         ];
       };
 
-      services = {
-        lact.enable = true;
-        scx-loader = {
-          enable = true;
-          config.default_sched = "scx_bpfland";
-        };
-      };
+      services.lact.enable = true;
 
       systemd.services.game-cores = {
         description = "Keep system services off the X3D cache cores";

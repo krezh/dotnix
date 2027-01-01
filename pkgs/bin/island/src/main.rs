@@ -27,6 +27,7 @@ mod icons;
 mod key;
 mod keyring;
 mod launch;
+mod limits;
 mod lock;
 mod logging;
 mod logind;
@@ -45,12 +46,14 @@ mod picture;
 mod pipe;
 mod portrait;
 mod presence;
+mod priority;
 mod profile;
 mod pulse;
 mod reload;
 mod resume;
 mod rim;
 mod run;
+mod running;
 mod screensaver;
 mod secret;
 mod session_lock;
@@ -259,6 +262,7 @@ fn main() {
         greet::keep();
     }
 
+    priority::raise_drawing();
     if let Err(error) = gpu::run(
         Loaded {
             source,

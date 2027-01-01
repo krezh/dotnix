@@ -20,8 +20,8 @@ pub struct Launch {
     pub directory: Option<PathBuf>,
 }
 
-/// Variables that belong to island's own service, not to the apps it starts.
-const PRIVATE_ENV: [&str; 8] = [
+/// Variables that belong to island's own service, not to the apps and programs it starts.
+pub const PRIVATE_ENV: [&str; 8] = [
     "INVOCATION_ID",
     "JOURNAL_STREAM",
     "NOTIFY_SOCKET",

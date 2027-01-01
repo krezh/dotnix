@@ -9,8 +9,8 @@ fn percent_reads_full_only_once_spent() {
 }
 
 #[test]
-fn tooltip_counts_saved_resets_and_says_how_to_use_one() {
-    use crate::features::ai::state::{Credits, Grant};
+fn saved_resets_are_counted_with_the_day_they_last_until() {
+    use crate::features::ai::state::Credits;
     use chrono::TimeZone;
     let mut provider = Provider {
         source: Source::Claude,
@@ -37,22 +37,12 @@ fn tooltip_counts_saved_resets_and_says_how_to_use_one() {
     });
     assert_eq!(
         saved_resets(&provider).as_deref(),
-        Some("2 saved resets · expires Thu 10 Dec")
+        Some("2 saved resets until 10 Dec")
     );
     provider.credits = Some(Credits {
         count: 1,
         expires_at: None,
-        next: Some(Grant {
-            program: "cedar_ember".to_owned(),
-            id: "full-reset-2611".to_owned(),
-            label: String::new(),
-            expires_at: None,
-            clears: Vec::new(),
-            used: Vec::new(),
-        }),
+        next: None,
     });
-    assert_eq!(
-        saved_resets(&provider).as_deref(),
-        Some("1 saved reset · click the chip in the panel to use it")
-    );
+    assert_eq!(saved_resets(&provider).as_deref(), Some("1 saved reset"));
 }

@@ -81,15 +81,7 @@
       # Boot configuration
       boot = {
         plymouth.enable = true;
-        kernelPackages = pkgs.linuxPackagesFor (
-          pkgs.cachyosKernels.linux-cachyos.override {
-            cpusched = "eevdf";
-            lto = "thin";
-            processorOpt = "x86_64-v4";
-            hzTicks = "1000";
-            bbr3 = true;
-          }
-        );
+        kernelPackages = pkgs.linuxPackagesFor pkgs.cachyosKernels.linux-cachyos;
         tmp.cleanOnBoot = true;
         kernel.sysctl = {
           "kernel.core_pattern" = "|/bin/false";

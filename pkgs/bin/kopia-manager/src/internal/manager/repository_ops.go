@@ -7,10 +7,16 @@ import (
 	"kopia-manager/internal/ui"
 
 	"github.com/kopia/kopia/repo"
+	"github.com/kopia/kopia/repo/blob"
 	"github.com/kopia/kopia/repo/maintenance"
+	"github.com/kopia/kopia/repo/object"
 	"github.com/kopia/kopia/snapshot"
 	"github.com/kopia/kopia/snapshot/policy"
+	"github.com/kopia/kopia/snapshot/snapshotfs"
+	"github.com/kopia/kopia/snapshot/snapshotmaintenance"
 )
+
+const maxVerifyErrors = 1000
 
 // RepositoryOps handles repository maintenance and status operations
 type RepositoryOps struct {
@@ -87,17 +93,19 @@ func (ro *RepositoryOps) RunMaintenance(unsafe bool) error {
 	spin := ui.NewSpinner(fmt.Sprintf("Running repository maintenance (%s mode)", safetyMode))
 	spin.Start()
 
-	err = maintenance.RunExclusive(ctx, dr.(repo.DirectRepositoryWriter), maintenance.ModeFull, false, func(ctx context.Context, runParams maintenance.RunParameters) error {
-		safety := maintenance.SafetyFull
-		if unsafe {
-			safety = maintenance.SafetyNone
-		}
+	safety := maintenance.SafetyFull
+	if unsafe {
+		safety = maintenance.SafetyNone
+	}
 
-		return maintenance.Run(ctx, runParams, safety)
+	err = repo.DirectWriteSession(ctx, dr, repo.WriteSessionOptions{
+		Purpose: "maintenance",
+	}, func(ctx context.Context, w repo.DirectRepositoryWriter) error {
+		return snapshotmaintenance.Run(ctx, w, maintenance.ModeFull, false, safety)
 	})
 
 	if err != nil {
-		spin.Fail(fmt.Sprintf("Maintenance failed: %v", err))
+		spin.Fail("Maintenance failed")
 		return err
 	}
 
@@ -105,8 +113,8 @@ func (ro *RepositoryOps) RunMaintenance(unsafe bool) error {
 	return nil
 }
 
-// VerifyRepository verifies repository integrity
-func (ro *RepositoryOps) VerifyRepository() error {
+// VerifyRepository checks that all snapshot data exists and reads back the given percentage of files
+func (ro *RepositoryOps) VerifyRepository(readPercent float64) error {
 	ctx := context.Background()
 	r, err := ro.km.openRepository(ctx)
 	if err != nil {
@@ -118,48 +126,74 @@ func (ro *RepositoryOps) VerifyRepository() error {
 	spin := ui.NewSpinner("Verifying repository integrity")
 	spin.Start()
 
-	// Get all sources and verify their snapshots
-	sources, err := snapshot.ListSources(ctx, r)
+	defer spin.Stop()
+
+	snapshots, err := findSnapshots(ctx, r, SnapshotFilter{})
 	if err != nil {
-		spin.Fail(fmt.Sprintf("Failed to list sources: %v", err))
-		return fmt.Errorf("failed to list sources: %w", err)
+		return err
 	}
 
-	var totalSnapshots, verifiedSnapshots int
-	var failedSnapshots []string
-
-	for _, source := range sources {
-		snapshots, err := snapshot.ListSnapshots(ctx, r, source)
+	opts := snapshotfs.VerifierOptions{MaxErrors: maxVerifyErrors, VerifyFilesPercent: readPercent}
+	if dr, ok := r.(repo.DirectRepository); ok {
+		opts.BlobMap, err = blob.ReadBlobMap(ctx, dr.BlobReader())
 		if err != nil {
-			ui.Warningf("Warning: failed to list snapshots for source %s: %v", source, err)
-			continue
-		}
-
-		for _, snap := range snapshots {
-			totalSnapshots++
-			spin.UpdateMessage(fmt.Sprintf("Verifying repository integrity (%d/%d)", totalSnapshots, len(snapshots)*len(sources)))
-
-			_, err := r.VerifyObject(ctx, snap.RootObjectID())
-			if err != nil {
-				failedSnapshots = append(failedSnapshots, string(snap.ID))
-			} else {
-				verifiedSnapshots++
-			}
+			return fmt.Errorf("failed to list blobs: %w", err)
 		}
 	}
+
+	problems, stats := verifySnapshots(ctx, r, snapshots, opts, func(done int) {
+		spin.UpdateMessage(fmt.Sprintf("Verifying repository integrity (%d/%d snapshots)", done, len(snapshots)))
+	})
 
 	spin.Stop()
 
-	// Print any failed snapshots
-	if len(failedSnapshots) > 0 {
-		ui.Warning("Failed to verify the following snapshots:")
-		for _, id := range failedSnapshots {
-			ui.Itemf("- %s", id)
+	if len(problems) > 0 {
+		ui.Warning("Verification found the following problems:")
+		for _, problem := range problems {
+			ui.Itemf("- %v", problem)
 		}
+		return fmt.Errorf("verification found %d problem(s) in %d snapshots", len(problems), len(snapshots))
 	}
 
-	ui.Summaryf("Verification completed: %d/%d snapshots verified successfully", verifiedSnapshots, totalSnapshots)
+	ui.Summaryf("Verification completed: %d snapshots, %d files and directories OK, %d files read in full (%s)",
+		len(snapshots), stats.ProcessedObjectCount, stats.ReadFileCount, ui.FormatSize(stats.ReadBytes))
 	return nil
+}
+
+// verifySnapshots walks every file and directory of the snapshots and checks that the data backing them exists
+func verifySnapshots(ctx context.Context, r repo.Repository, snapshots []*snapshot.Manifest, opts snapshotfs.VerifierOptions, progress func(done int)) ([]error, snapshotfs.VerifierStats) {
+	var problems []error
+
+	result, err := snapshotfs.NewVerifier(ctx, r, opts).InParallel(ctx, func(tw *snapshotfs.TreeWalker) error {
+		for i, snap := range snapshots {
+			if tw.TooManyErrors() {
+				break
+			}
+
+			label := fmt.Sprintf("%s (%s)", snap.Source, snap.ID)
+			if snap.RootObjectID() == object.EmptyID {
+				problems = append(problems, fmt.Errorf("%s: snapshot has no root object", label))
+				continue
+			}
+
+			root, err := snapshotfs.SnapshotRoot(r, snap)
+			if err != nil {
+				problems = append(problems, fmt.Errorf("%s: %w", label, err))
+				continue
+			}
+
+			_ = tw.Process(ctx, root, label)
+			progress(i + 1)
+		}
+		return nil
+	})
+
+	problems = append(problems, result.Errors...)
+	if err != nil && len(result.Errors) == 0 {
+		problems = append(problems, err)
+	}
+
+	return problems, result.Stats
 }
 
 // ShowPolicy shows the backup policy for a path

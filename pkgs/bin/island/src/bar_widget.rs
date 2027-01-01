@@ -261,11 +261,6 @@ impl BarWidget {
         self.parts(path.map(|path| Part::glyph(path, color)))
     }
 
-    pub fn tip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tip = Some(Tooltip::text(text));
-        self
-    }
-
     pub fn tooltip(mut self, tooltip: Tooltip) -> Self {
         self.tip = Some(tooltip);
         self

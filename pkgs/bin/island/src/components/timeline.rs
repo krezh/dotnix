@@ -1,10 +1,10 @@
 //! Spans and pins along one stretch of time, packed onto lanes over dashed gridlines and an axis.
 
-use crate::panel::SharedString;
+use crate::{panel::SharedString, tooltip::Tooltip};
 
 pub struct Span {
     pub label: SharedString,
-    pub tooltip: SharedString,
+    pub tooltip: Tooltip,
     pub from: f32,
     pub to: f32,
     pub color: u32,
@@ -15,7 +15,7 @@ pub struct Span {
 pub struct Pin {
     pub at: f32,
     pub label: SharedString,
-    pub tooltip: SharedString,
+    pub tooltip: Tooltip,
     pub color: u32,
     pub width: f32,
 }

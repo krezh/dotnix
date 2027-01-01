@@ -1,6 +1,31 @@
-use super::{Settings, check};
+use super::{EFFORTS, MODELS, Settings};
 use crate::features::ai::providers::agy::settings::AgyPermissionMode;
 use crate::features::ai::state::Source;
+
+fn check(settings: &toml::Value) -> Result<(), String> {
+    crate::features::check_settings("ai", settings)
+}
+
+#[test]
+fn a_chat_starts_with_a_known_model_and_an_effort_it_has() {
+    let chat = Settings::default().chat;
+    assert_eq!(MODELS[chat.model].alias, "haiku");
+    assert_eq!(EFFORTS[chat.effort].1, "low");
+    let of = |raw: &str| check(&toml::from_str(raw).unwrap());
+    assert_eq!(of("[chat]\nmodel = 'opus'\neffort = 'max'"), Ok(()));
+    let error = of("[chat]\nmodel = 'hal'").unwrap_err();
+    assert!(error.contains("pick one of"), "{error}");
+    assert!(of("[chat]\neffort = 'some'").is_err());
+    let error = of("[chat]\nmodel = 'carbon'\neffort = 'max'").unwrap_err();
+    assert!(error.contains("not supported"), "{error}");
+}
+
+#[test]
+fn a_source_is_listed_once() {
+    let twice = toml::from_str("sources = ['claude', 'claude']").unwrap();
+    let error = check(&twice).unwrap_err();
+    assert!(error.contains("twice"), "{error}");
+}
 
 #[test]
 fn defaults_keep_read_only_web_permissions() {

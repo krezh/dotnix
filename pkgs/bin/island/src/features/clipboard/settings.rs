@@ -1,7 +1,7 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-use super::paste;
-use crate::features::parse_settings;
+use super::paste::Shortcut;
+use crate::limits::{at_least, read_as};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -18,8 +18,11 @@ pub(super) struct Settings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct History {
+    #[serde(deserialize_with = "at_least::<1, _, _>")]
     pub(super) max_entries: usize,
+    #[serde(deserialize_with = "at_least::<1, _, _>")]
     pub(super) max_total_mb: u64,
+    #[serde(deserialize_with = "at_least::<1, _, _>")]
     pub(super) max_item_mb: u64,
     pub(super) images: bool,
 }
@@ -39,17 +42,23 @@ impl Default for History {
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Paste {
     /// Empty only puts a picked entry on the clipboard.
-    pub(super) keys: String,
-    pub(super) terminal_keys: String,
+    #[serde(deserialize_with = "shortcut")]
+    pub(super) keys: Option<Shortcut>,
+    #[serde(deserialize_with = "shortcut")]
+    pub(super) terminal_keys: Option<Shortcut>,
     /// Window classes.
     pub(super) terminals: Vec<String>,
+}
+
+fn shortcut<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Shortcut>, D::Error> {
+    read_as(deserializer, Shortcut::parse)
 }
 
 impl Default for Paste {
     fn default() -> Self {
         Self {
-            keys: "ctrl+v".to_owned(),
-            terminal_keys: "ctrl+shift+v".to_owned(),
+            keys: Shortcut::parse("ctrl+v").ok().flatten(),
+            terminal_keys: Shortcut::parse("ctrl+shift+v").ok().flatten(),
             terminals: [
                 "com.mitchellh.ghostty",
                 "dev.rockorager.monstar",
@@ -69,10 +78,6 @@ impl Default for Paste {
     }
 }
 
-pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
-    let settings: Settings = parse_settings(settings)?;
-    paste::Shortcut::parse(&settings.paste.keys).map_err(|error| format!("paste.keys: {error}"))?;
-    paste::Shortcut::parse(&settings.paste.terminal_keys)
-        .map_err(|error| format!("paste.terminal_keys: {error}"))?;
-    Ok(())
-}
+#[cfg(test)]
+#[path = "settings_test.rs"]
+mod tests;

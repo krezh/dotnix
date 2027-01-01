@@ -185,7 +185,7 @@ pub const LOGS_WORDS: Words = Words {
 
 pub const SHELLS: &[&str] = &["bash", "fish", "zsh"];
 
-/// A feature's own command, run by another program and waiting for island's answer.
+/// A feature's own command, waiting for island's answer.
 #[derive(Debug)]
 pub struct Client {
     pub name: &'static str,
@@ -195,6 +195,8 @@ pub struct Client {
     pub values: &'static [&'static str],
     /// A line under its help, such as what else it takes.
     pub note: Option<&'static str>,
+    /// As [`Sub::for_programs`].
+    pub for_programs: bool,
 }
 
 #[derive(Debug)]
@@ -294,7 +296,7 @@ pub fn commands() -> Vec<Sub> {
             about: client.about,
             takes: Takes::One(client.value, client.values),
             note: client.note,
-            for_programs: true,
+            for_programs: client.for_programs,
         }))
         .collect()
 }

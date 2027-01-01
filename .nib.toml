@@ -1,0 +1,9 @@
+#:schema https://raw.githubusercontent.com/manic-systems/nib/main/nib.schema.json
+
+[[lint.overrides]]
+paths = ["flake.nix"]
+ignore = ["duplicate-flake-input"]
+
+[[lint.overrides]]
+paths = ["modules/flake-parts/overlays.nix"]
+ignore = ["list-application"]

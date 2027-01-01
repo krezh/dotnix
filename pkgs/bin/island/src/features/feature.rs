@@ -7,7 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{Battery, Feed, Islands, Osd, PanelCx, Suggestion, WidgetCx};
+use serde::de::DeserializeOwned;
+
+use super::{Battery, Feed, Islands, Osd, PanelCx, Suggestion, WidgetCx, parse_settings};
 use crate::{
     bar_widget::BarWidget,
     cli::Client,
@@ -29,6 +31,14 @@ pub enum Outcome {
 /// An icon's key and the theme names to try, in order.
 pub type GlyphSpec = (&'static str, &'static [&'static str]);
 
+/// Reads a feature's section of the config, saying what is wrong with it.
+pub type Reads = fn(&toml::Value) -> Result<(), String>;
+
+/// Checks a section by the types of the settings in `T`.
+pub fn reads<T: DeserializeOwned>(section: &toml::Value) -> Result<(), String> {
+    parse_settings::<T>(section).map(drop)
+}
+
 /// What runs whatever draws it: its worker, state, settings and commands.
 pub trait Feature: Sized + 'static {
     const NAME: &'static str;
@@ -38,11 +48,11 @@ pub trait Feature: Sized + 'static {
     /// Sent to the islands rather than to the shared state, such as a new notification.
     type Event: Send + 'static;
 
-    fn start(feed: Feed<Self::State, Self::Event>) -> Self;
+    /// How its section of the config is read, such as `reads::<Settings>`; it has none unless it
+    /// says so.
+    const SETTINGS: Reads = |_| Err("takes no settings".to_owned());
 
-    fn check_settings(_settings: &toml::Value) -> Result<(), String> {
-        Err(format!("[features.{}] takes no settings", Self::NAME))
-    }
+    fn start(feed: Feed<Self::State, Self::Event>) -> Self;
 
     /// The config was read again and its section changed: it goes on with `settings`, checked
     /// before, or with the defaults once there are none, keeping its state.

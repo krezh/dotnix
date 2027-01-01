@@ -6,43 +6,46 @@ use crate::{
     bar::ICON_GAP,
     bar_widget::{BarWidget, Gauge},
     features::{Surface, WidgetCx, battery},
-    theme::{BLUE, OVERLAY2},
-    tooltip::{AgendaRow, Tooltip},
-    units::plural,
+    theme::{BLUE, OVERLAY2, RED},
+    tooltip::{Row, Tooltip},
 };
+use std::path::Path;
 
-fn tip(state: &State) -> Tooltip {
+/// What is connected, the emptiest first.
+fn tip(state: &State, glyph: Option<&Path>) -> Tooltip {
+    let tip = Tooltip::named("Bluetooth");
     if !state.available {
-        return Tooltip::text("No Bluetooth adapter");
+        return tip.glyph(glyph, OVERLAY2).pill("No adapter", OVERLAY2);
     }
     if !state.powered {
-        return Tooltip::text("Bluetooth is off");
+        return tip.glyph(glyph, OVERLAY2).pill("Off", OVERLAY2);
     }
+    let tip = tip.glyph(glyph, BLUE);
     let mut devices: Vec<_> = state.connected().collect();
     if devices.is_empty() {
-        return Tooltip::text("Nothing connected");
+        return tip.pill("Nothing connected", OVERLAY2);
     }
     devices.sort_by_key(|device| device.battery.unwrap_or(u8::MAX));
-    let heading = plural(devices.len(), "connected device", "connected devices").into();
-    let rows = devices
-        .into_iter()
-        .map(|device| {
-            let Some(level) = device.battery else {
-                return AgendaRow::new("—", device.name.clone(), OVERLAY2);
-            };
-            let row = AgendaRow::new(
-                format!("{level}%"),
-                device.name.clone(),
-                battery::level_color(level),
-            );
-            if level <= battery::low_at() {
-                row.tagged("Low")
-            } else {
-                row
-            }
+    let low = devices
+        .iter()
+        .filter(|device| {
+            device
+                .battery
+                .is_some_and(|level| level <= battery::low_at())
         })
-        .collect();
-    Tooltip::Details { heading, rows }
+        .count();
+    let tip = if low > 0 {
+        tip.pill(format!("{low} low"), RED)
+    } else {
+        tip
+    };
+    tip.rows(devices.into_iter().map(|device| {
+        let (level, color) = device.battery.map_or_else(
+            || ("—".to_owned(), OVERLAY2),
+            |level| (format!("{level}%"), battery::level_color(level)),
+        );
+        Row::new(device.kind(), color, device.name.clone()).figure(level, color)
+    }))
 }
 
 pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
@@ -60,7 +63,7 @@ pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> BarWidget {
         }),
         None => w.base().gap(ICON_GAP).glyph(glyph, color),
     };
-    base.tooltip(tip(state))
+    base.tooltip(tip(state, glyph))
         .on_click(w.toggle(Bluetooth::panel_handle()))
 }
 

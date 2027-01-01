@@ -191,7 +191,10 @@ impl Stage {
     /// Hidden and done fading away, so nothing of it shows over the fullscreen window and it can
     /// sit beneath it.
     pub fn sunk(&self) -> bool {
-        self.hidden() && self.morph.is_settled() && self.pieces.is_empty()
+        self.mode == Mode::Collapsed
+            && self.hidden()
+            && self.morph.is_settled()
+            && self.pieces.is_empty()
     }
 
     /// Whether what is open shows anything of `name`'s part, so changes when it moves.

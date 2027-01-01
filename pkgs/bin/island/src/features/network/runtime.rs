@@ -9,7 +9,6 @@ use std::{
 use chrono::{Days, Local};
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use serde::Deserialize;
-use tracing::warn;
 
 use super::{probe, state::State, worker};
 use crate::{
@@ -42,7 +41,7 @@ const LOOKUP_EVERY: u64 = 5;
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Settings {
     /// An address on the internet to time pings to.
-    pub latency_target: String,
+    pub latency_target: Ipv4Addr,
     /// A name whose lookup is timed.
     pub dns_probe: String,
 }
@@ -50,7 +49,7 @@ pub(super) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            latency_target: "1.1.1.1".to_owned(),
+            latency_target: Ipv4Addr::new(1, 1, 1, 1),
             dns_probe: "example.com".to_owned(),
         }
     }
@@ -159,27 +158,14 @@ fn count(requests: &UnboundedSender<Request>) {
     }
 }
 
-fn target(settings: &Settings) -> Option<Ipv4Addr> {
-    let target = settings.latency_target.parse().ok();
-    if target.is_none() {
-        warn!(
-            target = settings.latency_target,
-            "latency_target is not an IPv4 address; pinging only the gateway"
-        );
-    }
-    target
-}
-
 fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Settings>) {
     let mut settings = latest.get();
-    let mut target = self::target(&settings);
     let mut sequence: u16 = 0;
     loop {
         watched.wait();
         while watched.watching() {
             let now = latest.get();
             if !Arc::ptr_eq(&now, &settings) {
-                target = self::target(&now);
                 settings = now;
             }
             let (gateway_address, dns_address, round) = {
@@ -194,9 +180,8 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Setti
                     gateway_address
                         .and_then(|address| probe::ping(address, to_gateway, PROBE_TIMEOUT))
                 });
-                let internet = scope.spawn(|| {
-                    target.and_then(|address| probe::ping(address, to_internet, PROBE_TIMEOUT))
-                });
+                let internet = scope
+                    .spawn(|| probe::ping(settings.latency_target, to_internet, PROBE_TIMEOUT));
                 let lookup = (round % LOOKUP_EVERY == 0).then(|| {
                     dns_address.and_then(|server| {
                         probe::lookup(server, &settings.dns_probe, PROBE_TIMEOUT)
@@ -217,11 +202,9 @@ fn probe_loop(watched: &Watchers, probes: &Mutex<Probes>, latest: &Current<Setti
                 probes.round += 1;
                 probes.gateway = gateway;
                 probes.internet = internet;
-                if target.is_some() {
-                    probes.answered.push_back(internet.is_some());
-                    while probes.answered.len() > LOSS_WINDOW {
-                        probes.answered.pop_front();
-                    }
+                probes.answered.push_back(internet.is_some());
+                while probes.answered.len() > LOSS_WINDOW {
+                    probes.answered.pop_front();
                 }
                 if let Some(lookup) = lookup {
                     probes.lookup = lookup;

@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use super::{
     build::Blocks,
+    buttons::buttons,
     input::{input, typed},
     marks::{chip, choice, keycaps, mark},
     sizes::{PILL, ROW_RADIUS, STEPPER_H},
@@ -22,7 +23,7 @@ use crate::{
         widget::tinted,
     },
     math::color,
-    panel::{Chip, Handler, SharedString},
+    panel::{ButtonRow, Chip, Handler, SharedString},
     theme::{
         ACCENT, ACCENT_TINT_ALPHA, OVERLAY1, OVERLAY2, RED, SELECTED_ALPHA, SUBTEXT1, TEXT, TINT,
         lifted,
@@ -265,7 +266,7 @@ impl Blocks<'_, '_> {
                         .min_w(0.0)
                         .line(BODY_LINE)
                         .text_size(SMALL_SIZE)
-                        .color(OVERLAY1)
+                        .color(item.note_color.unwrap_or(OVERLAY1))
                         .when(!item.wrap, Node::truncate)
                         .child(moving(item.note.clone()))
                 });
@@ -468,6 +469,17 @@ pub(super) fn trail_node(trail: Trail) -> Node {
                 .when_some(field.on_focus, Node::on_click)
         }
         Trail::Input(view) => input(*view),
+        Trail::Icons(icons) => buttons(ButtonRow {
+            lead: None,
+            buttons: icons,
+            compact: true,
+            indent: 0.0,
+            menu: None,
+            end: false,
+            fill: false,
+            labels: false,
+        })
+        .flex_none(),
     }
 }
 

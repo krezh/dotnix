@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use molt_core::cleanup::{
     CleanupKind,
-    flow::{Msg, Phase},
+    flow::{Msg, Phase, category_title},
     present::{self, ActionLook, CleanupView, Items, Pick, PlanRow, Retention, Setting, Tone},
 };
 
@@ -24,7 +24,8 @@ use crate::{
         Block, Cell, Column, EmptyView, Field, FrameView, HeaderStatus, IconButton, Item, Lead,
         Mark, SearchView, Split, Stepper, Table, TableRow, Trail, Views, Width,
     },
-    theme::{ACCENT, CRITICAL, GREEN, OVERLAY0, OVERLAY2, PEACH, SUBTEXT1, TEXT, YELLOW},
+    theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY0, OVERLAY2, PEACH, SUBTEXT1, TEXT, YELLOW},
+    tooltip::{Row, Tooltip},
     ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, HEADING_SIZE, TITLE_SIZE},
 };
 
@@ -62,7 +63,8 @@ fn glyph_key(kind: CleanupKind) -> &'static str {
     }
 }
 
-fn storage(shown: &CleanupView) -> (Block, f32) {
+fn storage(shown: &CleanupView, p: &PanelCx<'_>) -> (Block, f32) {
+    let disk = p.glyph("disk");
     let (under, rows) = match &shown.volumes {
         Err(why) => (Block::caption(*why, SUBTEXT1), 1),
         Ok(volumes) => {
@@ -74,8 +76,13 @@ fn storage(shown: &CleanupView) -> (Block, f32) {
                         .iter()
                         .map(|(share, part)| (*share, part.map_or(OVERLAY0, hue)))
                         .collect();
-                    let tip =
-                        (!volume.breakdown.is_empty()).then(|| volume.breakdown.join("\n").into());
+                    let tip = (!volume.breakdown.is_empty()).then(|| {
+                        Tooltip::named(volume.mount.clone())
+                            .glyph(disk.as_deref(), BLUE)
+                            .rows(volume.breakdown.iter().map(|(kind, size)| {
+                                Row::new(category_title(*kind), hue(kind.hue()), size.clone())
+                            }))
+                    });
                     TableRow::cells(
                         vec![
                             Cell::strong(volume.mount.clone(), SUBTEXT1),
@@ -193,7 +200,11 @@ fn items(items: &Items, height: f32, view: &View, p: &PanelCx<'_>) -> Block {
                         Cell::strong(entry.size.clone(), TEXT)
                     },
                 ],
-                Some(format!("{}\n{}", entry.label, entry.detail).into()),
+                Some(
+                    Tooltip::named(entry.label.clone()).rows((!entry.detail.is_empty()).then(
+                        || Row::new("Detail", tint, entry.detail.clone()).quiet(entry.size.clone()),
+                    )),
+                ),
             )
         })
         .collect();
@@ -454,7 +465,7 @@ pub(super) fn cleanup(state: &Updates, view: &View, p: &PanelCx<'_>) -> (Views, 
         },
         busy: shown.status.busy,
     });
-    let (storage, storage_h) = storage(&shown);
+    let (storage, storage_h) = storage(&shown, p);
     let columns_h = body_h() - storage_h - BLOCK_GAP;
     let (width, _) = Screen::Cleanup.size();
     let items_w = width - 2.0 * crate::ui::INSET - crate::components::card::GAP - PLAN_W;

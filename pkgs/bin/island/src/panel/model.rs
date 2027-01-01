@@ -106,12 +106,15 @@ pub enum Header {
 /// What sits at the start of a header with tabs: a mark, with a faint line over a title beside it,
 /// such as who a panel is about and what it is doing.
 pub struct HeaderLead {
-    pub mark: Mark,
+    /// Without one, the title stands alone.
+    pub mark: Option<Mark>,
     pub size: f32,
     pub overline: SharedString,
     /// After the faint line, each part in its color, such as an answer still missing.
     pub after: Vec<(SharedString, u32)>,
     pub title: SharedString,
+    /// Fainter and smaller, after the title, such as what it adds up to.
+    pub detail: SharedString,
     /// Larger than the text around it, from `ui`'s sizes.
     pub title_size: Option<f32>,
     /// The title in this color, such as what it says going well or wrong.
@@ -403,8 +406,8 @@ pub enum Block {
     /// Chips on a line of their own, wrapping onto more.
     Chips(Vec<Chip>),
     /// A bar across of tinted parts laid end to end, each a share of the whole, such as how far
-    /// something has come.
-    Bar(Vec<(f32, u32)>),
+    /// something has come, and how thick it is.
+    Bar(f32, Vec<(f32, u32)>),
     /// This tall of what it holds, the rest scrolling under soft edges, such as a long list in a
     /// card of a set height.
     Scrolled(SharedString, f32, Vec<Block>),
@@ -581,7 +584,7 @@ impl Block {
             | Block::Rule
             | Block::Heading(_)
             | Block::Swatches(_)
-            | Block::Bar(_) => {}
+            | Block::Bar(..) => {}
             // They wrap, so what they say decides how many lines they take.
             Block::Chips(chips) => {
                 for chip in chips {

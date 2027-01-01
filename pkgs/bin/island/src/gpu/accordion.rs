@@ -329,7 +329,7 @@ pub(super) fn swatches(view: Swatches) -> Node {
                         .bg(color(each.color), PILL)
                         .depth(Depth::Bead, PILL),
                 )
-                .tip(each.label)
+                .tip_name(each.label)
                 .on_click(each.on_click)
         }))
 }
@@ -359,7 +359,7 @@ impl Blocks<'_, '_> {
                 .absolute()
                 .inset(-TICK_REACH)
                 .hover(BADGE_RADIUS + TICK_REACH)
-                .tip(tick.label)
+                .tip_name(tick.label)
                 .on_click(handler)
         });
         div()
@@ -397,7 +397,7 @@ impl Blocks<'_, '_> {
                 .children(add.glyph.map(|path| {
                     glyph(path, GLYPH, SUBTEXT1).eases(Easing::Turn, turn, TURN_SPRING)
                 }))
-                .tip(add.label)
+                .tip_name(add.label)
                 .on_click(add.on_click)
         });
         let tick = view

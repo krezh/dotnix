@@ -88,7 +88,7 @@ impl Blocks<'_, '_> {
         let fill = sunk(if open {
             div().types(CONTROL_RADIUS)
         } else {
-            control(None, CONTROL_RADIUS).tip(view.placeholder.clone())
+            control(None, CONTROL_RADIUS).tip_name(view.placeholder.clone())
         });
         let home = (height - side) / 2.0;
         let mark_at = if open && !sends {

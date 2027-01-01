@@ -63,6 +63,7 @@ taffy = "0.17"
 ash = "0.38"
 icalendar = { version = "0.17.17", features = ["parser", "recurrence", "chrono-tz"] }
 chrono-tz = "0.10.4"
+serde_path_to_error = "0.1.20"
 
 [features]
 tracy = ["dep:tracing-tracy"]

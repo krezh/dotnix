@@ -1,9 +1,8 @@
 package snapshot
 
 import (
-	"fmt"
-
 	"kopia-manager/internal/manager"
+	"kopia-manager/internal/ui"
 
 	"charm.land/log/v2"
 	"github.com/spf13/cobra"
@@ -16,19 +15,17 @@ var InfoCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		km := manager.NewKopiaManager()
-		snapshotID := args[0]
 
-		info, err := km.GetSnapshotInfo(snapshotID)
+		info, err := km.GetSnapshotInfo(args[0])
 		if err != nil {
-			log.Error("Failed to get snapshot info", "error", err)
-			return
+			log.Fatal("Failed to get snapshot info", "error", err)
 		}
 
-		fmt.Print(info)
+		ui.Print(info)
 	},
 }
 
 func init() {
-	InfoCmd.Flags().StringP("host", "H", "", "Filter snapshots by hostname")
-	InfoCmd.Flags().StringP("user", "U", "", "Filter snapshots by username")
+	InfoCmd.Flags().StringP("host", "H", "", "Tab-complete snapshot IDs from this hostname")
+	InfoCmd.Flags().StringP("user", "U", "", "Tab-complete snapshot IDs from this username")
 }

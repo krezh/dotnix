@@ -1,31 +1,40 @@
-use super::runtime::Clipboard;
+use std::path::Path;
+
+use super::{runtime::Clipboard, state::State};
 use crate::{
     bar_widget::BarWidget,
     features::{Surface, WidgetCx},
-    theme::TEXT,
+    theme::{CRITICAL, SKY, TEXT, YELLOW},
+    tooltip::{Row, Tooltip},
+    units::plural,
 };
 
-fn summary(state: &super::state::State) -> String {
-    let mut tip = if state.error.is_some() {
-        "Clipboard · History unavailable".to_owned()
-    } else {
-        format!(
-            "Clipboard · {}",
-            crate::units::plural(state.entries.len(), "item", "items")
-        )
-    };
-    let pinned = state.entries.iter().filter(|entry| entry.pinned).count();
-    if pinned > 0 && state.error.is_none() {
-        tip.push_str(&format!(" · {pinned} pinned"));
+fn tip(state: &State, glyph: Option<&Path>) -> Tooltip {
+    if state.error.is_some() {
+        return Tooltip::named("Clipboard")
+            .glyph(glyph, CRITICAL)
+            .pill("History unavailable", CRITICAL);
     }
-    tip
+    let row = Row::new(
+        "Clipboard",
+        SKY,
+        plural(state.entries.len(), "item", "items"),
+    );
+    let pinned = state.entries.iter().filter(|entry| entry.pinned).count();
+    let row = if pinned > 0 {
+        row.figure(format!("{pinned} pinned"), YELLOW)
+    } else {
+        row
+    };
+    Tooltip::fact(row).glyph(glyph, SKY)
 }
 
-pub(super) fn widget(state: &super::state::State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+pub(super) fn widget(state: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+    let glyph = w.glyph("clipboard");
     Some(
         w.base()
-            .tip(summary(state))
-            .glyph(w.glyph("clipboard"), TEXT)
+            .tooltip(tip(state, glyph))
+            .glyph(glyph, TEXT)
             .on_click(w.toggle(Clipboard::panel_handle())),
     )
 }

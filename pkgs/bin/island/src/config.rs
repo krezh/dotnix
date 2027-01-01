@@ -9,6 +9,7 @@ use crate::{
         controller::Controller, headset::Headset, media::Media, molt::Molt,
         notifications::Notifications, tray::Tray, workspaces::Workspaces, zowie::Zowie,
     },
+    limits::{above, at_least, within},
     lock, logging, paths, screensaver, theme,
 };
 
@@ -41,7 +42,7 @@ impl<'de> Deserialize<'de> for Widget {
 pub struct Bar {
     /// Left to right.
     pub widgets: Vec<Widget>,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub spacing: f32,
     /// Widgets that, wherever they sit side by side, share one surface and open the dashboard.
     pub group: Vec<Widget>,
@@ -59,6 +60,7 @@ impl Default for Bar {
                 Widget(Tray::NAME),
                 Widget(features::disk::Disk::NAME),
                 Widget(Molt::NAME),
+                Widget(features::downloads::Downloads::NAME),
                 Widget(Ai::NAME),
                 Widget(Headset::NAME),
                 Widget(Zowie::NAME),
@@ -91,33 +93,20 @@ impl Bar {
     }
 }
 
-pub fn number<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Number {
-        Integer(i64),
-        Float(f64),
-    }
-    Ok(match Number::deserialize(deserializer)? {
-        Number::Integer(value) => value as f32,
-        Number::Float(value) => value as f32,
-    })
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "within::<0, 1, _, _>")]
     pub opacity: f32,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub radius: f32,
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "above::<0, _, _>")]
     pub power: f32,
     /// Width of the outline around the island, popovers and cards; 0 turns it off.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub border: f32,
     /// Strength of the island's drop shadow; 0 turns it off.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub shadow: f32,
     pub icon_theme: String,
     /// Which end of the bar work carried on after a panel closes splits off from.
@@ -151,7 +140,7 @@ impl Default for Appearance {
 #[serde(default, deny_unknown_fields)]
 pub struct Visualizer {
     /// Strength of the music glow behind the bar; 0 turns it off.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "within::<0, 1, _, _>")]
     pub glow: f32,
 }
 
@@ -164,7 +153,9 @@ impl Default for Visualizer {
 #[serde(default, deny_unknown_fields)]
 pub struct Battery {
     pub notify: bool,
+    #[serde(deserialize_with = "within::<1, 100, _, _>")]
     pub low: u8,
+    #[serde(deserialize_with = "within::<1, 100, _, _>")]
     pub critical: u8,
 }
 
@@ -178,78 +169,12 @@ impl Default for Battery {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct System {
-    pub storage: Storage,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Storage {
-    /// Mount points the Storage tile shows, in this order; empty shows every one not hidden.
-    pub partitions: Vec<String>,
-    /// Mount points the Storage tile leaves out when `partitions` is empty.
-    pub hidden_partitions: Vec<String>,
-}
-
-impl Default for Storage {
-    fn default() -> Self {
-        Self {
-            partitions: Vec::new(),
-            hidden_partitions: vec!["/boot".to_owned()],
-        }
-    }
-}
-
-impl Storage {
-    /// In the order they are shown.
-    pub fn shown_partitions<'a, T>(
-        &self,
-        all: &'a [T],
-        mount_of: impl Fn(&T) -> &str,
-    ) -> Vec<&'a T> {
-        if self.partitions.is_empty() {
-            all.iter()
-                .filter(|item| {
-                    !self
-                        .hidden_partitions
-                        .iter()
-                        .any(|hidden| hidden == mount_of(item))
-                })
-                .collect()
-        } else {
-            self.partitions
-                .iter()
-                .filter_map(|mount| all.iter().find(|item| mount_of(item) == mount))
-                .collect()
-        }
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Disk {
-    /// Mount points watched for free space; empty watches every mounted disk except `/boot`.
-    pub paths: Vec<String>,
-    /// Below this much free space, in GiB, a droplet says so.
-    pub low_gib: f64,
-}
-
-impl Default for Disk {
-    fn default() -> Self {
-        Self {
-            paths: Vec::new(),
-            low_gib: 10.0,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Log {
     /// What is logged: a level such as `debug`, or per module or feature like `audio=debug,tray=trace`.
     /// `ISLAND_LOG` overrides it.
+    #[serde(deserialize_with = "logging::spec")]
     pub level: String,
 }
 
@@ -287,13 +212,12 @@ impl Config {
             features::check_settings(section, settings)?;
         }
         let battery = &self.features.battery;
-        if battery.low > 100 || battery.critical >= battery.low {
+        if battery.critical >= battery.low {
             return Err(format!(
-                "[features.battery] needs critical below low and low at most 100, got critical = {} and low = {}",
+                "[features.battery] needs critical below low, got critical = {} and low = {}",
                 battery.critical, battery.low
             ));
         }
-        logging::check_spec(&self.log.level).map_err(|error| format!("[log] level: {error}"))?;
         Ok(self)
     }
 }

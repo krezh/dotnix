@@ -85,6 +85,27 @@ Always format through `units.rs`, so a value reads the same everywhere.
   A list too tall for one column stands in several, side by side.
 - Something standing for an app takes `theme::app_color`, so it keeps its color everywhere.
 
+## Tooltips
+
+Every tooltip has the one shape `tooltip.rs` builds and `gpu/tooltip.rs` draws. There is no plain text
+one, and a test fails when a name holds facts joined by `·`, `:` or `—`.
+
+- It opens with a name: what is under the pointer, in strong white, after its glyph in the feature's
+  color, or in gray while it is off. A button, tab or tray app that only needs its name stops there
+  and has no glyph.
+- How it stands is a pill at the right edge of that line: `Playing`, `3 low`, `Off`. A small fact about
+  the whole, such as an age or a band, is a quiet note right after the name.
+- Everything else is a row: a gray label, a bar, and what it is. Every row has all three, so the bars
+  line up. Never join two facts in one value; the second goes at the right edge (`quiet`, `figure`, or
+  `pill` for a state), and what has no room there on a quieter line under it (`detail`).
+- The bar's color says how the value stands (green, yellow, red), or is the one its kind has
+  everywhere, such as blue for sound going out. A level is drawn in that color too (`tinted`).
+- One fact alone is one row with its label as the name (`Tooltip::fact`).
+- Rows about something else stand a little apart (`apart`), and another account goes below a rule
+  (`and`). How much is used of a limit is a meter (`Row::meter`), its track beside its percentage.
+- A tooltip says what is there, not what clicking does.
+- Text wraps and is never cut.
+
 ## Type
 
 - `FONT` for everything, with tabular numbers, as `ui::base` sets up. `MONO` for code and commands.

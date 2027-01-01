@@ -22,7 +22,7 @@ use rustix::{
 const REAP_GRACE: Duration = Duration::from_millis(200);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KillOutcome {
+pub enum KillOutcome {
     Signaled,
     Lost,
     Failed,
@@ -63,7 +63,7 @@ fn child_still_owned(pid: Pid) -> bool {
     retry_on_intr(|| poll_exit(pid)).is_ok()
 }
 
-fn kill_group(pid: Pid, handle: Option<&OwnedFd>) -> KillOutcome {
+pub fn kill_group(pid: Pid, handle: Option<&OwnedFd>) -> KillOutcome {
     if let Some(handle) = handle {
         // rustix's pidfd_send_signal fixes flags to zero, targeting only the leader.
         // SAFETY: The pidfd stays open for the call and a null siginfo is allowed.
@@ -135,7 +135,8 @@ fn reap_after_abort(mut child: Child, outcome: KillOutcome) {
     }
 }
 
-fn wait_exit_nowait(pid: Pid, handle: Option<&OwnedFd>, deadline: Instant) -> io::Result<bool> {
+/// Whether it ended before `deadline`; it is left to be waited for.
+pub fn wait_exit_nowait(pid: Pid, handle: Option<&OwnedFd>, deadline: Instant) -> io::Result<bool> {
     if let Some(handle) = handle {
         let mut fds = [PollFd::new(handle, PollFlags::IN)];
         loop {
@@ -189,7 +190,7 @@ fn recv_before(
     receiver.recv_timeout(remaining)
 }
 
-fn abort_child(child: Child, handle: Option<&OwnedFd>) {
+pub fn abort_child(child: Child, handle: Option<&OwnedFd>) {
     let outcome = kill_group(Pid::from_child(&child), handle);
     reap_after_abort(child, outcome);
 }

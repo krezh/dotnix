@@ -9,8 +9,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::plural;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub incoming: u32,
@@ -131,20 +129,6 @@ impl Updates {
 
     pub(super) fn ready(&self) -> usize {
         self.report.as_ref().map_or(0, Report::ready)
-    }
-
-    pub(super) fn summary(&self) -> String {
-        let incoming = Some(self.incoming())
-            .filter(|incoming| *incoming > 0)
-            .map(|incoming| plural(incoming, "incoming change", "incoming changes"));
-        let ready = Some(self.ready())
-            .filter(|ready| *ready > 0)
-            .map(|ready| format!("{} ready", plural(ready, "watched PR", "watched PRs")));
-        match (incoming, ready) {
-            (None, None) => "Up to date".to_owned(),
-            (Some(one), None) | (None, Some(one)) => one,
-            (Some(incoming), Some(ready)) => format!("{incoming} · {ready}"),
-        }
     }
 
     /// The switch, while it runs and until its end is seen.

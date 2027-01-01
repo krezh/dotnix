@@ -14,7 +14,8 @@ use crate::{
     panel::{Block, Item, Lead, Mark, Trail, TrailButton},
     panels, run,
     stage::Panel,
-    theme::PEACH,
+    theme::{GREEN, PEACH, RED, TEAL},
+    tooltip::{self, Tooltip},
     ui::TITLE_SIZE,
 };
 
@@ -102,26 +103,24 @@ fn report(reading: &Reading) {
     }
 }
 
-fn tip(battery: &Battery, power: &Power) -> crate::tooltip::Tooltip {
-    use crate::tooltip::{AgendaRow, Tooltip};
-    let level = format!("~{}%", battery.percent);
-    let voltage = format!("{:.2} V", battery.voltage_mv as f32 / 1000.0);
+fn tip(battery: &Battery, power: &Power) -> Tooltip {
     let connection = match battery.power.as_deref() {
-        Some("usb") => "Wired · USB power",
-        Some("external") => "Wired · External power",
+        Some("usb") => "USB power",
+        Some("external") => "External power",
         Some("battery") => "Wired",
         _ => "Wireless",
     };
-    let mut row = AgendaRow::new(level, connection, power.color());
-    row.detail = Some(voltage.into());
+    let tip = Tooltip::named(power.name.clone()).note(connection).row(
+        tooltip::Row::new("Battery", power.color(), format!("~{}%", battery.percent))
+            .tinted()
+            .quiet(format!("{:.2} V", battery.voltage_mv as f32 / 1000.0)),
+    );
     if power.charging {
-        row = row.tagged("Charging");
+        tip.pill("Charging", GREEN)
     } else if power.low() {
-        row = row.tagged("Low");
-    }
-    Tooltip::Details {
-        heading: power.name.clone(),
-        rows: vec![row],
+        tip.pill("Low", RED)
+    } else {
+        tip
     }
 }
 
@@ -258,7 +257,7 @@ impl Surface for Zowie {
         let power = self.batteries(state).pop()?;
         Some(
             w.battery(&power, state.refreshing)
-                .tooltip(tip(battery, &power))
+                .tooltip(tip(battery, &power).glyph(w.glyph("mouse"), TEAL))
                 .on_click(w.toggle(Panel::Dashboard))
                 .on_right(w.call(Zowie::refresh)),
         )

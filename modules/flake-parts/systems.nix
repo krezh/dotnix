@@ -1,6 +1,6 @@
 { self, lib, ... }:
 let
-  ciHosts = lib.filterAttrs (_name: config: (config.ci or true)) self.nixosConfigurations;
+  ciHosts = lib.filterAttrs (_name: config: config.ci or true) self.nixosConfigurations;
 in
 {
   systems = [

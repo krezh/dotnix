@@ -39,6 +39,7 @@ mod state;
 mod store;
 #[cfg(test)]
 mod testing;
+mod times;
 mod values;
 mod view;
 mod widget;

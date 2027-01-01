@@ -23,7 +23,8 @@ fn reads_everything() {
         "#,
     )
     .unwrap();
-    assert_eq!(settings.language(), Some(Language::English));
+    assert_eq!(settings.language, Some(Language::English));
+    assert_eq!(settings.countries[0].color, Some(colors::Name("red")));
     assert_eq!(settings.color_date, Some(false));
     assert_eq!(settings.allow_adding, Some(false));
     assert_eq!(settings.countries[1].region.as_deref(), Some("BY"));

@@ -15,6 +15,10 @@ pre-commit:
       glob: "*.nix"
       run: statix check
       stage_fixed: true
+    "Nib":
+      glob: "*.nix"
+      run: nib check --fix {staged_files}
+      stage_fixed: true
     "Deadnix":
       glob: "*.nix"
       run: deadnix -e {staged_files}

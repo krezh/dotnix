@@ -183,7 +183,7 @@
                 };
                 no_dim = true;
                 no_shadow = true;
-                rounding = config.var.rounding;
+                inherit (config.var) rounding;
               }
               # Discord's popped-out window.
               {

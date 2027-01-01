@@ -3,6 +3,7 @@
   pkgs,
 }:
 let
+  version = "0.1.0";
   src = builtins.path {
     path = ./src;
     name = "kopia-manager-src";
@@ -10,8 +11,7 @@ let
 in
 pkgs.buildGoApplication {
   pname = "km";
-  version = "0.1.0";
-  inherit src;
+  inherit version src;
 
   go = pkgs.go-bin.latestStable;
   modules = "${src}/govendor.toml";
@@ -19,6 +19,7 @@ pkgs.buildGoApplication {
   ldflags = [
     "-s"
     "-w"
+    "-X kopia-manager/internal/manager.AppVersion=${version}"
   ];
   postInstall = ''
     # Rename the binary from kopia-manager to km

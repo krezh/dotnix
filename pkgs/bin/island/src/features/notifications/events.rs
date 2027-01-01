@@ -181,6 +181,7 @@ fn from_notice(id: u32, notice: Notice) -> Notification {
                 label: action.label,
                 icon: None,
                 opens: action.opens,
+                main: action.main,
             })
             .collect(),
         received: notice.received,

@@ -1,15 +1,16 @@
 //! Opening where an event is held on a map in the browser.
 
+use serde::Deserialize;
+
 use super::place::Point;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Maps {
     #[default]
     OpenStreetMap,
     Google,
 }
-
-pub const NAMES: [&str; 2] = ["openstreetmap", "google"];
 
 fn encoded(words: &str) -> String {
     let mut query = String::with_capacity(words.len());
@@ -35,14 +36,6 @@ fn degrees(millionths: i32) -> String {
 }
 
 impl Maps {
-    pub fn named(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "openstreetmap" => Some(Self::OpenStreetMap),
-            "google" => Some(Self::Google),
-            _ => None,
-        }
-    }
-
     /// The exact point when there is one, otherwise a search for the words.
     pub fn link(self, point: Option<Point>, words: Option<&str>) -> Option<String> {
         let point = point.map(|at| (degrees(at.latitude), degrees(at.longitude)));

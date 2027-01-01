@@ -26,7 +26,7 @@ pub struct VolumeRow {
     /// `→ 65.2 GB`, once something on it is selected.
     pub after: String,
     /// Each selected category's share of the volume, in order.
-    pub breakdown: Vec<String>,
+    pub breakdown: Vec<(CleanupKind, String)>,
     /// Shares of the volume's capacity: what stays used, then what each selected category frees.
     pub parts: Vec<(f32, Option<Hue>)>,
 }
@@ -300,7 +300,7 @@ fn volume_row(
     };
     let breakdown = parts
         .iter()
-        .map(|(kind, bytes)| format!("{} · {}", category_title(*kind), units.size(*bytes)))
+        .map(|(kind, bytes)| (*kind, units.size(*bytes)))
         .collect();
     let mut shares = Vec::new();
     if usage.total > 0 {

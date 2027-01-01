@@ -132,19 +132,15 @@ fn ordinary_apps_do_not_get_a_terminal_prefix() {
 }
 
 #[test]
-fn empty_terminal_commands_are_config_errors_and_never_launch_apps_naked() {
-    let mut app = app("tool.desktop", "Tool");
-    app.terminal = true;
+fn empty_terminal_commands_are_config_errors() {
     for raw in [
         r#"terminal = []"#,
         r#"terminal = [""]"#,
         r#"terminal = ["   ", "-e"]"#,
     ] {
-        let value = toml::from_str(raw).unwrap();
-        let error = crate::features::check_settings("launcher", &value).unwrap_err();
+        let section = toml::from_str(raw).unwrap();
+        let error = crate::features::check_settings("launcher", &section).unwrap_err();
         assert!(error.contains("terminal"), "{error}");
-        let settings: Settings = value.try_into().unwrap();
-        assert!(launch(&app, &settings).is_none());
     }
 }
 

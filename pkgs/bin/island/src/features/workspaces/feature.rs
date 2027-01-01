@@ -1,10 +1,10 @@
 use std::{cell::Cell, collections::BTreeMap};
 
-use super::{settings, track::Track};
+use super::{settings::Settings, track::Track};
 use crate::{
     bar_widget::{BarWidget, Emphasis, Frame, Part, notches},
     compositor,
-    features::{Feature, Feed, IslandInfo, Surface, WidgetCx, settings_of},
+    features::{Feature, Feed, IslandInfo, Reads, Surface, WidgetCx, reads, settings_of},
     rim::Rim,
     supervisor,
 };
@@ -23,8 +23,10 @@ impl Feature for Workspaces {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<Self::State>) -> Self {
-        let settings: settings::Settings = feed.settings();
+        let settings: Settings = feed.settings();
         feed.publish(settings.colors());
         Self {
             scrolled: Cell::new(0.0),
@@ -33,12 +35,8 @@ impl Feature for Workspaces {
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {
-        let settings: settings::Settings = settings_of(settings);
+        let settings: Settings = settings_of(settings);
         self.feed.publish(settings.colors());
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 }
 

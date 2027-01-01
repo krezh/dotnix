@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
+use serde::Deserializer;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::EnvFilter;
+
+use crate::limits::read_as;
 
 pub const CRATE: &str = "island";
 pub const DEFAULT: &str = "info";
@@ -12,8 +15,11 @@ pub fn check_level(text: &str) -> Result<LevelFilter, String> {
     })
 }
 
-pub fn check_spec(text: &str) -> Result<(), String> {
-    Spec::parse(text).map(drop)
+/// Reads a setting that says what is logged, kept as it is written.
+pub fn spec<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    read_as(deserializer, |text| {
+        Spec::parse(text).map(|_| text.to_owned())
+    })
 }
 
 pub fn targets(name: &str) -> Vec<String> {

@@ -6,7 +6,7 @@
       ...
     }:
     let
-      flavor = config.catppuccin.flavor;
+      inherit (config.catppuccin) flavor;
       themeName = "catppuccin-${flavor}";
     in
     {

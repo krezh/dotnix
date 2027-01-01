@@ -17,56 +17,39 @@ use crate::{
     bar_widget::{BarWidget, Emphasis, Frame, Part},
     features::{Surface, WidgetCx},
     stage::Panel,
-    theme::SUBTEXT0,
-    tooltip::{AgendaRow, Tooltip},
+    theme::{PEACH, SUBTEXT0},
+    tooltip::{Row, Tooltip},
     units,
 };
 
 const GAP: f32 = 6.0;
 const DOT: f32 = 8.0;
 
-/// Today's whole-day events, then the event under way and the next, as the tooltip's agenda.
-pub fn agenda(calendar: &Calendar, now: i64) -> Vec<AgendaRow> {
+/// Today's whole-day events, and apart from them the event under way and the next.
+fn agenda(calendar: &Calendar, now: i64) -> (Vec<Row>, Vec<Row>) {
     if !calendar.enabled || !calendar.next_event_tip {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let today = View::today();
-    let mut rows: Vec<AgendaRow> = calendar
+    let days = calendar
         .on(today)
         .filter(|event| event.all_day() && !event.declined())
-        .map(|event| AgendaRow {
-            time: "All day".into(),
-            color: calendar.color(event),
-            title: event.title.as_str().into(),
-            tag: None,
-            detail: Some(traits(event).join(" · "))
-                .filter(|detail| !detail.is_empty())
-                .map(Into::into),
+        .map(|event| {
+            Row::new("All day", calendar.color(event), event.title.as_str())
+                .detail(traits(event).join(" · "))
         })
         .collect();
     let (current, next) = calendar.current_and_next(now);
-    if let Some(event) = current {
+    let current = current.map(|event| {
         let left = units::span(u64::try_from(event.ends() - now).unwrap_or(0));
-        rows.push(row(
-            calendar,
-            event,
-            Some("now"),
-            None,
-            format!("{left} left"),
-        ));
-    }
-    if let Some(event) = next {
+        row(calendar, event, None).pill(format!("{left} left"), calendar.color(event))
+    });
+    let next = next.map(|event| {
         let (day, _) = event.days();
         let day = (day != today).then(|| words::day(day, today));
-        rows.push(row(
-            calendar,
-            event,
-            None,
-            day,
-            words::until(event.starts(), now),
-        ));
-    }
-    rows
+        row(calendar, event, day).quiet(words::until(event.starts(), now))
+    });
+    (days, current.into_iter().chain(next).collect())
 }
 
 /// What sets an event apart, in a word each.
@@ -76,30 +59,22 @@ fn traits(event: &Event) -> Vec<&'static str> {
         .collect()
 }
 
-/// Its start, title and tag, over `Thursday 3 December · 09:30 – 10:00 · Room 3 · in 2d 1h`.
-fn row(
-    calendar: &Calendar,
-    event: &Event,
-    tag: Option<&str>,
-    day: Option<String>,
-    soon: String,
-) -> AgendaRow {
+/// Its start and title, over `Thursday 3 December · Until 10:00 · Room 3`.
+fn row(calendar: &Calendar, event: &Event, day: Option<String>) -> Row {
     let place = facts::place(event).map(|(name, _)| name);
     let detail = day
         .into_iter()
-        .chain([words::hours(event)])
+        .chain([words::ending(event)])
         .chain(place)
         .chain(traits(event).into_iter().map(str::to_owned))
-        .chain([soon])
         .collect::<Vec<_>>()
         .join(" · ");
-    AgendaRow {
-        time: words::clock(event.starts()).into(),
-        color: calendar.color(event),
-        title: event.title.as_str().into(),
-        tag: tag.map(Into::into),
-        detail: Some(detail.into()),
-    }
+    Row::new(
+        words::clock(event.starts()),
+        calendar.color(event),
+        event.title.as_str(),
+    )
+    .detail(detail)
 }
 
 /// What the clock counts down to, fading in as the bar widens for it, and out as it narrows.
@@ -130,16 +105,11 @@ fn soon(state: &State, w: &WidgetCx<'_>) -> Option<Part> {
 
 pub fn widget(state: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
     let now = DateTime::from_timestamp(state.minute * 60, 0)?.with_timezone(&Local);
-    let heading = now.format("%A, %-d %B %Y").to_string();
-    let rows = agenda(&state.calendar, now.timestamp());
-    let tooltip = if rows.is_empty() {
-        Tooltip::text(heading)
-    } else {
-        Tooltip::Agenda {
-            heading: heading.into(),
-            rows,
-        }
-    };
+    let (days, events) = agenda(&state.calendar, now.timestamp());
+    let tooltip = Tooltip::named(now.format("%A, %-d %B %Y").to_string())
+        .glyph(w.glyph("tab-calendar"), PEACH)
+        .rows(days)
+        .apart(events);
     let calendar = &state.calendar;
     let soon = soon(state, w);
     let date = Part::text(now.format("%a %-d").to_string(), Emphasis::Small);

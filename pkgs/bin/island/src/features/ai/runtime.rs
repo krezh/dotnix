@@ -15,9 +15,7 @@ use tracing::{debug, warn};
 use super::{
     chat::{
         Away, Reply,
-        conversation::{
-            self, Chat, Conversation, MODELS, Programs, effort_index, model_backend, model_index,
-        },
+        conversation::{self, Chat, Conversation, MODELS, Programs, model_backend},
         converse::Streamed,
         wording,
     },
@@ -419,9 +417,7 @@ fn call(
 
 /// The model a new chat starts with, and how hard it thinks.
 fn starting(settings: &Settings) -> (usize, usize) {
-    let model = model_index(&settings.chat.model);
-    let effort = effort_index(&settings.chat.effort).min(MODELS[model].efforts - 1);
-    (model, effort)
+    (settings.chat.model, settings.chat.effort)
 }
 
 /// Whether the settings ask for other usage, or for it to be read differently.

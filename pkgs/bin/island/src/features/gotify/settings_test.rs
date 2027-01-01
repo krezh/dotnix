@@ -1,7 +1,11 @@
 use std::time::Duration;
 
-use super::{Settings, check};
-use crate::features::parse_settings;
+use super::Settings;
+use crate::features::{check_settings, parse_settings};
+
+fn check(settings: &toml::Value) -> Result<(), String> {
+    check_settings("gotify", settings)
+}
 
 #[test]
 fn asks_the_server_again_every_two_minutes_unless_told_otherwise() {

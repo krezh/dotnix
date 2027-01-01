@@ -1,36 +1,32 @@
 package snapshot
 
 import (
-	"fmt"
-
 	"kopia-manager/internal/manager"
+	"kopia-manager/internal/ui"
 
 	"charm.land/log/v2"
 
 	"github.com/spf13/cobra"
 )
 
-// diffCmd compares two snapshots and prints the diff
+// DiffCmd lists the files that differ between two snapshots
 var DiffCmd = &cobra.Command{
 	Use:   "diff [snapshot-id-1] [snapshot-id-2]",
-	Short: "Compare two snapshots",
+	Short: "List files added, removed or changed between two snapshots",
 	Args:  cobra.ExactArgs(2),
 	Run: func(cmd *cobra.Command, args []string) {
 		km := manager.NewKopiaManager()
-		snapshot1 := args[0]
-		snapshot2 := args[1]
 
-		diff, err := km.DiffSnapshots(snapshot1, snapshot2)
+		diff, err := km.DiffSnapshots(args[0], args[1])
 		if err != nil {
-			log.Error("Failed to diff snapshots", "error", err)
-			return
+			log.Fatal("Failed to diff snapshots", "error", err)
 		}
 
-		fmt.Print(diff)
+		ui.Print(diff)
 	},
 }
 
 func init() {
-	DiffCmd.Flags().StringP("host", "H", "", "Filter snapshots by hostname")
-	DiffCmd.Flags().StringP("user", "U", "", "Filter snapshots by username")
+	DiffCmd.Flags().StringP("host", "H", "", "Tab-complete snapshot IDs from this hostname")
+	DiffCmd.Flags().StringP("user", "U", "", "Tab-complete snapshot IDs from this username")
 }

@@ -5,12 +5,12 @@ use std::{
 
 use chrono::{Local, NaiveDate};
 
-use super::{
-    card,
-    history::Earlier,
+use super::{card, history::Earlier};
+use crate::components::{
+    measure::Measure,
     rows::{self, Kind, Place, Rows},
+    stack,
 };
-use crate::components::{measure::Measure, stack};
 
 pub const DAY_H: f32 = 22.0;
 
@@ -38,6 +38,8 @@ impl Kind for Days {
     type Key = Key;
     type Place = ();
     type Extra = ();
+
+    const WIDTH: f32 = card::LIST_W;
 
     /// As the missed list.
     const MAX_VISIBLE_H: f32 = 480.0;

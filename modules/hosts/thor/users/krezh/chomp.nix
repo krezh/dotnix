@@ -11,7 +11,7 @@
           font.family = config.var.fonts.sans;
           border = {
             thickness = config.var.borderSize;
-            rounding = config.var.rounding;
+            inherit (config.var) rounding;
           };
           zipline = {
             url = "https://zipline.plexuz.xyz";

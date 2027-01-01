@@ -14,7 +14,9 @@ var RestoreCmd = &cobra.Command{
 	Long: `Restore a snapshot or backup group to a target directory.
 
 Without --all flag: Restores a specific snapshot by ID
-With --all flag: Restores all snapshots from a backup group
+With --all flag: Restores the latest complete snapshot of each source in a
+  backup group, optionally filtered by --host and --user. Sources that share a
+  directory name are restored to <target>/<user>@<host>/<path>
 
 Examples:
   km restore 12e9406f405955816e93 /restore/path    # Restore specific snapshot
@@ -31,8 +33,13 @@ Tab completion:
 		restoreAll, _ := cmd.Flags().GetBool("all")
 
 		if restoreAll {
-			// Restore all snapshots from a backup group
-			if err := km.RestoreBackupGroup(identifier, targetDir); err != nil {
+			if identifier == "" {
+				log.Fatal("Backup group name must not be empty")
+			}
+			hostname, _ := cmd.Flags().GetString("host")
+			username, _ := cmd.Flags().GetString("user")
+			filter := manager.SnapshotFilter{Group: identifier, Hostname: hostname, Username: username}
+			if err := km.RestoreBackupGroup(targetDir, filter); err != nil {
 				log.Fatal("Restore failed", "error", err)
 			}
 		} else {
@@ -45,7 +52,7 @@ Tab completion:
 }
 
 func init() {
-	RestoreCmd.Flags().BoolP("all", "a", false, "Restore all snapshots from backup group")
-	RestoreCmd.Flags().StringP("host", "H", "", "Filter snapshots by hostname")
-	RestoreCmd.Flags().StringP("user", "U", "", "Filter snapshots by username")
+	RestoreCmd.Flags().BoolP("all", "a", false, "Restore the latest snapshot of each source in a backup group")
+	RestoreCmd.Flags().StringP("host", "H", "", "With --all: only restore snapshots from this hostname. Otherwise: tab-complete its snapshot IDs")
+	RestoreCmd.Flags().StringP("user", "U", "", "With --all: only restore snapshots from this username. Otherwise: tab-complete its snapshot IDs")
 }

@@ -138,6 +138,19 @@ fn a_hidden_bar_sinks_only_once_it_has_faded() {
 }
 
 #[test]
+fn a_sunk_bar_rises_for_popups_before_they_are_drawn() {
+    let mut stage = stage();
+    stage.fullscreen = true;
+    assert!(stage.sunk());
+    stage.mode = Mode::Open(Panel::Popups);
+    assert!(stage.hidden());
+    assert!(stage.pieces.is_empty());
+    assert!(!stage.sunk());
+    stage.mode = Mode::Collapsed;
+    assert!(stage.sunk());
+}
+
+#[test]
 fn a_panel_closing_over_a_fullscreen_window_folds_instead_of_fading() {
     let mut stage = stage();
     stage.fullscreen = true;

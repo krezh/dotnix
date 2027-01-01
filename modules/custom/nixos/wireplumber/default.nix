@@ -74,13 +74,9 @@
           deviceHideNodes = hideNodesByDevice.${device} or [ ];
           deviceRenameModules = renameModulesByDevice.${device} or [ ];
           configName = "${toString settings.priority}-${device}-config";
-          deviceCardRule =
-            if settings.deviceProps != { } then
-              [
-                (mkRule (mkMatch { "device.name" = "alsa_card.${device}"; }) (mkUpdateProps settings.deviceProps))
-              ]
-            else
-              [ ];
+          deviceCardRule = lib.optionals (settings.deviceProps != { }) [
+            (mkRule (mkMatch { "device.name" = "alsa_card.${device}"; }) (mkUpdateProps settings.deviceProps))
+          ];
           hideRules = mkHideRules deviceHideNodes;
           renameRules = mkRenameRules deviceRenameModules;
         in

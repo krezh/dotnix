@@ -1,5 +1,5 @@
 use super::super::notification::{Expire, Notification};
-use super::{State, Tooltip, missed_tip};
+use super::{State, apps, tip};
 #[test]
 fn group_by_app_only_when_visible() {
     let note = Notification {
@@ -22,15 +22,14 @@ fn group_by_app_only_when_visible() {
         missed: std::sync::Arc::new(vec![note; 2]),
         ..State::default()
     };
-    let Tooltip::Details { rows, .. } = missed_tip(&state, "Two".into()) else {
-        panic!()
-    };
+    let rows = apps(&state);
     assert_eq!(rows.len(), 1);
-    assert_eq!(&*rows[0].time, "2");
-    assert_eq!(&*rows[0].title, "Mail");
+    assert_eq!((rows[0].label(), rows[0].value()), ("Mail", "2 missed"));
     for (private, locked) in [(true, false), (false, true)] {
         state.private = private;
         state.locked = locked;
-        assert_eq!(missed_tip(&state, "Two".into()), Tooltip::text("Two"));
+        let tooltip = tip(&state, None);
+        assert!(tooltip.groups()[0].rows().is_empty());
+        assert_eq!(tooltip.groups()[0].pills()[0].text, "2 missed");
     }
 }

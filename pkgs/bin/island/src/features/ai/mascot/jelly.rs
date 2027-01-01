@@ -285,11 +285,12 @@ pub(in crate::features::ai) fn lead(
     let pose = view.pose()?;
     let settings = ai.settings.get();
     Some(HeaderLead {
-        mark: body::mark(pose),
+        mark: Some(body::mark(pose)),
         size: LARGE,
         overline: overline(&settings.sources).into(),
         after: Vec::new(),
         title: title(&settings.sources, state, view.tab).into(),
+        detail: Default::default(),
         title_size: None,
         title_color: None,
         on_click: Some(p.on_local::<Ai>(|_, view| view.poke())),

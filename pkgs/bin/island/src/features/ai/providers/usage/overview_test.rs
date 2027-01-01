@@ -14,6 +14,7 @@ use crate::{
         view::{Account, Tab, View},
     },
     theme::{GREEN, OVERLAY1, OVERLAY2, RED},
+    tooltip::Tooltip,
 };
 
 fn grant(clears: &[&str], expires_at: Option<i64>) -> Grant {
@@ -261,7 +262,7 @@ fn horizon_packs_non_overlapping_outages_onto_one_lane_and_omits_idle_fleets() {
 fn overlapping_outages_cap_swimlane_height_at_two_while_counting_all() {
     let span = |key: &'static str, from: f32, to: f32| Span {
         label: key.into(),
-        tooltip: key.into(),
+        tooltip: Tooltip::named(key),
         from,
         to,
         color: RED,

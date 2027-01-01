@@ -167,6 +167,8 @@ impl Blocks<'_, '_> {
     }
 
     pub(super) fn views_header(&mut self, views: Views) -> Node {
+        // With nothing between its ends, what it is about takes all the room the buttons leave.
+        let ends = views.tabs.is_empty() && views.status.is_none();
         let tabs = if views.tabs.is_empty() {
             div()
         } else {
@@ -229,7 +231,18 @@ impl Blocks<'_, '_> {
             (status, pick) => status.or(pick),
         };
         let icons = icon_strip(views.icons);
-        header_row_with(tabs, true, lead, pick, views.buttons, icons)
+        if ends {
+            header_row_with(
+                lead.unwrap_or_else(div),
+                false,
+                None,
+                pick,
+                views.buttons,
+                icons,
+            )
+        } else {
+            header_row_with(tabs, true, lead, pick, views.buttons, icons)
+        }
     }
 
     /// A field as wide as this, unless it collapses.
@@ -323,7 +336,7 @@ pub(super) fn tabs(
                 .color(tint)
                 .when(picked, Node::unlit);
             match tab.glyph {
-                Some(path) => node.child(glyph(path, 18.0, tint)).tip(tab.label),
+                Some(path) => node.child(glyph(path, 18.0, tint)).tip_name(tab.label),
                 None => node.child(text(tab.label).nowrap()),
             }
             .on_click(Rc::new(move |ui| select(index, ui)))

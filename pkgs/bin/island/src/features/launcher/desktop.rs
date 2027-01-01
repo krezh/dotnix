@@ -89,7 +89,6 @@ pub(super) fn load(dirs: &[PathBuf]) -> Vec<App> {
 pub(super) fn launch(app: &App, settings: &Settings) -> Option<Launch> {
     let mut argv = launch::parse_exec(&app.exec, &app.name)?;
     if app.terminal {
-        settings.check().ok()?;
         argv.splice(0..0, settings.terminal.iter().cloned());
     }
     Some(Launch {

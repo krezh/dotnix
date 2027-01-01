@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::build::Target;
 use crate::build::present::{
-    Status, Step, StepProgress, StepState, WarningsCard, step_tip, switch_name, warnings_card,
+    Status, Step, StepProgress, StepState, WarningsCard, step_run, switch_name, warnings_card,
 };
 use crate::protocol::ActivationMode;
 use crate::report::config_diff::{ConfigChange, ConfigContent};
@@ -53,7 +53,8 @@ pub struct ChangeRow {
     pub change: Vec<(String, Ink)>,
     /// A file's path, cut short in its middle rather than its end.
     pub path: bool,
-    pub opens: Option<(Opens, &'static str, String)>,
+    /// What it opens, what its link says, and what that shows.
+    pub opens: Option<(Opens, &'static str, &'static str)>,
 }
 
 pub struct ChangeGroup {
@@ -169,7 +170,7 @@ fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
             detail: detail.to_owned(),
             progress: StepProgress::Empty,
             warnings: 0,
-            tip: None,
+            run: None,
             action: None,
             selected: false,
         };
@@ -224,7 +225,7 @@ fn switch_step(review: &Review, now: Instant, units: &dyn Units) -> Step {
         state,
         time: units.elapsed(took),
         left: String::new(),
-        tip: Some(step_tip(name, activation.started, to, now, &detail, units)),
+        run: Some(step_run(activation.started, to, now, &detail, units)),
         detail,
         progress,
         warnings: 0,
@@ -505,13 +506,11 @@ impl Entry<'_> {
                     version_plain,
                     change: vec![(size, ink)],
                     path: false,
-                    opens: has_changelog(change).then(|| {
-                        (
-                            Opens::Changelog(*index),
-                            "Changelog ›",
-                            format!("Release notes for {}", change.name),
-                        )
-                    }),
+                    opens: has_changelog(change).then_some((
+                        Opens::Changelog(*index),
+                        "Changelog ›",
+                        "Release notes",
+                    )),
                 }
             }
             Self::File(index, file) => ChangeRow {
@@ -520,11 +519,7 @@ impl Entry<'_> {
                 version_plain: "config file".to_owned(),
                 change: line_counts(&file.content),
                 path: true,
-                opens: Some((
-                    Opens::Diff(*index),
-                    "Diff ›",
-                    format!("Changes to {}", file.path),
-                )),
+                opens: Some((Opens::Diff(*index), "Diff ›", "Changes")),
             },
         }
     }

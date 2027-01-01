@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     control::{Command, Group, Report, Row, Takes, Value, form},
-    features::{Current, Feature, Feed, parse_settings},
+    features::{Current, Feature, Feed, Reads, reads},
     supervisor,
     sync::lock,
 };
@@ -142,6 +142,8 @@ impl Feature for Session {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<State>) -> Self {
         Self {
             settings: feed.current(),
@@ -153,10 +155,6 @@ impl Feature for Session {
 
     fn reload(&self, settings: Option<&toml::Value>) {
         self.settings.set(settings);
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        parse_settings::<Settings>(settings).map(drop)
     }
 
     fn command(&self, _: &State, args: &[&str]) -> Report {

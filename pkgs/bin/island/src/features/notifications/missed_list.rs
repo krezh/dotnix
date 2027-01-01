@@ -3,14 +3,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{
-    card,
-    notification::Notification,
-    rows::{self, Kept, Kind, Place, Rows},
-};
+use super::{card, notification::Notification};
 use crate::{
     components::{
         measure::Measure,
+        rows::{self, Kept, Kind, Place, Rows},
         stack::{self, PEEKS},
     },
     spring::Spring,
@@ -87,6 +84,8 @@ impl Kind for Groups {
     type Key = Key;
     type Place = Stacked;
     type Extra = Folded;
+
+    const WIDTH: f32 = card::LIST_W;
 
     /// About five cards.
     const MAX_VISIBLE_H: f32 = 600.0;

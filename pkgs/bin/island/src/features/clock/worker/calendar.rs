@@ -69,7 +69,7 @@ impl<'a> Worker<'a> {
             let key = format!("config:{}", calendar.name.trim());
             let choice = choices.get(&key).cloned().unwrap_or_default();
             let color = Setting::of(
-                calendar.color.as_deref().map(name_of),
+                calendar.color.map(|color| color.0),
                 choice.color.as_deref().map(name_of),
                 || palette::nth(index),
             );
@@ -88,8 +88,7 @@ impl<'a> Worker<'a> {
                 Duration::from_secs(
                     calendar
                         .sync_seconds
-                        .unwrap_or_else(|| settings.sync_seconds())
-                        .max(super::super::settings::LEAST_SYNC_SECONDS),
+                        .unwrap_or_else(|| settings.sync_seconds()),
                 ),
             );
             each.login = calendar.login();

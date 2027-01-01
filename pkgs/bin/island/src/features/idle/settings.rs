@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::step::Step;
-use crate::config::number;
+use crate::limits::at_least;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -18,7 +18,7 @@ pub struct Settings {
     pub screens_off: u32,
     pub suspend: u32,
     /// Seconds after the idle lock in which any key or movement still takes it back.
-    #[serde(deserialize_with = "number")]
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
     pub grace: f32,
 }
 

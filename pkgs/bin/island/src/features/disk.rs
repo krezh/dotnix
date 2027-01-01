@@ -10,23 +10,42 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use tracing::{debug, info};
 
-use super::{
-    Current, Feature, Feed, GlyphSpec, Refreshed, Surface, Wake, WidgetCx, parse_settings,
-};
+use super::{Current, Feature, Feed, GlyphSpec, Reads, Refreshed, Surface, Wake, WidgetCx, reads};
 use crate::{
     bar_widget::{BarWidget, Emphasis, Part},
-    config,
     features::system::System,
+    limits::at_least,
     sync::lock,
     sys,
     theme::CRITICAL,
+    tooltip::{Row, Tooltip},
     units,
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
 const GIB: f64 = (1u64 << 30) as f64;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Settings {
+    /// Mount points watched for free space; empty watches every mounted disk except `/boot`.
+    paths: Vec<String>,
+    /// Below this much free space, in GiB, a droplet says so.
+    #[serde(deserialize_with = "at_least::<0, _, _>")]
+    low_gib: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            low_gib: 10.0,
+        }
+    }
+}
 
 /// The disk with the least free space, while it has less than enough.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -93,7 +112,7 @@ fn free_space(paths: &[String]) -> Vec<(String, u64)> {
 pub struct Disk {
     refresh: Sender<Wake>,
     snooze: Arc<Mutex<Snooze>>,
-    settings: Current<config::Disk>,
+    settings: Current<Settings>,
 }
 
 impl Disk {
@@ -114,8 +133,10 @@ impl Feature for Disk {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<Refreshed<Option<Low>>>) -> Self {
-        let settings: Current<config::Disk> = feed.current();
+        let settings: Current<Settings> = feed.current();
         let latest = settings.clone();
         let (refresh, requests) = mpsc::channel();
         let snooze = Arc::new(Mutex::new(Snooze::default()));
@@ -146,10 +167,6 @@ impl Feature for Disk {
         self.settings.set(settings);
         let _ = self.refresh.send(Wake::Retimed);
     }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        parse_settings::<config::Disk>(settings).map(drop)
-    }
 }
 
 impl Surface for Disk {
@@ -172,7 +189,14 @@ impl Surface for Disk {
         Some(
             w.compact()
                 .color(CRITICAL)
-                .tip(format!("Low disk space · {free} free on {}", low.mount))
+                .tooltip(
+                    Tooltip::fact(
+                        Row::new(low.mount.clone(), CRITICAL, format!("{free} free"))
+                            .tinted()
+                            .pill("Low", CRITICAL),
+                    )
+                    .glyph(w.glyph("disk"), CRITICAL),
+                )
                 .glyph(w.glyph("disk"), CRITICAL)
                 .part(Part::text(free, Emphasis::Label))
                 .on_click(w.toggle(System::panel_handle()))

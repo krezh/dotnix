@@ -1,10 +1,10 @@
 package repo
 
 import (
-	"fmt"
 	"strings"
 
 	"kopia-manager/internal/manager"
+	"kopia-manager/internal/ui"
 
 	"charm.land/log/v2"
 	"github.com/spf13/cobra"
@@ -24,7 +24,7 @@ var PolicyCmd = &cobra.Command{
 			log.Fatal("Failed to get policy", "error", err)
 		}
 
-		fmt.Print(policy)
+		ui.Println(policy)
 	},
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		km := manager.NewKopiaManager()

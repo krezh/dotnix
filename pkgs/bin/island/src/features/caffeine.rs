@@ -6,6 +6,7 @@ use crate::{
     control::{self, Command, Group, Report, Row, SWITCH, Shown, Switch, Takes},
     panel::ActionTile,
     theme::{ACCENT, PEACH},
+    tooltip::Tooltip,
 };
 
 fn row(on: bool) -> Row {
@@ -89,10 +90,15 @@ impl Surface for Caffeine {
     }
 
     fn widget(&self, _: &str, _: &bool, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+        let glyph = w.glyph("caffeine");
         Some(
             w.base()
-                .tip("Keeping the screen awake · Click to turn off")
-                .glyph(w.glyph("caffeine"), ACCENT)
+                .tooltip(
+                    Tooltip::named("Keep awake")
+                        .glyph(glyph, PEACH)
+                        .pill("On", PEACH),
+                )
+                .glyph(glyph, ACCENT)
                 .on_click(w.call(Caffeine::toggle)),
         )
     }

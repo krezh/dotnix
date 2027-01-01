@@ -1,18 +1,34 @@
 package manager
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"kopia-manager/internal/ui"
 )
 
+const mountTimeout = 30 * time.Second
+
+// Full snapshot IDs have 32 hex digits
+var partialSnapshotID = regexp.MustCompile(`^[0-9a-f]{1,31}$`)
+
 // MountManager handles snapshot mount/unmount operations
 type MountManager struct {
 	km *KopiaManager
+}
+
+// MountInfo represents information about an active mount.
+type MountInfo struct {
+	MountPoint string
+	Source     string
+	Type       string
 }
 
 // NewMountManager creates a new MountManager
@@ -22,70 +38,91 @@ func NewMountManager(km *KopiaManager) *MountManager {
 
 // MountSnapshot mounts a snapshot using kopia CLI
 func (mm *MountManager) MountSnapshot(snapshotID, mountPoint string) error {
+	password, err := os.ReadFile(mm.km.PasswordPath)
+	if err != nil {
+		return fmt.Errorf("failed to read password file: %w", err)
+	}
+
+	target, err := mm.resolveMountTarget(snapshotID)
+	if err != nil {
+		return err
+	}
+
 	// Create mount point if it doesn't exist
 	if err := os.MkdirAll(mountPoint, 0755); err != nil {
 		return fmt.Errorf("failed to create mount point: %w", err)
 	}
-
-	// Build kopia mount command
-	args := []string{"mount"}
-
-	if mm.km.ConfigPath != "" {
-		args = append(args, "--config-file", mm.km.ConfigPath)
+	mountPoint, err = filepath.EvalSymlinks(mountPoint)
+	if err != nil {
+		return fmt.Errorf("failed to resolve mount point: %w", err)
 	}
 
-	args = append(args, snapshotID, mountPoint)
-
-	// Set password via environment variable if provided
-	var env []string
-	env = append(env, os.Environ()...)
-	env = append(env, "KOPIA_CHECK_FOR_UPDATES=false")
-
-	if mm.km.PasswordPath != "" {
-		// Read password from file and set as environment variable
-		passwordBytes, err := os.ReadFile(mm.km.PasswordPath)
-		if err == nil {
-			password := strings.TrimSpace(string(passwordBytes))
-			env = append(env, "KOPIA_PASSWORD="+password)
-		}
+	mounted, err := isKopiaMount(mountPoint)
+	if err != nil {
+		return err
 	}
+	if mounted {
+		return fmt.Errorf("a snapshot is already mounted at %s", mountPoint)
+	}
+
+	output, err := os.CreateTemp("", "km-mount-*.log")
+	if err != nil {
+		return fmt.Errorf("failed to create mount log: %w", err)
+	}
+	defer output.Close()
+	defer os.Remove(output.Name())
+
+	cmd := exec.Command("kopia", "mount", "--config-file", mm.km.ConfigPath, target, mountPoint)
+	cmd.Env = append(os.Environ(),
+		"KOPIA_CHECK_FOR_UPDATES=false",
+		"KOPIA_PASSWORD="+strings.TrimSpace(string(password)),
+	)
+	cmd.Stdout = output
+	cmd.Stderr = output
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	ui.Infof("Mounting snapshot %s at %s...", snapshotID, mountPoint)
-	ui.Infof("Command: kopia %s", strings.Join(args, " "))
-	ui.Note("Note: This will start the mount process in the background.")
-	ui.Help("Use 'km unmount' to unmount when done.")
 
-	// Execute kopia mount command with proper process handling
-	cmd := exec.Command("kopia", args...)
-	cmd.Env = env
-
-	// Discard stdout/stderr
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-
-	// Start the mount process in background
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start mount: %w", err)
 	}
 
-	// Wait for the process in a goroutine to reap it when it exits
+	exited := make(chan error, 1)
 	go func() {
-		cmd.Wait()
+		exited <- cmd.Wait()
 	}()
 
-	// Wait for the mount to establish by watching for IN_MOUNT on the mount point.
-	mountErr := mm.waitForMount(mountPoint, 30*time.Second)
-
-	// Try to verify mount status, but don't fail if we can't verify
-	if err := mountErr; err != nil {
-		ui.Warningf("Warning: Could not verify mount status: %v", err)
-		ui.Warningf("The mount process (PID %d) has been started.", cmd.Process.Pid)
-		ui.Help("Check mount status manually with 'mount | grep kopia' or 'mountpoint <path>'")
-	} else {
-		ui.Successf("Successfully mounted snapshot %s at %s", snapshotID, mountPoint)
+	if err := waitForMount(mountPoint, exited, mountTimeout); err != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if details, readErr := os.ReadFile(output.Name()); readErr == nil && len(details) > 0 {
+			return fmt.Errorf("%w\nOutput: %s", err, strings.TrimSpace(string(details)))
+		}
+		return err
 	}
 
+	ui.Successf("Successfully mounted snapshot %s at %s", snapshotID, mountPoint)
+	ui.Helpf("Use 'km unmount %s' to unmount when done.", mountPoint)
 	return nil
+}
+
+// resolveMountTarget expands partial snapshot IDs; full IDs, "all" and object IDs are passed through to kopia
+func (mm *MountManager) resolveMountTarget(snapshotID string) (string, error) {
+	if !partialSnapshotID.MatchString(snapshotID) {
+		return snapshotID, nil
+	}
+
+	ctx := context.Background()
+	r, err := mm.km.openRepository(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer r.Close(ctx)
+
+	snap, err := findSnapshot(ctx, r, snapshotID)
+	if err != nil {
+		return "", err
+	}
+	return string(snap.ID), nil
 }
 
 // UnmountSnapshot unmounts a mounted snapshot
@@ -112,47 +149,66 @@ func (mm *MountManager) UnmountSnapshot(mountPoint string) error {
 	return nil
 }
 
-// waitForMount blocks until the mount point has a filesystem mounted on it or the timeout expires.
-func (mm *MountManager) waitForMount(mountPoint string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-		if mm.checkMountStatus(mountPoint) == nil {
-			return nil
+// waitForMount blocks until kopia has mounted the mount point, the process exits or the timeout expires.
+func waitForMount(mountPoint string, exited <-chan error, timeout time.Duration) error {
+	deadline := time.After(timeout)
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("kopia mount exited before %s was mounted: %v", mountPoint, err)
+		case <-deadline:
+			return fmt.Errorf("%s was not mounted within %s", mountPoint, timeout)
+		case <-ticker.C:
+			mounted, err := isKopiaMount(mountPoint)
+			if err != nil {
+				return err
+			}
+			if mounted {
+				return nil
+			}
 		}
 	}
-	return fmt.Errorf("mount point %s did not become active within %s", mountPoint, timeout)
 }
 
-// checkMountStatus verifies that a mount point is active
-func (mm *MountManager) checkMountStatus(mountPoint string) error {
-	// First try mountpoint command
-	cmd := exec.Command("mountpoint", "-q", mountPoint)
-	if err := cmd.Run(); err == nil {
-		return nil // Mount is active
-	}
-
-	// Fallback: check if mount point has any files (indicating successful mount)
-	entries, err := os.ReadDir(mountPoint)
+func isKopiaMount(mountPoint string) (bool, error) {
+	mounts, err := ListActiveMounts()
 	if err != nil {
-		return fmt.Errorf("cannot read mount point %s: %w", mountPoint, err)
+		return false, err
 	}
-
-	// If directory is not empty, it might be mounted
-	if len(entries) > 0 {
-		return nil
+	for _, mount := range mounts {
+		if mount.MountPoint == mountPoint {
+			return true, nil
+		}
 	}
+	return false, nil
+}
 
-	// Last resort: check mount command output
-	cmd = exec.Command("mount")
-	output, err := cmd.Output()
+// ListActiveMounts returns the active kopia FUSE mounts.
+func ListActiveMounts() ([]MountInfo, error) {
+	data, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
-		return fmt.Errorf("mount point %s verification failed", mountPoint)
+		return nil, fmt.Errorf("failed to read mounts: %w", err)
 	}
+	return parseKopiaMounts(string(data)), nil
+}
 
-	if strings.Contains(string(output), mountPoint) {
-		return nil
+func parseKopiaMounts(data string) []MountInfo {
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+	var mounts []MountInfo
+	for line := range strings.Lines(data) {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[2] != "fuse.kopia" {
+			continue
+		}
+		mounts = append(mounts, MountInfo{
+			MountPoint: unescape.Replace(fields[1]),
+			Source:     unescape.Replace(fields[0]),
+			Type:       fields[2],
+		})
 	}
-
-	return fmt.Errorf("mount point %s is not active", mountPoint)
+	return mounts
 }

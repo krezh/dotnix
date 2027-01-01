@@ -15,9 +15,10 @@ use crate::{
     components::input::{self, Edit},
     control::{self, Command, Group, Report, Row, SWITCH, Shown, Takes},
     features::{
-        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Surface, WidgetCx,
+        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Reads, Surface,
+        WidgetCx,
         osd::{Osd, shown_popup as osd_popup},
-        parse_settings,
+        reads,
     },
     key::Key,
     panel::PanelView,
@@ -50,12 +51,10 @@ impl Feature for Network {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<State>) -> Self {
         Network::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        parse_settings::<Settings>(settings).map(drop)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

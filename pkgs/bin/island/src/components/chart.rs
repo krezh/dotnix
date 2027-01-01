@@ -1,11 +1,11 @@
 //! A history drawn as smooth lines, such as CPU use over the last minute.
 
-use std::{
-    fmt::Write,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
-use crate::panel::SharedString;
+use crate::{
+    panel::SharedString,
+    tooltip::{Row, Tooltip},
+};
 
 /// How often a history charted here gets a new sample. Whatever keeps a history samples at this
 /// pace unless it has reason for its own, and then charts it with its own phase.
@@ -57,17 +57,17 @@ fn sample(values: &[f32], slots: usize, phase: f32, fraction: f32) -> Option<f32
     values.get(index).copied()
 }
 
-pub fn text(series: &[Series], slots: usize, phase: f32, fraction: f32) -> String {
-    let mut text = String::new();
-    for series in series {
-        if let Some(value) = sample(&series.values, slots, phase, fraction) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            let _ = write!(text, "{}: {}", series.label, (series.format)(value));
-        }
-    }
-    text
+/// What each line says at `fraction` across; nothing where there is no history yet.
+pub fn reading(series: &[Series], slots: usize, phase: f32, fraction: f32) -> Option<Tooltip> {
+    let rows: Vec<Row> = series
+        .iter()
+        .filter_map(|series| {
+            let value = sample(&series.values, slots, phase, fraction)?;
+            let words = (series.format)(value);
+            Some(Row::new(series.label.clone(), series.color, words).tinted())
+        })
+        .collect();
+    (!rows.is_empty()).then(|| Tooltip::reading(rows))
 }
 
 /// Points scrolling in from the right, and how many of them are real history rather than the

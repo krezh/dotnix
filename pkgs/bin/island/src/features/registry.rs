@@ -8,7 +8,7 @@ use crate::{cli::Client, control::Command};
 
 use super::{
     Arrivals, Feature, Features, GlyphSpec, Surface, ai, audio, bluetooth, brightness, caffeine,
-    clipboard, clock, controller, disk, feature::widgets_of, gotify, headset, idle,
+    clipboard, clock, controller, disk, downloads, feature::widgets_of, gotify, headset, idle,
     instance::start_one, keybinds, launcher, media, molt, network, notifications, power, reminders,
     session, switcher, system, tray, which_key, workspaces, zowie,
 };
@@ -62,7 +62,7 @@ macro_rules! features {
         pub fn check_settings(section: &str, settings: &toml::Value) -> Result<(), String> {
             $(
                 if <$feature as Feature>::NAME == section {
-                    return <$feature as Feature>::check_settings(settings).map_err(|error| format!("[features.{section}]: {error}"));
+                    return <$feature as Feature>::SETTINGS(settings).map_err(|error| format!("[features.{section}]: {error}"));
                 }
             )*
             Err(format!("unknown section [features.{section}]"))
@@ -213,6 +213,7 @@ features![
     caffeine::Caffeine,
     idle::Idle,
     molt::Molt,
+    downloads::Downloads,
     ai::Ai,
     headset::Headset,
     zowie::Zowie,

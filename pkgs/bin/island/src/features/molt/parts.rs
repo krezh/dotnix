@@ -81,15 +81,17 @@ pub(super) fn lead(
     title: impl Into<SharedString>,
 ) -> HeaderLead {
     HeaderLead {
-        mark: p
-            .glyph(glyph)
-            .map_or(Mark::Letter(letter.into(), tint), |path| {
-                Mark::Glyph(path, tint)
-            }),
+        mark: Some(
+            p.glyph(glyph)
+                .map_or(Mark::Letter(letter.into(), tint), |path| {
+                    Mark::Glyph(path, tint)
+                }),
+        ),
         size: LEAD,
         overline: overline.into(),
         after: Vec::new(),
         title: title.into(),
+        detail: SharedString::default(),
         title_size: None,
         title_color: None,
         on_click: None,

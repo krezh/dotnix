@@ -26,6 +26,7 @@ use crate::{
         Table, TableRow, Text, TextStyle, Tone, Trail, Views, Width,
     },
     theme::{CRITICAL, GREEN, MAUVE, OVERLAY2, SUBTEXT1, YELLOW},
+    tooltip::{Row, Tooltip},
     ui::{HEADING_SIZE, TITLE_SIZE},
 };
 
@@ -96,7 +97,7 @@ fn steps(steps: &[(String, String)]) -> Block {
                         Cell::mono(format!("· {step}"), OVERLAY2),
                         Cell::text(at.clone(), OVERLAY2),
                     ],
-                    Some(step.clone().into()),
+                    Some(Tooltip::fact(Row::new(at.clone(), MAUVE, step.clone()))),
                 )
             })
             .collect(),

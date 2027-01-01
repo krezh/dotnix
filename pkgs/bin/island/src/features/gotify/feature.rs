@@ -4,12 +4,12 @@
 use super::{
     commands,
     runtime::{self, Gotify},
-    settings,
+    settings::Settings,
     state::State,
 };
 use crate::{
     control::{Command, Report, Row},
-    features::{Feature, Feed, GlyphSpec, Surface},
+    features::{Feature, Feed, GlyphSpec, Reads, Surface, parse_settings},
 };
 
 impl Feature for Gotify {
@@ -21,12 +21,10 @@ impl Feature for Gotify {
 
     type Event = ();
 
+    const SETTINGS: Reads = |section| parse_settings::<Settings>(section)?.check();
+
     fn start(feed: Feed<State>) -> Self {
         runtime::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

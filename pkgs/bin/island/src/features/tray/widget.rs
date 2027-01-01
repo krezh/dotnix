@@ -13,7 +13,9 @@ use crate::{
     features::WidgetCx,
     menu::{Fetch, MenuIcon},
     panel::Ui,
-    theme::PEACH,
+    theme::{BLUE, PEACH},
+    tooltip::{Row, Tooltip},
+    units::plural,
 };
 
 /// The line under an icon that wants attention.
@@ -57,7 +59,7 @@ impl Tray {
                     .clip()
                     .opacity(presence);
                 if !item.title.is_empty() {
-                    widget = widget.tip(item.title.clone());
+                    widget = widget.tooltip(Tooltip::named(item.title.clone()));
                 }
                 // Folding away, its icon is carried into the fold rather than shrinking with
                 // its place.
@@ -139,7 +141,11 @@ impl Tray {
             .padding(half * fold)
             .clip()
             .opacity(fold)
-            .tip(format!("{} more in the tray", folded.len()))
+            .tooltip(Tooltip::fact(Row::new(
+                "Tray",
+                BLUE,
+                plural(folded.len(), "more app", "more apps"),
+            )))
             .part(Part::Peek {
                 pictures,
                 swell: 1.0 + SWELL * bump,

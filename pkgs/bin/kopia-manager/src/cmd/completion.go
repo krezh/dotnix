@@ -44,26 +44,9 @@ PS> km completion powershell | Out-String | Invoke-Expression
 	},
 }
 
-func getAvailableBackupNames() []string {
-	km := manager.NewKopiaManager()
-	return util.GetAvailableBackupNames(km, "", "")
-}
-
 func getAvailableSnapshotIDs() []string {
 	km := manager.NewKopiaManager()
 	return util.GetAvailableSnapshotIDs(km, "", "")
-}
-
-func getAvailableBackupGroups() []string {
-	km := manager.NewKopiaManager()
-	return util.GetAvailableBackupGroups(km, "", "")
-}
-
-func getAvailableBackupNamesWithFlags(cmd *cobra.Command) []string {
-	km := manager.NewKopiaManager()
-	host, _ := cmd.Flags().GetString("host")
-	user, _ := cmd.Flags().GetString("user")
-	return util.GetAvailableBackupNames(km, host, user)
 }
 
 func getAvailableSnapshotIDsWithFlags(cmd *cobra.Command) []string {

@@ -1,7 +1,9 @@
 //! The colors a country's holidays can take: the palette's, and red, which here means a day off
 //! as it does on a paper calendar.
 
-use crate::{palette, theme::RED};
+use serde::{Deserialize, Deserializer};
+
+use crate::{limits::read_as, palette, theme::RED};
 
 pub const NAMES: [&str; 13] = [
     "peach", "red", "sapphire", "green", "pink", "teal", "yellow", "mauve", "lavender", "flamingo",
@@ -9,6 +11,20 @@ pub const NAMES: [&str; 13] = [
 ];
 
 const OWN: &str = "red";
+
+/// One of [`NAMES`], as a setting holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name(pub &'static str);
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read_as(deserializer, |name| {
+            named(name)
+                .map(Self)
+                .ok_or_else(|| format!("no color {name:?}; pick one of {}", NAMES.join(", ")))
+        })
+    }
+}
 
 pub fn color(name: &str) -> Option<u32> {
     if name.trim().eq_ignore_ascii_case(OWN) {

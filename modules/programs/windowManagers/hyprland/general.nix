@@ -68,7 +68,7 @@
             };
 
             decoration = {
-              rounding = config.var.rounding;
+              inherit (config.var) rounding;
               rounding_power = 4;
               wobble.enabled = true;
               blur = {

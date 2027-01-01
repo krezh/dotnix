@@ -10,15 +10,19 @@ use crate::{
     components::segments,
     features::{Surface, WidgetCx},
     theme::{BLUE, CRITICAL, MAUVE, OVERLAY2, TEXT},
-    tooltip::{AgendaRow, Tooltip},
+    tooltip::{Row, Tooltip},
 };
+use std::path::Path;
 
 /// One scroll notch or `up`/`down` step.
 pub const STEP: f32 = 0.05;
 
-fn tip(state: &AudioState) -> Tooltip {
+fn tip<'a>(state: &AudioState, glyph: impl Fn(&str) -> Option<&'a Path>) -> Tooltip {
+    let tip = Tooltip::named("Sound");
     if !state.connected {
-        return Tooltip::text("No sound server");
+        return tip
+            .glyph(glyph("volume-muted"), CRITICAL)
+            .pill("No sound server", CRITICAL);
     }
     let rows = [
         (Target::Output, "Output", BLUE),
@@ -27,18 +31,17 @@ fn tip(state: &AudioState) -> Tooltip {
     .into_iter()
     .filter_map(|(target, label, color)| {
         let device = state.default_device(target)?;
-        let level = if device.muted {
-            "Muted".to_owned()
+        let row = Row::new(label, color, device.description.clone());
+        Some(if device.muted {
+            row.figure("Muted", OVERLAY2)
         } else {
-            format!("{}%", (device.volume * 100.0).round() as i32)
-        };
-        Some(AgendaRow::new(label, device.description.clone(), color).tagged(level))
-    })
-    .collect();
-    Tooltip::Details {
-        heading: "Sound".into(),
-        rows,
-    }
+            row.figure(
+                format!("{}%", (device.volume * 100.0).round() as i32),
+                color,
+            )
+        })
+    });
+    tip.glyph(glyph("tab-audio"), BLUE).rows(rows)
 }
 
 impl Audio {
@@ -80,7 +83,7 @@ pub fn widget(state: &AudioState, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
         .on_click(w.toggle(Audio::panel_handle()))
         .on_right(w.call(|audio: &Audio| audio.send(Request::ToggleMute(Target::Output))))
         .on_scroll(w.on_scroll(Audio::scroll));
-    Some(widget.tooltip(tip(state)))
+    Some(widget.tooltip(tip(state, |key| w.glyph(key))))
 }
 
 #[cfg(test)]

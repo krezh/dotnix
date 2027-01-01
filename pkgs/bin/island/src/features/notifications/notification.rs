@@ -25,6 +25,8 @@ pub struct Action {
     pub icon: Option<PathBuf>,
     /// A panel, by name, and its view, that it opens, for one a feature posted.
     pub opens: Option<(String, String)>,
+    /// Lit, as the one most likely wanted.
+    pub main: bool,
 }
 
 #[derive(Clone, Debug)]

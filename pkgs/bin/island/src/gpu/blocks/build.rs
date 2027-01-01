@@ -40,8 +40,6 @@ use crate::{
 const ROWS_GAP: f32 = 2.0;
 /// Between one of [`Block::Staggered`]'s blocks starting to rise and the next.
 const STAGGER: std::time::Duration = std::time::Duration::from_millis(60);
-/// How thick a [`Block::Bar`] is.
-const PROGRESS_H: f32 = 8.0;
 const SWITCH_GAP: f32 = 8.0;
 const SWITCHES_PER_ROW: usize = 4;
 const PASSING_GAP: f32 = 96.0;
@@ -133,6 +131,12 @@ impl Blocks<'_, '_> {
             .iter()
             .rposition(|block| matches!(block, Block::Input(_)));
         let foot = foot_at.map_or_else(Vec::new, |at| blocks.split_off(at));
+        // A panel that is all foot has nothing to stand apart from.
+        let foot_gap = if blocks.is_empty() && passing.is_none() {
+            0.0
+        } else {
+            BLOCK_GAP
+        };
         let foot = self.all(foot, "foot");
         let views = matches!(blocks.first(), Some(Block::Views(_)))
             .then(|| self.block(blocks.remove(0), "page-views"));
@@ -287,7 +291,7 @@ impl Blocks<'_, '_> {
             .child(body)
             .when(!foot.is_empty(), |panel| {
                 panel
-                    .child(div().h(BLOCK_GAP).flex_none())
+                    .child(div().h(foot_gap).flex_none())
                     .child(div().flex_none().col().gap(BLOCK_GAP).children(foot))
             })
     }
@@ -378,7 +382,7 @@ impl Blocks<'_, '_> {
                 .flex_none()
                 .h(1.0)
                 .bg(tinted(SURFACE1, CARD_BORDER_ALPHA), 0.0),
-            Block::Bar(parts) => records::parts_bar(parts, PROGRESS_H),
+            Block::Bar(height, parts) => records::parts_bar(parts, height),
             Block::Chips(chips) => div().wrap().gap(6.0).children(chips.into_iter().map(chip)),
             Block::Divided(blocks) => {
                 let rule = tinted(SURFACE1, CARD_BORDER_ALPHA);

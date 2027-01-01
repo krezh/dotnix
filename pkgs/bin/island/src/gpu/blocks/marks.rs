@@ -241,7 +241,7 @@ pub(super) fn keycaps(keys: Keys, large: bool) -> Node {
             match cap {
                 Keycap::Held(words) => raised.color(SUBTEXT1).child(text(words).nowrap()),
                 Keycap::Key(words) => raised.color(TEXT).child(text(words).nowrap()),
-                Keycap::Glyph(path, tip) => raised.child(glyph(path, mark, TEXT)).tip(tip),
+                Keycap::Glyph(path, name) => raised.child(glyph(path, mark, TEXT)).tip_name(name),
                 Keycap::Labelled(path, words) => raised
                     .color(TEXT)
                     .child(glyph(path, mark, TEXT))

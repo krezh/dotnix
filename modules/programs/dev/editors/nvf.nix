@@ -1,6 +1,26 @@
 { inputs, ... }:
 {
-  flake.modules.homeManager.editors.imports = [ inputs.nvf.homeModules.default ];
+  flake.modules.homeManager.editors.imports = [
+    inputs.nvf.homeModules.default
+    (
+      { lib, pkgs, ... }:
+      {
+        programs.nvf.settings.vim.lsp.servers.nib = {
+          cmd = [
+            (lib.getExe inputs.nib.packages.${pkgs.stdenv.hostPlatform.system}.default)
+            "lsp"
+          ];
+          filetypes = [ "nix" ];
+          root_markers = [
+            ".nib.toml"
+            ".nib"
+            "flake.nix"
+            ".git"
+          ];
+        };
+      }
+    )
+  ];
 
   flake.modules.homeManager.editors.programs.nvf = {
     enable = true;

@@ -11,12 +11,12 @@ use molt_core::{
 use super::{format::IslandUnits, runtime::Molt, state::Updates};
 use crate::{
     bar_widget::{BarWidget, Part},
-    drawing::{Drawing, Shape},
+    drawing::{Drawing, Shape, arc},
     features::{Surface, WidgetCx},
     math::color,
-    theme::{ACCENT, CRITICAL, GREEN, SUBTEXT1, SURFACE1},
+    theme::{ACCENT, CRITICAL, GREEN, PEACH, SUBTEXT1, SURFACE1},
     time,
-    tooltip::{AgendaRow, Tooltip},
+    tooltip::{Row, Tooltip},
     units,
 };
 
@@ -79,22 +79,6 @@ const RING: f32 = 20.0;
 const RING_W: f32 = 3.0;
 /// Between two steps' arcs, along the ring.
 const RING_GAP: f32 = 2.5;
-/// Points along a whole turn of an arc.
-const TURN_POINTS: f32 = 48.0;
-
-/// An arc round the ring's middle from `from` to `to`, in turns clockwise from the top.
-fn arc(from: f32, to: f32) -> Vec<(f32, f32)> {
-    let middle = RING / 2.0;
-    let radius = (RING - RING_W) / 2.0;
-    let points = ((to - from) * TURN_POINTS).ceil().max(1.0) as usize;
-    (0..=points)
-        .map(|point| {
-            let turn = from + (to - from) * point as f32 / points as f32;
-            let angle = 2.0 * PI * turn - PI / 2.0;
-            (middle + radius * angle.cos(), middle + radius * angle.sin())
-        })
-        .collect()
-}
 
 /// The strip wound into a ring, to rest as over a fullscreen window: an arc each, green when
 /// reached, red where it failed, and the one under way filling.
@@ -115,14 +99,14 @@ fn ring(steps: &[(StepState, f32)]) -> Drawing {
         };
         if share < 1.0 {
             shapes.push(Shape::Stroke {
-                points: arc(from, from + span),
+                points: arc(RING, RING_W, from, from + span),
                 width: RING_W,
                 color: color(SURFACE1),
             });
         }
         if share > 0.0 {
             shapes.push(Shape::Stroke {
-                points: arc(from, from + span * share),
+                points: arc(RING, RING_W, from, from + span * share),
                 width: RING_W,
                 color: color(tint),
             });
@@ -153,71 +137,81 @@ fn mini(state: &Updates, now: Instant) -> Option<build_present::Mini> {
 }
 
 fn build_tip(shown: &build_present::Mini) -> Tooltip {
+    let color = if shown.failed {
+        CRITICAL
+    } else if shown.ready {
+        GREEN
+    } else {
+        ACCENT
+    };
+    let took = units::running(shown.elapsed.as_secs());
+    let row = if shown.note.is_empty() {
+        Row::new(shown.step, color, took)
+    } else {
+        Row::new(shown.step, color, shown.note.clone()).figure(took, color)
+    };
+    let tip = Tooltip::named(shown.title.clone()).row(row);
     let current = shown
         .steps
         .iter()
         .position(|(state, _)| matches!(state, StepState::Now | StepState::Failed));
-    let tag = current.map(|index| format!("{} of {}", index + 1, shown.steps.len()).into());
-    Tooltip::Agenda {
-        heading: shown.title.clone().into(),
-        rows: vec![AgendaRow {
-            time: units::running(shown.elapsed.as_secs()).into(),
-            color: if shown.failed {
-                CRITICAL
-            } else if shown.ready {
-                GREEN
-            } else {
-                ACCENT
-            },
-            title: shown.step.into(),
-            tag,
-            detail: (!shown.note.is_empty()).then(|| shown.note.clone().into()),
-        }],
+    match current {
+        Some(index) => tip.pill(format!("{} of {}", index + 1, shown.steps.len()), color),
+        None => tip,
     }
 }
 
+/// Ready pull requests, and apart from them the newest changes to come.
 fn updates_tip(state: &Updates) -> Tooltip {
     if let Some(error) = &state.error {
-        return Tooltip::text(format!("cannot check for updates: {error}"));
+        return Tooltip::fact(
+            Row::new("Molt", CRITICAL, error.clone()).pill("Cannot check", CRITICAL),
+        );
     }
+    let mut tip = Tooltip::named("Molt");
     let Some(report) = &state.report else {
-        return Tooltip::text(if state.checking {
-            "Checking for updates…"
+        return if state.checking {
+            tip.pill("Checking…", ACCENT)
         } else {
-            "Molt"
-        });
+            tip
+        };
     };
+    let (ready, incoming) = (state.ready(), state.incoming());
+    if ready > 0 {
+        tip = tip.pill(format!("{ready} ready"), GREEN);
+    }
+    if incoming > 0 {
+        tip = tip.pill(format!("{incoming} incoming"), ACCENT);
+    }
+    if ready == 0 && incoming == 0 {
+        tip = tip.pill("Up to date", GREEN);
+    }
     let now = time::now();
-    let ready = report
+    let prs = report
         .watchlist
         .iter()
         .flat_map(|list| &list.prs)
         .filter(|pr| pr.ready)
         .take(2)
-        .map(|pr| AgendaRow {
-            time: format!("#{}", pr.pr_number).into(),
-            color: GREEN,
-            title: pr.title.clone().into(),
-            tag: Some("ready".into()),
-            detail: Some(pr.repo.clone().into()),
+        .map(|pr| {
+            let repo = pr.repo.rsplit('/').next().unwrap_or_default();
+            Row::new(format!("#{}", pr.pr_number), GREEN, pr.title.clone())
+                .figure(repo.to_owned(), GREEN)
         });
-    let commits = report.commits.iter().take(3).map(|commit| AgendaRow {
-        time: units::ago(now.saturating_sub(commit.time)).into(),
-        color: ACCENT,
-        title: commit.summary.clone().into(),
-        tag: None,
-        detail: None,
+    let commits = report.commits.iter().take(3).map(|commit| {
+        Row::new(
+            units::ago(now.saturating_sub(commit.time)),
+            ACCENT,
+            commit.summary.clone(),
+        )
     });
-    Tooltip::Agenda {
-        heading: state.summary().into(),
-        rows: ready.chain(commits).collect(),
-    }
+    tip.rows(prs).apart(commits)
 }
 
 /// The steps in small, saying in its tooltip what they are at.
 fn droplet(shown: build_present::Mini, w: &WidgetCx<'_>) -> BarWidget {
     w.compact()
-        .tooltip(build_tip(&shown))
+        .tooltip(build_tip(&shown).glyph(w.glyph("molt"), PEACH))
         .part(Part::Drawing(strip(&shown.steps)))
         .rests_as(Part::Drawing(ring(&shown.steps)))
         .says(reached(&shown.steps))
@@ -244,7 +238,14 @@ pub(super) fn widget(state: &Updates, w: &WidgetCx<'_>) -> Option<BarWidget> {
     Some(
         w.compact()
             .color(color)
-            .tooltip(updates_tip(state))
+            .tooltip(updates_tip(state).glyph(
+                w.glyph("molt"),
+                if state.error.is_some() {
+                    CRITICAL
+                } else {
+                    PEACH
+                },
+            ))
             .glyph(w.glyph("molt"), color)
             .part(Part::count(text))
             .part(Part::Busy(state.refreshing))

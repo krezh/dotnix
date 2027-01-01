@@ -36,6 +36,9 @@ pub enum Look {
     /// As plain, closer round what it holds, such as one of a list's rows, this far in from its
     /// sides.
     Row { pad: f32 },
+    /// A card at rest for one of a list's rows that holds more than a line, this far in from its
+    /// sides, with what it holds centred down it.
+    Card { pad: f32 },
     /// A quiet card holding a group of controls, this far from its edges and apart.
     Group { pad: f32, gap: f32 },
     /// Its own outlined surface, filling the space it is given, such as a message; urgent ones

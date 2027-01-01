@@ -5,11 +5,11 @@ use std::{any::Any, path::PathBuf};
 use super::{
     panel, runtime,
     runtime::Launcher,
-    settings,
+    settings::Settings,
     state::{Apps, Local},
 };
 use crate::{
-    features::{Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Surface},
+    features::{Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Reads, Surface, reads},
     key::Key,
     panel::PanelView,
 };
@@ -21,12 +21,10 @@ impl Feature for Launcher {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<Apps>) -> Self {
         runtime::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

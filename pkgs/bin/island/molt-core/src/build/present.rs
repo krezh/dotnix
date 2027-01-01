@@ -67,8 +67,8 @@ pub struct Step {
     pub progress: StepProgress,
     /// New warnings it raised.
     pub warnings: usize,
-    /// When it ran, and what it did.
-    pub tip: Option<String>,
+    /// When it ran, and what it did; nothing before it starts.
+    pub run: Option<StepRun>,
     pub action: Option<StepAction>,
     /// Its list or log is the one shown.
     pub selected: bool,
@@ -88,7 +88,7 @@ impl Step {
             },
             progress: StepProgress::Empty,
             warnings: 0,
-            tip: None,
+            run: None,
             action: None,
             selected: false,
         }
@@ -129,32 +129,28 @@ fn unix_at(at: Instant, now: Instant) -> i64 {
         .map_or(0, |since| since.as_secs() as i64)
 }
 
-/// `Build · 14:02:41 → 14:05:52` over `3m · 340 built`, or since when it runs.
-pub fn step_tip(
-    name: &str,
+/// When a step ran and what it did, from `14:02:41` to `14:05:52`, or still going.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepRun {
+    pub from: String,
+    pub to: Option<String>,
+    pub took: String,
+    pub summary: String,
+}
+
+pub fn step_run(
     from: Instant,
     to: Option<Instant>,
     now: Instant,
     summary: &str,
     units: &dyn Units,
-) -> String {
-    let start = units.clock(unix_at(from, now));
-    let (span, took) = match to {
-        Some(to) => (
-            format!("{start} → {}", units.clock(unix_at(to, now))),
-            to.saturating_duration_since(from),
-        ),
-        None => (
-            format!("since {start}"),
-            now.saturating_duration_since(from),
-        ),
-    };
-    let mut lines = format!("{name} · {span}\n{}", units.elapsed(took));
-    if !summary.is_empty() {
-        lines.push_str(" · ");
-        lines.push_str(summary);
+) -> StepRun {
+    StepRun {
+        from: units.clock(unix_at(from, now)),
+        to: to.map(|to| units.clock(unix_at(to, now))),
+        took: units.elapsed(to.unwrap_or(now).saturating_duration_since(from)),
+        summary: summary.to_owned(),
     }
-    lines
 }
 
 pub fn left_text(left: Duration, units: &dyn Units) -> String {
@@ -415,7 +411,7 @@ fn evaluate_step(build: &Build, state: StepState, now: Instant, units: &dyn Unit
         detail,
         progress,
         warnings: build.step_warnings[0],
-        tip: Some(step_tip(STEP_NAMES[0], from, to, now, &inputs, units)),
+        run: Some(step_run(from, to, now, &inputs, units)),
         action: (state == StepState::Done)
             .then_some(StepAction::View((!viewed).then_some(BuildPhase::Evaluate))),
         selected: state == StepState::Done && viewed,
@@ -506,8 +502,7 @@ fn build_step(build: &Build, state: StepState, now: Instant, units: &dyn Units) 
         detail,
         progress,
         warnings: build.step_warnings[1],
-        tip: Some(step_tip(
-            STEP_NAMES[1],
+        run: Some(step_run(
             from,
             to,
             now,
@@ -559,7 +554,7 @@ fn compare_step(build: &Build, state: StepState, now: Instant, units: &dyn Units
         state,
         time: units.elapsed(took),
         left: String::new(),
-        tip: Some(step_tip(STEP_NAMES[2], from, to, now, &detail, units)),
+        run: Some(step_run(from, to, now, &detail, units)),
         detail,
         progress,
         warnings: build.step_warnings[2],

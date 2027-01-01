@@ -1,5 +1,5 @@
 use super::super::state::Device;
-use super::{AudioState, Tooltip, tip};
+use super::{AudioState, tip};
 #[test]
 fn microphone_mute_is_independent_of_output_volume() {
     let state = AudioState {
@@ -14,9 +14,11 @@ fn microphone_mute_is_independent_of_output_volume() {
         }],
         ..AudioState::default()
     };
-    let Tooltip::Details { rows, .. } = tip(&state) else {
-        panic!()
-    };
-    assert_eq!(rows[0].tag.as_deref(), Some("42%"));
-    assert_eq!(rows[1].tag.as_deref(), Some("Muted"));
+    let tooltip = tip(&state, |_| None);
+    let ends: Vec<_> = tooltip.groups()[0]
+        .rows()
+        .iter()
+        .filter_map(|row| Some(row.end()?.text()))
+        .collect();
+    assert_eq!(ends, ["42%", "Muted"]);
 }

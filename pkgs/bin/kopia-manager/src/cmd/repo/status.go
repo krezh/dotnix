@@ -1,9 +1,8 @@
 package repo
 
 import (
-	"fmt"
-
 	"kopia-manager/internal/manager"
+	"kopia-manager/internal/ui"
 
 	"charm.land/log/v2"
 	"github.com/spf13/cobra"
@@ -19,6 +18,6 @@ var StatusCmd = &cobra.Command{
 		if err != nil {
 			log.Fatal("Failed to get status", "error", err)
 		}
-		fmt.Print(status)
+		ui.Println(status)
 	},
 }

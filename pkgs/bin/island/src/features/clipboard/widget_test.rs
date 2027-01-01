@@ -22,5 +22,8 @@ fn counts_only_even_for_pinned_text() {
         entries: std::sync::Arc::new(vec![entry]),
         ..State::default()
     };
-    assert_eq!(super::summary(&state), "Clipboard · 1 item · 1 pinned");
+    let tooltip = super::tip(&state, None);
+    let row = &tooltip.groups()[0].rows()[0];
+    assert_eq!((row.label(), row.value()), ("Clipboard", "1 item"));
+    assert_eq!(row.end().map(|figure| figure.text()), Some("1 pinned"));
 }

@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod clock;
 pub mod controller;
 pub mod disk;
+pub mod downloads;
 pub mod gotify;
 pub mod headset;
 pub mod idle;
@@ -43,7 +44,9 @@ mod widget_cx;
 
 pub use battery::Battery;
 pub use current::{Current, settings_of};
-pub use feature::{AnyLocal, Dashboard, Feature, GlyphSpec, IslandInfo, Local, Outcome, Surface};
+pub use feature::{
+    AnyLocal, Dashboard, Feature, GlyphSpec, IslandInfo, Local, Outcome, Reads, Surface, reads,
+};
 pub use feed::{Feed, Refreshed, Wake, parse_settings};
 pub use instance::{AnyFeature, Arrivals, Features};
 pub use islands::{Frontend, Islands};

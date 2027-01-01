@@ -41,8 +41,7 @@ fn unknown_settings_are_refused() {
 }
 
 #[test]
-fn a_negative_grace_is_none() {
+fn a_negative_grace_is_refused() {
     let value = toml::from_str::<toml::Value>("grace = -1").unwrap();
-    let settings: Settings = parse_settings(&value).unwrap();
-    assert_eq!(settings.grace(), Duration::ZERO);
+    assert!(parse_settings::<Settings>(&value).is_err());
 }

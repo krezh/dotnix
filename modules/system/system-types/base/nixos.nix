@@ -45,6 +45,7 @@
             "nix-command"
             "flakes"
             "cgroups"
+            "flake-self-attrs"
           ];
           extra-substituters = [
             "https://xilo.plexuz.xyz/c/admin/main"

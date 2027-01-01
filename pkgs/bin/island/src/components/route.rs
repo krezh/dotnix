@@ -2,7 +2,10 @@
 //! reached, under way, failed, not yet or skipped, with how long it took, what it is doing and
 //! how far it has come, such as a build through its steps.
 
-use crate::panel::{Handler, SharedString};
+use crate::{
+    panel::{Handler, SharedString},
+    tooltip::Tooltip,
+};
 
 /// How tall a step's card is.
 pub const ROUTE_H: f32 = 78.0;
@@ -46,7 +49,7 @@ pub struct Stop {
     pub progress: Progress,
     /// How many warnings it raised, and what pressing their count does.
     pub warnings: Option<(SharedString, Option<Handler>)>,
-    pub tip: Option<SharedString>,
+    pub tip: Option<Tooltip>,
     pub on_click: Option<Handler>,
     /// What it shows is the one on screen.
     pub selected: bool,

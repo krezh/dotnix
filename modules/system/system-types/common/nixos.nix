@@ -90,6 +90,7 @@
         nixos-anywhere
         nix-fast-build
         inputs.go-overlay.packages.${pkgs.stdenv.hostPlatform.system}.govendor
+        inputs.nib.packages.${pkgs.stdenv.hostPlatform.system}.default
         inputs.xilo.packages.${pkgs.stdenv.hostPlatform.system}.default
         nix-eval-jobs
       ];

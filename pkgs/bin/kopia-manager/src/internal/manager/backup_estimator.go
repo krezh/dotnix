@@ -10,7 +10,9 @@ import (
 
 	"charm.land/log/v2"
 	"github.com/kopia/kopia/fs"
+	"github.com/kopia/kopia/fs/ignorefs"
 	"github.com/kopia/kopia/fs/localfs"
+	"github.com/kopia/kopia/repo"
 )
 
 // BackupEstimator handles backup size estimation
@@ -29,12 +31,19 @@ func (be *BackupEstimator) EstimateBackupSize(paths []string, uploadSpeed int) (
 	headers := []string{"Path", "Files", "Size", "Est. Upload", "Est. Time"}
 	var rows [][]string
 
+	r, err := be.km.openRepository(ctx)
+	if err != nil {
+		log.Warn("Ignored files are included in the estimate", "error", err)
+	} else {
+		defer r.Close(ctx)
+	}
+
 	for i, path := range paths {
 		// Create spinner for this path
 		spin := ui.NewSpinner(fmt.Sprintf("Calculating size for path [%d/%d]: %s", i+1, len(paths), ui.ShortenPath(path)))
 		spin.Start()
 
-		totalSize, totalFiles, err := be.calculatePathSize(ctx, path)
+		totalSize, totalFiles, err := be.calculatePathSize(ctx, r, path)
 
 		if err != nil {
 			spin.Fail(fmt.Sprintf("Failed to calculate size for %s", ui.ShortenPath(path)))
@@ -66,11 +75,11 @@ func (be *BackupEstimator) EstimateBackupSize(paths []string, uploadSpeed int) (
 	return ui.RenderTable("Backup Size Estimates", headers, rows), nil
 }
 
-// calculatePathSize recursively calculates the total size and file count for a path
-func (be *BackupEstimator) calculatePathSize(ctx context.Context, path string) (int64, int64, error) {
-	entry, err := localfs.NewEntry(path)
+// calculatePathSize returns the total size and file count of a path, without ignored files unless r is nil
+func (be *BackupEstimator) calculatePathSize(ctx context.Context, r repo.Repository, path string) (int64, int64, error) {
+	entry, err := estimateEntry(ctx, r, path)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to access path: %w", err)
+		return 0, 0, err
 	}
 
 	var totalSize int64
@@ -81,6 +90,21 @@ func (be *BackupEstimator) calculatePathSize(ctx context.Context, path string) (
 	}
 
 	return totalSize, totalFiles, nil
+}
+
+func estimateEntry(ctx context.Context, r repo.Repository, path string) (fs.Entry, error) {
+	if r == nil {
+		return localfs.NewEntry(path)
+	}
+
+	_, policyTree, entry, err := openSource(ctx, r, path)
+	if err != nil {
+		return nil, err
+	}
+	if dir, ok := entry.(fs.Directory); ok {
+		return ignorefs.New(dir, policyTree), nil
+	}
+	return entry, nil
 }
 
 // walkEntry recursively walks filesystem entries and accumulates size and file count

@@ -1,4 +1,13 @@
-use super::{Low, judge};
+use super::{Low, Settings, judge};
+use crate::features::check_settings;
+
+#[test]
+fn settings_are_checked() {
+    assert!(Settings::default().paths.is_empty());
+    let check = |raw: &str| check_settings("disk", &toml::from_str(raw).unwrap());
+    assert_eq!(check("paths = ['/']\nlow_gib = 5"), Ok(()));
+    assert!(check("low = 5").is_err());
+}
 
 const LOW: u64 = 10_000;
 

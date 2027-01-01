@@ -1,9 +1,8 @@
 package snapshot
 
 import (
-	"fmt"
-
 	"kopia-manager/internal/manager"
+	"kopia-manager/internal/ui"
 
 	"charm.land/log/v2"
 	"github.com/spf13/cobra"
@@ -12,7 +11,7 @@ import (
 // EstimateCmd estimates backup size for specified paths
 var EstimateCmd = &cobra.Command{
 	Use:   "estimate [paths...]",
-	Short: "Estimate backup size for specified paths",
+	Short: "Estimate backup size for specified paths, without ignored files",
 	Args:  cobra.MinimumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		km := manager.NewKopiaManager()
@@ -23,11 +22,10 @@ var EstimateCmd = &cobra.Command{
 			log.Fatal("Failed to estimate backup size", "error", err)
 		}
 
-		fmt.Print(estimate)
+		ui.Println(estimate)
 	},
 }
 
 func init() {
-	// Wire local flag for this command
 	EstimateCmd.Flags().IntP("upload-speed", "s", 10, "Upload speed in MB/s for time estimation")
 }

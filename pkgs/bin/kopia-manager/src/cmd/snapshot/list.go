@@ -58,7 +58,7 @@ var ListCmd = &cobra.Command{
 		// Group snapshots by backup name + host@user combination
 		groups := make(map[string][]manager.SnapshotSummary)
 		for _, snap := range snapshots {
-			backupName := util.ExtractBackupName(snap)
+			backupName := manager.ExtractBackupName(snap)
 			hostUserKey := util.FormatHostUserGroupKey(snap.Hostname, snap.Username)
 			groupKey := backupName + "|" + hostUserKey
 			groups[groupKey] = append(groups[groupKey], snap)
@@ -99,7 +99,7 @@ var ListCmd = &cobra.Command{
 				})
 			}
 
-			fmt.Println(ui.RenderTable(title, headers, rows))
+			ui.Println(ui.RenderTable(title, headers, rows))
 		}
 	},
 }

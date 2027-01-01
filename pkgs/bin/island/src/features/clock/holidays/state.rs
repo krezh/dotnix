@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use chrono::NaiveDate;
+use serde::Deserialize;
 
 use super::{
     super::state::Setting,
@@ -15,7 +16,8 @@ use crate::{theme::OVERLAY1, units};
 /// Days off by law; the rest are only named.
 const FREE: [&str; 2] = ["public", "de_facto"];
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Language {
     /// The country's own.
     #[default]

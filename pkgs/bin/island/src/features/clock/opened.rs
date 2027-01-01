@@ -211,12 +211,12 @@ pub fn page(
     let (overline, after) = over(event, calendar, day, now);
     let top = Views {
         lead: Some(HeaderLead {
-            mark: mark(event, color, p).unwrap_or_else(|| {
+            mark: Some(mark(event, color, p).unwrap_or_else(|| {
                 Mark::Letter(
                     event.title.chars().take(1).collect::<String>().into(),
                     color,
                 )
-            }),
+            })),
             size: LEAD,
             overline: overline.into(),
             after: after
@@ -224,6 +224,7 @@ pub fn page(
                 .map(|(words, color)| (words.into(), color))
                 .collect(),
             title: event.title.clone().into(),
+            detail: Default::default(),
             title_size: Some(TITLE_SIZE),
             title_color: None,
             on_click: None,

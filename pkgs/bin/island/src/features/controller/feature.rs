@@ -8,7 +8,8 @@ use tracing::{debug, info, warn};
 use super::{
     actions, overview,
     read::{Tracker, read},
-    state::{ChargeState, Device, Estimate, PuckInfo, Reading, Snapshot},
+    state::{ChargeState, Estimate, Reading},
+    tooltip::tip,
 };
 use crate::{
     bar_widget::BarWidget,
@@ -17,8 +18,6 @@ use crate::{
     panel::Block,
     stage::Panel,
     supervisor::Ended,
-    theme::{BLUE, GREEN, LAVENDER, PEACH, RED, TEAL, YELLOW},
-    tooltip::{AgendaRow, Tooltip},
     units::span,
 };
 
@@ -60,190 +59,10 @@ fn report(reading: &Reading) {
     }
 }
 
-fn temp_color(temp_c: f32) -> u32 {
-    if temp_c >= 50.0 {
-        RED
-    } else if temp_c >= 40.0 {
-        PEACH
-    } else {
-        TEAL
-    }
-}
-
-fn rssi_color(rssi_dbm: i8) -> u32 {
-    if rssi_dbm >= -60 {
-        GREEN
-    } else if rssi_dbm >= -75 {
-        YELLOW
-    } else {
-        PEACH
-    }
-}
-
-fn eta_text(eta: Estimate) -> String {
+pub(super) fn eta_text(eta: Estimate) -> String {
     match eta {
         Estimate::Remaining(secs) => format!("~{} left", span(secs)),
         Estimate::ToFull(secs) => format!("~{} to full", span(secs)),
-    }
-}
-
-fn power_row(device: &Device) -> Option<AgendaRow> {
-    let voltage_mv = device.voltage_mv?;
-    let mut parts = vec![format!("{:.2} V", f32::from(voltage_mv) / 1000.0)];
-
-    if let Some(current_ma) = device.current_ma.filter(|&ma| ma != 0) {
-        let watts = (f32::from(voltage_mv) * f32::from(current_ma)) / 1_000_000.0;
-        parts.push(format!("{current_ma} mA"));
-        parts.push(format!("{:.2} W", watts.abs()));
-    }
-
-    let mut row = AgendaRow::new("Power", parts.join(" · "), BLUE);
-    let mut details = Vec::new();
-    if device.docked()
-        && let Some(in_v) = device.input_voltage_mv
-    {
-        match device.input_current_ma.filter(|&ma| ma > 0) {
-            Some(in_ma) => {
-                let watts = (f32::from(in_v) * f32::from(in_ma)) / 1_000_000.0;
-                details.push(format!(
-                    "Dock {:.2} V · {in_ma} mA · {watts:.2} W",
-                    f32::from(in_v) / 1000.0
-                ));
-            }
-            None => details.push(format!("Dock {:.2} V", f32::from(in_v) / 1000.0)),
-        }
-    }
-    if let Some(sys_v) = device.system_voltage_mv {
-        details.push(format!("Rail {:.2} V", f32::from(sys_v) / 1000.0));
-    }
-    if !details.is_empty() {
-        row.detail = Some(details.join(" · ").into());
-    }
-    Some(row)
-}
-
-fn puck_detail(puck: &PuckInfo) -> String {
-    match &puck.serial {
-        Some(serial) => format!(
-            "Puck {serial} · {}/{} slots",
-            puck.active_slots, puck.total_slots
-        ),
-        None => format!("Puck · {}/{} slots", puck.active_slots, puck.total_slots),
-    }
-}
-
-fn device_rows(device: &Device, power: &Power, puck: Option<&PuckInfo>) -> Vec<AgendaRow> {
-    let mut battery = AgendaRow::new(power.percent(), device.connection_label(), power.color());
-    match device.charge {
-        ChargeState::Charging => battery = battery.tagged("Charging"),
-        ChargeState::Full => battery = battery.tagged("Full"),
-        _ if power.low() => battery = battery.tagged("Low"),
-        _ => {}
-    }
-    let mut battery_details = Vec::new();
-    if let Some(eta) = device.eta {
-        battery_details.push(eta_text(eta));
-    }
-    if let Some(serial) = &device.serial {
-        battery_details.push(serial.clone());
-    }
-    if !battery_details.is_empty() {
-        battery.detail = Some(battery_details.join(" · ").into());
-    }
-    let mut rows = vec![battery];
-
-    if let Some(row) = power_row(device) {
-        rows.push(row);
-    }
-
-    if let Some(temp_mc) = device.temp_mc {
-        let temp_c = f32::from(temp_mc) / 1000.0;
-        rows.push(AgendaRow::new(
-            "Temperature",
-            format!("{temp_c:.1}°C"),
-            temp_color(temp_c),
-        ));
-    }
-
-    match (device.rssi_dbm, device.poll_hz) {
-        (Some(rssi), Some(hz)) => {
-            let mut row =
-                AgendaRow::new("Signal", format!("{rssi} dBm · {hz} Hz"), rssi_color(rssi));
-            if let Some(puck) = puck {
-                row.detail = Some(puck_detail(puck).into());
-            }
-            rows.push(row);
-        }
-        (Some(rssi), None) => {
-            let mut row = AgendaRow::new("Signal", format!("{rssi} dBm"), rssi_color(rssi));
-            if let Some(puck) = puck {
-                row.detail = Some(puck_detail(puck).into());
-            }
-            rows.push(row);
-        }
-        (None, Some(hz)) => {
-            let mut row = AgendaRow::new("Polling", format!("{hz} Hz"), GREEN);
-            if let Some(puck) = puck {
-                row.detail = Some(puck_detail(puck).into());
-            }
-            rows.push(row);
-        }
-        (None, None) => {}
-    }
-
-    if let Some(layout) = &device.layout {
-        rows.push(AgendaRow::new("Layout", layout.clone(), LAVENDER));
-    }
-
-    rows
-}
-
-fn tip(snapshot: &Snapshot, powers: &[Power]) -> Tooltip {
-    let devices = &snapshot.devices;
-    if devices.len() == 1 {
-        return Tooltip::Details {
-            heading: powers[0].name.clone(),
-            rows: device_rows(&devices[0], &powers[0], snapshot.puck.as_ref()),
-        };
-    }
-
-    let rows = devices
-        .iter()
-        .zip(powers)
-        .map(|(device, power)| {
-            let mut row = AgendaRow::new(power.percent(), power.name.clone(), power.color());
-            let mut details = vec![device.connection_label()];
-            if let Some(voltage_mv) = device.voltage_mv {
-                details.push(format!("{:.2} V", f32::from(voltage_mv) / 1000.0));
-            }
-            if let Some(temp_mc) = device.temp_mc {
-                details.push(format!("{:.1}°C", f32::from(temp_mc) / 1000.0));
-            }
-            if let Some(rssi) = device.rssi_dbm {
-                details.push(format!("{rssi} dBm"));
-            }
-            if let Some(hz) = device.poll_hz {
-                details.push(format!("{hz} Hz"));
-            }
-            row.detail = Some(details.join(" · ").into());
-            match device.charge {
-                ChargeState::Charging => row.tagged("Charging"),
-                ChargeState::Full => row.tagged("Full"),
-                _ if power.low() => row.tagged("Low"),
-                _ => row,
-            }
-        })
-        .collect();
-    let heading = match &snapshot.puck {
-        Some(puck) => format!(
-            "Steam Controllers · {}/{}",
-            puck.active_slots, puck.total_slots
-        ),
-        None => "Steam Controllers".to_owned(),
-    };
-    Tooltip::Details {
-        heading: heading.into(),
-        rows,
     }
 }
 
@@ -514,7 +333,7 @@ impl Surface for Controller {
         let power = primary(&powers)?;
         Some(
             w.battery(power, state.refreshing)
-                .tooltip(tip(snapshot, &powers))
+                .tooltip(tip(snapshot, &powers, w.glyph("gamepad")))
                 .on_click(w.toggle(Panel::Dashboard))
                 .on_right(w.call(Controller::refresh)),
         )

@@ -244,18 +244,14 @@ pub fn carried(lines: &[Arc<Line>], question: &str) -> String {
     )
 }
 
-pub fn model_index(alias: &str) -> usize {
+pub fn model_index(alias: &str) -> Option<usize> {
     MODELS
         .iter()
         .position(|model| model.alias == alias || model.slug == alias)
-        .unwrap_or(0)
 }
 
-pub fn effort_index(level: &str) -> usize {
-    EFFORTS
-        .iter()
-        .position(|(_, known)| *known == level)
-        .unwrap_or(0)
+pub fn effort_index(level: &str) -> Option<usize> {
+    EFFORTS.iter().position(|(_, known)| *known == level)
 }
 
 /// Ends the wait for what was asked as `id`; the next question waiting only starts to now.

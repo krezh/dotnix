@@ -12,8 +12,10 @@ use crate::{
     bar_widget::{BarWidget, Emphasis, Part},
     features::{Surface, WidgetCx},
     panel::SharedString,
-    theme::{ACCENT, CRITICAL, GREEN, OVERLAY2, SUBTEXT1, YELLOW},
-    time, units,
+    theme::{ACCENT, CRITICAL, GREEN, MAUVE, OVERLAY2, SUBTEXT1, YELLOW},
+    time,
+    tooltip::{Row, Tooltip},
+    units,
 };
 
 /// Jelly in the bar: a little larger than a glyph, as its face needs the room.
@@ -23,7 +25,7 @@ pub(super) const CHAT: &str = "ai-chat";
 const CHAT_PANEL: &str = "ai";
 const CHAT_VIEW: &str = "chat";
 /// How much of the question the chat's widget quotes in its tooltip, in characters.
-const TIP_ASKED: usize = 60;
+const TIP_ASKED: usize = 300;
 
 fn account_icon(provider: &Provider, tint: u32, w: &WidgetCx<'_>) -> Part {
     let brand = provider.brand();
@@ -103,11 +105,18 @@ pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
         .iter()
         .rev()
         .find(|line| line.mine)
-        .map(|line| units::truncate(line.text.trim(), TIP_ASKED));
-    let tip = match (state.away, asked) {
-        (Away::Working, Some(asked)) => format!("Answering · {asked}"),
-        (_, Some(asked)) => format!("{words} · {asked}"),
-        (_, None) => words.to_string(),
+        .map(|line| {
+            let words: Vec<_> = line.text.split_whitespace().collect();
+            units::truncate(&words.join(" "), TIP_ASKED)
+        });
+    let stands = if state.away == Away::Working {
+        "Answering…".into()
+    } else {
+        words.clone()
+    };
+    let tip = match asked {
+        Some(asked) => Tooltip::fact(Row::new("You asked", color, asked).pill(stands, color)),
+        None => Tooltip::named("AI chat").pill(stands, color),
     };
     let glyph = match w.glyph("ai-chat") {
         Some(path) => Part::glyph(path, color),
@@ -116,7 +125,7 @@ pub(super) fn chat(state: &State, w: &WidgetCx<'_>) -> Option<BarWidget> {
     Some(
         w.compact()
             .color(color)
-            .tip(tip)
+            .tooltip(tip.glyph(w.glyph("ai-chat"), MAUVE))
             .part(glyph)
             .part(Part::text(words, Emphasis::Label))
             .part(Part::Busy(state.away == Away::Working))

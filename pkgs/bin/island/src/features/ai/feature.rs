@@ -11,7 +11,7 @@ use super::{
     providers::claude::hook,
     runtime::{self, Ai},
     sessions::session::Event,
-    settings,
+    settings::Settings,
     state::State,
     view::View,
     widget,
@@ -21,7 +21,8 @@ use crate::{
     components::pieces::Piece,
     control::{Command, Group, Report, Row, Takes, Value, form},
     features::{
-        Feature, Feed, GlyphSpec, IslandInfo, Islands, Outcome, PanelCx, Surface, WidgetCx,
+        Feature, Feed, GlyphSpec, IslandInfo, Islands, Outcome, PanelCx, Reads, Surface, WidgetCx,
+        parse_settings,
     },
     key::Key,
     panel::{Mark, PanelView},
@@ -49,18 +50,17 @@ impl Feature for Ai {
         note: Some(
             "After --, a command such as a status line gets the same input. island ai-hook plugin <dir> writes the Claude Code plugin that runs these hooks.",
         ),
+        for_programs: true,
     });
 
     type State = State;
 
     type Event = Event;
 
+    const SETTINGS: Reads = |section| parse_settings::<Settings>(section)?.check();
+
     fn start(feed: Feed<State, Event>) -> Self {
         runtime::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

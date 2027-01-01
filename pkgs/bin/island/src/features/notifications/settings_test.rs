@@ -1,7 +1,7 @@
-use super::*;
+use crate::features::check_settings;
 
 fn checked(raw: &str) -> Result<(), String> {
-    check(&toml::from_str(raw).unwrap())
+    check_settings("notifications", &toml::from_str(raw).unwrap())
 }
 
 #[test]

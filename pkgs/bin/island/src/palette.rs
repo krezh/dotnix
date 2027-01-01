@@ -1,8 +1,13 @@
 //! The colors something can be given by name, such as a calendar, in the order they are offered.
 //! Red is left out: it means something is wrong.
 
-use crate::theme::{
-    BLUE, FLAMINGO, GREEN, LAVENDER, MAROON, MAUVE, PEACH, PINK, SAPPHIRE, SKY, TEAL, YELLOW,
+use serde::{Deserialize, Deserializer};
+
+use crate::{
+    limits::read_as,
+    theme::{
+        BLUE, FLAMINGO, GREEN, LAVENDER, MAROON, MAUVE, PEACH, PINK, SAPPHIRE, SKY, TEAL, YELLOW,
+    },
 };
 
 pub const NAMES: [&str; 12] = [
@@ -22,6 +27,20 @@ const HUES: [f32; 12] = [
 
 /// What [`hashed`] picks from: none near the accent blue or the red of something wrong.
 const HASHED: [u32; 6] = [MAUVE, PEACH, GREEN, PINK, TEAL, YELLOW];
+
+/// One of [`NAMES`], as a setting holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name(pub &'static str);
+
+impl<'de> Deserialize<'de> for Name {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        read_as(deserializer, |name| {
+            named(name)
+                .map(Self)
+                .ok_or_else(|| format!("no color {name:?}; pick one of {}", NAMES.join(", ")))
+        })
+    }
+}
 
 /// The name as it is written here.
 pub fn named(name: &str) -> Option<&'static str> {

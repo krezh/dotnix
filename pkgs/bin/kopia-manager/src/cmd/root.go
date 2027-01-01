@@ -10,17 +10,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var (
-	// Global flags
-	configFile   string
-	passwordFile string
-)
-
 // Root command
 var rootCmd = &cobra.Command{
-	Use:   manager.AppName,
-	Short: "Kopia backup manager with Go library interface",
-	Long:  `Manages Kopia repository operations, snapshots, and systemd backup services using the official Kopia Go library.`,
+	Use:     manager.AppName,
+	Version: manager.AppVersion,
+	Short:   "Kopia backup manager with Go library interface",
+	Long:    `Manages Kopia repository operations, snapshots, and systemd backup services using the official Kopia Go library.`,
 }
 
 // Execute runs the root command
@@ -54,10 +49,10 @@ func addIfMissing(parent *cobra.Command, cmds ...*cobra.Command) {
 func init() {
 	// Root-level persistent flags (guarded to avoid redefinition)
 	if rootCmd.PersistentFlags().Lookup("config") == nil {
-		rootCmd.PersistentFlags().StringVarP(&configFile, "config", "c", "", "Config file path")
+		rootCmd.PersistentFlags().StringVarP(&manager.ConfigPathFlag, "config", "c", "", "Config file path (env: KM_CONFIG_FILE)")
 	}
 	if rootCmd.PersistentFlags().Lookup("password-file") == nil {
-		rootCmd.PersistentFlags().StringVarP(&passwordFile, "password-file", "p", "", "Password file path")
+		rootCmd.PersistentFlags().StringVarP(&manager.PasswordPathFlag, "password-file", "p", "", "Password file path (env: KM_PASSWORD_FILE)")
 	}
 
 	// Wire subcommands (guarded to avoid duplicates)
@@ -67,6 +62,7 @@ func init() {
 		snapshot.ListCmd,
 		snapshot.BackupCmd,
 		snapshot.RestoreCmd,
+		snapshot.RestoreAllCmd,
 		snapshot.DeleteCmd,
 		snapshot.InfoCmd,
 		snapshot.DiffCmd,
@@ -150,21 +146,6 @@ func init() {
 	if mount.UnmountCmd != nil && mount.UnmountCmd.ValidArgsFunction == nil {
 		mount.UnmountCmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 			// Suggest directories for unmount
-			return nil, cobra.ShellCompDirectiveDefault
-		}
-	}
-
-	// Completion for start-backup command (backup service names)
-	if services.StartBackupCmd != nil && services.StartBackupCmd.ValidArgsFunction == nil {
-		services.StartBackupCmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-			if len(args) == 0 {
-				km := manager.NewKopiaManager()
-				svcs, err := km.ListBackupServices()
-				if err != nil {
-					return nil, cobra.ShellCompDirectiveNoFileComp
-				}
-				return svcs, cobra.ShellCompDirectiveNoFileComp
-			}
 			return nil, cobra.ShellCompDirectiveDefault
 		}
 	}

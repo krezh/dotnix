@@ -1,14 +1,13 @@
 //! The System view: a board of tiles for the CPU, GPU, memory, processes, power, network, storage,
 //! the host and its temperatures.
 
-use super::state::State;
+use super::{settings::Settings, state::State};
 use crate::{
     components::{
         card::stat,
         chart::Phase,
         tile::{Drive, Part, Segment, Tile, Volume},
     },
-    config,
     features::PanelCx,
     panel::{Block, EmptyView, Header, PanelView, SharedString},
     panels::{nice_peak, series, tile_meter, titled},
@@ -362,7 +361,7 @@ fn drive_model(model: &str) -> String {
         .join(" ")
 }
 
-fn storage_tile(stats: &SysStats, settings: &config::System) -> Tile {
+fn storage_tile(stats: &SysStats, settings: &Settings) -> Tile {
     const COLORS: [u32; 5] = [BLUE, LAVENDER, TEAL, MAUVE, PEACH];
     let volumes: Vec<Volume> = settings
         .storage
@@ -522,12 +521,7 @@ fn temperatures_tile(stats: &SysStats, phase: Phase) -> Tile {
     )
 }
 
-pub fn view(
-    state: &State,
-    settings: &config::System,
-    displays: usize,
-    p: &PanelCx<'_>,
-) -> PanelView {
+pub fn view(state: &State, settings: &Settings, displays: usize, p: &PanelCx<'_>) -> PanelView {
     let (stats, phase) = (&*state.stats, state.phase());
     PanelView {
         scroll: false,

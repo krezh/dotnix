@@ -14,6 +14,8 @@ use super::{Battery, Feature, Feed, GlyphSpec, Refreshed, Surface, Wake, WidgetC
 use crate::{
     bar_widget::{BarWidget, Emphasis, Part},
     stage::Panel,
+    theme::CRITICAL,
+    tooltip::{Row, Tooltip},
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -108,7 +110,8 @@ impl Power {
 }
 
 impl Surface for Power {
-    const GLYPHS: &'static [GlyphSpec] = &[("power", &["laptop"])];
+    const GLYPHS: &'static [GlyphSpec] =
+        &[("power", &["laptop"]), ("battery-low", &["battery-low"])];
 
     type Local = ();
 
@@ -127,7 +130,14 @@ impl Surface for Power {
         let level = battery.level;
         Some(
             w.battery(&battery, state.refreshing)
-                .tip(format!("Battery low · {} remaining", battery.percent()))
+                .tooltip(
+                    Tooltip::fact(
+                        Row::new("Battery", CRITICAL, format!("{} left", battery.percent()))
+                            .tinted()
+                            .pill("Low", CRITICAL),
+                    )
+                    .glyph(w.glyph("battery-low"), CRITICAL),
+                )
                 .part(Part::text(battery.percent(), Emphasis::Label))
                 .says(level / NEWS_STEP)
                 .on_click(w.toggle(Panel::Dashboard))

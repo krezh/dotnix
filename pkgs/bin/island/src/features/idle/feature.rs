@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     control::{Command, Group, Report, Row, Shown, Takes},
-    features::{Feature, Feed, Surface, parse_settings, settings_of},
+    features::{Feature, Feed, Reads, Surface, reads, settings_of},
     profile, units,
 };
 
@@ -80,6 +80,8 @@ impl Feature for Idle {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<State>) -> Self {
         let settings: Settings = feed.settings();
         let worker = mind(&feed, settings);
@@ -98,10 +100,6 @@ impl Feature for Idle {
             }
             None => *worker = mind(&self.feed, settings),
         }
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        parse_settings::<Settings>(settings).map(drop)
     }
 
     fn command(&self, state: &State, args: &[&str]) -> Report {

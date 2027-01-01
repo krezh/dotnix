@@ -1,5 +1,5 @@
 use super::super::state::{AccessPoint, Link, LinkKind, Wifi};
-use super::{Internet, State, Tooltip, tip};
+use super::{Internet, State, tip};
 #[test]
 fn portal_leads_with_the_action_and_keeps_the_network_name() {
     let state = State {
@@ -19,9 +19,8 @@ fn portal_leads_with_the_action_and_keeps_the_network_name() {
         }),
         ..State::default()
     };
-    let Tooltip::Details { heading, rows } = tip(&state) else {
-        panic!()
-    };
-    assert_eq!(&*heading, "Sign in to get online");
-    assert_eq!(&*rows[0].title, "Guest");
+    let tooltip = tip(&state, |_| None);
+    let group = &tooltip.groups()[0];
+    assert_eq!(group.pills()[0].text, "Sign in to get online");
+    assert_eq!(group.rows()[0].value(), "Guest");
 }

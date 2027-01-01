@@ -114,6 +114,7 @@ fn a_scrolling_list_is_never_shorter_than_its_empty_state() {
                 view: EmptyView::new(None, "Nothing", ""),
                 opacity: 1.0,
             }),
+            glides: None,
         }) else {
             panic!("one list");
         };

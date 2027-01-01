@@ -19,7 +19,7 @@ mod writing;
 
 pub use cli::logs;
 pub use complete::{complete, modules};
-pub use filter::{DEFAULT, check_spec};
+pub use filter::{DEFAULT, spec};
 pub use hub::configure;
 pub use serve::serve;
 pub use shared::follow_config;

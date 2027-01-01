@@ -42,7 +42,7 @@ impl Blocks<'_, '_> {
             .color(tint)
             .children(view.glyph.map(|path| glyph(path, ICON_GLYPH, tint)))
             .anchor(opener_anchor(&view.id))
-            .tip(view.label)
+            .tip_name(view.label)
             .on_press(view.on_toggle.clone());
         {
             let rows: Vec<Node> = view
@@ -175,7 +175,7 @@ pub(super) fn button_node(button: Button) -> Node {
             node.child(node::steady(button.label.clone(), button.fits.clone()))
         })
         .when(!has_label && !button.label.is_empty(), |node| {
-            node.tip(button.label.clone())
+            node.tip_name(button.label.clone())
         });
     if enabled {
         node.on_click(button.on_click)
@@ -246,7 +246,7 @@ fn strip_icon(button: IconButton) -> Node {
             FILL_SPRING,
         ))
         .children(shown)
-        .tip(button.label)
+        .tip_name(button.label)
         .on_click(button.on_click)
 }
 
@@ -353,7 +353,7 @@ fn button_strip(row: ButtonRow, labels: bool) -> Node {
                 .when(labelled, |node| {
                     node.child(text(button.label.clone()).nowrap())
                 })
-                .when(!labelled, |node| node.tip(button.label.clone()))
+                .when(!labelled, |node| node.tip_name(button.label.clone()))
                 .when(button.busy, |node| node.beams(true));
             let node = if button.enabled {
                 node.on_click(button.on_click)

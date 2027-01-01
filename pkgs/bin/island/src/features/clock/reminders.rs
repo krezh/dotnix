@@ -1,11 +1,13 @@
 //! When each event's reminders go off, and the notification each is.
 
 use chrono::{DateTime, Days, Local, NaiveDate, NaiveTime};
+use serde::Deserialize;
 
 use super::{
     alarms::Trigger,
     events::When,
     state::{Calendar, Event},
+    times::time_of_day,
     view::{PANEL, event_view},
     words,
     zones::Zone,
@@ -27,9 +29,14 @@ pub fn snooze(key: &str) -> Option<i64> {
 }
 
 /// When a whole-day event is reminded of, by the clock on a day up to its first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AllDay {
+    /// 0 is the event's first day.
+    #[serde(default)]
     pub days_before: u32,
+    /// Such as `09:00`.
+    #[serde(deserialize_with = "time_of_day")]
     pub at: NaiveTime,
 }
 
@@ -256,6 +263,7 @@ pub fn notice(reminder: &Reminder<'_>, calendar: &Calendar, feature: &str, now: 
         key: key.to_owned(),
         label,
         opens: None,
+        main: false,
     };
     if event.about.links.meeting().is_some() {
         notice.actions.push(action(JOIN, "Join".to_owned()));

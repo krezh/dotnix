@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{
     keys, overview, panel,
     runtime::{self, Clock},
-    settings,
+    settings::Settings,
     state::State,
     view::{self, View},
     widget,
@@ -14,7 +14,8 @@ use super::{
 use crate::{
     bar_widget::BarWidget,
     features::{
-        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Surface, WidgetCx,
+        Dashboard, Feature, Feed, GlyphSpec, IslandInfo, Outcome, PanelCx, Reads, Surface,
+        WidgetCx, parse_settings,
     },
     key::Key,
     panel::PanelView,
@@ -28,12 +29,10 @@ impl Feature for Clock {
 
     type Event = ();
 
+    const SETTINGS: Reads = |section| parse_settings::<Settings>(section)?.check();
+
     fn start(feed: Feed<State>) -> Self {
         runtime::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

@@ -1,20 +1,20 @@
 {
   flake.modules.nixos.containers = _: {
     virtualisation.docker = {
-      enable = false;
+      enable = true;
       daemon.settings = {
         log-driver = "journald";
         registry-mirrors = [ "https://mirror.gcr.io" ];
         storage-driver = "overlay2";
       };
       rootless = {
-        enable = false;
+        enable = true;
         setSocketVariable = true;
       };
     };
     virtualisation.podman = {
-      enable = true;
-      dockerCompat = true;
+      enable = false;
+      dockerCompat = false;
     };
   };
 }

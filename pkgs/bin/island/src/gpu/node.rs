@@ -48,6 +48,7 @@ use crate::{
         CONTROL_ALPHA, CRUST, FONT, MONO, RAISED_SHADOW_ALPHA, RAISED_SHADOW_DROP,
         RAISED_SHADOW_SIGMA, RAISED_UNDER_ALPHA, SHADOW_ALPHA, SURFACE1, TEXT, TINT,
     },
+    tooltip::Tooltip,
     ui::TEXT_SIZE,
 };
 
@@ -192,7 +193,7 @@ struct Answers {
     on_right: Option<Handler>,
     hover: Option<f32>,
     typing: bool,
-    tip: Option<SharedString>,
+    tip: Option<Tooltip>,
     on_change: Option<OnChange>,
     on_hover: Option<Handler>,
     on_point: Option<Point>,
@@ -1131,9 +1132,14 @@ impl Node {
         }
     }
 
-    pub fn tip(mut self, text: impl Into<SharedString>) -> Self {
-        self.answers.tip = Some(text.into());
+    pub fn tip(mut self, tip: Tooltip) -> Self {
+        self.answers.tip = Some(tip);
         self
+    }
+
+    /// Says its name when pointed at, such as a button that only shows a glyph.
+    pub fn tip_name(self, name: impl Into<SharedString>) -> Self {
+        self.tip(Tooltip::named(name))
     }
 
     /// Acts as the button goes down: what opens or picks from a list does.

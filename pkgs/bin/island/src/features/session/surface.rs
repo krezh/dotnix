@@ -4,15 +4,16 @@ use crate::{
     features::{GlyphSpec, IslandInfo, PanelCx, Surface, WidgetCx},
     panel::{ActionTile, Block, Header, PanelView},
     sys,
-    theme::TEXT,
+    theme::{GREEN, LAVENDER, TEXT},
+    tooltip::{Row, Tooltip},
     units::{Label, next_change, span},
 };
 
-/// "Up 2 d 3 h", "Up 3 h 12 min", "Up 12 min".
+/// How long the computer has been on, such as `3d 4h`.
 fn uptime(redraw: impl FnOnce(std::time::Duration)) -> Option<String> {
     let up = sys::uptime()?;
     redraw(next_change(Label::Span, up));
-    Some(format!("Up {}", span(up.as_secs())))
+    Some(span(up.as_secs()))
 }
 
 impl Surface for Session {
@@ -34,13 +35,15 @@ impl Surface for Session {
     }
 
     fn widget(&self, _: &str, _: &State, w: &mut WidgetCx<'_>) -> Option<BarWidget> {
+        let glyph = w.glyph("session-shutdown");
+        let tip = uptime(|after| w.redraw_in(after)).map_or_else(
+            || Tooltip::named("Session"),
+            |up| Tooltip::fact(Row::new("Uptime", GREEN, up)),
+        );
         Some(
             w.base()
-                .tip(
-                    uptime(|after| w.redraw_in(after))
-                        .map_or_else(|| "Session".to_owned(), |up| format!("Session · {up}")),
-                )
-                .glyph(w.glyph("session-shutdown"), TEXT)
+                .tooltip(tip.glyph(glyph, LAVENDER))
+                .glyph(glyph, TEXT)
                 .on_click(w.toggle(Self::panel_handle())),
         )
     }
@@ -67,7 +70,9 @@ impl Surface for Session {
             .collect();
         let note = match armed {
             Some(action) => format!("Click {} again to confirm", action.label()),
-            None => uptime(|after| p.redraw_in(after)).unwrap_or_default(),
+            None => uptime(|after| p.redraw_in(after))
+                .map(|up| format!("Up {up}"))
+                .unwrap_or_default(),
         };
         Some(PanelView {
             scroll: false,

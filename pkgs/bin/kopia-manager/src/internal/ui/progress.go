@@ -20,16 +20,15 @@ type SimpleProgressBar struct {
 	title        string
 	startTime    time.Time
 	titlePrinted bool
+	closed       bool
 	lastUpdate   time.Time
 	lastPercent  float64
 }
 
-// (Styles now centralized in styles.go)
-
 // FormatSize formats bytes into human-readable size
 func FormatSize(bytes int64) string {
-	if bytes == 0 {
-		return "0 B"
+	if bytes < 0 {
+		return "-" + FormatSize(-bytes)
 	}
 
 	const unit = 1024
@@ -43,7 +42,7 @@ func FormatSize(bytes int64) string {
 		exp++
 	}
 
-	units := []string{"KB", "MB", "GB", "TB", "PB"}
+	units := []string{"KB", "MB", "GB", "TB", "PB", "EB"}
 	return fmt.Sprintf("%.2f %s", float64(bytes)/float64(div), units[exp])
 }
 
@@ -65,21 +64,20 @@ func FormatDuration(d time.Duration) string {
 	return fmt.Sprintf("%ds", s)
 }
 
-// TruncatePath intelligently truncates a file path to fit within maxLen characters
-// It preserves the most important parts (end of path) and uses "..." for truncation
-// It also replaces home directory with ~ for brevity
 // ShortenPath shortens a file path by replacing the home directory with ~
 func ShortenPath(path string) string {
 	homeDir := os.Getenv("HOME")
-	if homeDir != "" && strings.HasPrefix(path, homeDir) {
-		return "~" + strings.TrimPrefix(path, homeDir)
+	if homeDir == "" {
+		return path
+	}
+	if rest, ok := strings.CutPrefix(path, homeDir); ok && (rest == "" || rest[0] == '/') {
+		return "~" + rest
 	}
 	return path
 }
 
 // NewSimpleProgressBar creates a simple progress bar with default settings using bubbles/progress
 func NewSimpleProgressBar(title string, total int64) *SimpleProgressBar {
-	// Create bubbles progress bar with Catppuccin Mocha colors
 	prog := progress.New(
 		progress.WithDefaultBlend(), // Use default color blending
 		progress.WithWidth(40),
@@ -88,28 +86,34 @@ func NewSimpleProgressBar(title string, total int64) *SimpleProgressBar {
 
 	return &SimpleProgressBar{
 		prog:      prog,
-		current:   0,
 		total:     total,
 		title:     title,
 		startTime: time.Now(),
 	}
 }
 
-// Update updates the current progress
+// Update sets the current progress and redraws the bar
 func (spb *SimpleProgressBar) Update(current int64) {
-	spb.current = current
-	if spb.current > spb.total {
-		spb.current = spb.total
-	}
+	spb.current = min(current, spb.total)
+	spb.draw()
 }
 
-// Print prints the progress bar (clearing the line first for in-place updates)
-func (spb *SimpleProgressBar) Print() {
-	// Print title once at the beginning
-	if !spb.titlePrinted && spb.title != "" {
-		fmt.Print(ansi.HideCursor)
-		fmt.Println(ProgressTitleStyle.Render(spb.title))
-		spb.titlePrinted = true
+func (spb *SimpleProgressBar) printTitle() {
+	if spb.titlePrinted {
+		return
+	}
+	hideCursor()
+	Println(ProgressTitleStyle.Render(spb.title))
+	spb.titlePrinted = true
+}
+
+func (spb *SimpleProgressBar) draw() {
+	if spb.closed {
+		return
+	}
+	spb.printTitle()
+	if !interactive {
+		return
 	}
 
 	// Calculate percentage
@@ -131,136 +135,87 @@ func (spb *SimpleProgressBar) Print() {
 	spb.lastUpdate = now
 	spb.lastPercent = percent
 
-	// Render progress bar using bubbles
-	progressBar := spb.prog.ViewAs(percent)
-
 	// Build info string
 	info := fmt.Sprintf("%s / %s", FormatSize(spb.current), FormatSize(spb.total))
 
-	// Calculate speed
-	if spb.current > 0 {
-		elapsed := time.Since(spb.startTime).Seconds()
-		if elapsed > 0 {
-			speed := float64(spb.current) / elapsed
-			info += fmt.Sprintf(" • %s/s", FormatSize(int64(speed)))
-		}
-	}
+	// Calculate speed and ETA
+	if elapsed := time.Since(spb.startTime).Seconds(); spb.current > 0 && elapsed > 0 {
+		speed := float64(spb.current) / elapsed
+		info += fmt.Sprintf(" • %s/s", FormatSize(int64(speed)))
 
-	// Calculate ETA
-	if spb.current > 0 && spb.current < spb.total {
-		elapsed := time.Since(spb.startTime).Seconds()
-		if elapsed > 0 {
-			speed := float64(spb.current) / elapsed
-			remaining := float64(spb.total - spb.current)
-			eta := time.Duration(remaining/speed) * time.Second
+		if spb.current < spb.total {
+			eta := time.Duration(float64(spb.total-spb.current)/speed) * time.Second
 			info += fmt.Sprintf(" • ETA: %s", FormatDuration(eta))
 		}
 	}
 
 	// Clear entire line and print progress bar with info
-	fmt.Printf("\r%s%s %s", ansi.EraseLine(0), progressBar, ProgressInfoStyle.Render(info))
+	Printf("\r%s%s %s", ansi.EraseLine(0), spb.prog.ViewAs(percent), ProgressInfoStyle.Render(info))
 }
 
 // Finish completes the progress bar and adds a newline
 func (spb *SimpleProgressBar) Finish() {
-	spb.Update(spb.total)
-
-	// Print title if not yet printed
-	if !spb.titlePrinted && spb.title != "" {
-		fmt.Print(ansi.HideCursor)
-		fmt.Println(ProgressTitleStyle.Render(spb.title))
-		spb.titlePrinted = true
+	if spb.closed {
+		return
 	}
+	spb.printTitle()
+	spb.closed = true
 
-	// Render final progress bar at 100%
-	progressBar := spb.prog.ViewAs(1.0)
 	info := fmt.Sprintf("%s / %s", FormatSize(spb.total), FormatSize(spb.total))
+	if interactive {
+		Printf("\r%s%s %s\n", ansi.EraseLine(0), spb.prog.ViewAs(1.0), ProgressInfoStyle.Render(info))
+	} else {
+		Println(info)
+	}
+	ShowCursor()
+}
 
-	// Print final progress bar with newline
-	fmt.Printf("\r%s%s %s\n", ansi.EraseLine(0), progressBar, ProgressInfoStyle.Render(info))
-	fmt.Print(ansi.ShowCursor)
+// Close ends an unfinished progress bar. It does nothing after Finish.
+func (spb *SimpleProgressBar) Close() {
+	if spb.closed {
+		return
+	}
+	spb.closed = true
+	if interactive && spb.titlePrinted {
+		Println()
+	}
+	ShowCursor()
 }
 
 // Spinner represents a simple spinner for indeterminate operations
 type Spinner struct {
-	message     string
-	done        chan bool
-	running     bool
-	mu          sync.Mutex
-	startTime   time.Time
-	showElapsed bool
-	frame       int
-	logMode     bool
-	logs        []string
-	maxLogs     int
-	lineCount   int // Track lines for clearing
+	message   string
+	done      chan struct{}
+	running   bool
+	mu        sync.Mutex
+	startTime time.Time
+	frame     int
 }
 
 // Spinner frames - simple animated dots
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// newSpinnerBase creates a spinner with common initialization
-func newSpinnerBase(message string, logMode bool, maxLogs int) *Spinner {
-	return &Spinner{
-		message:     message,
-		done:        make(chan bool),
-		startTime:   time.Now(),
-		showElapsed: true,
-		logMode:     logMode,
-		logs:        make([]string, 0),
-		maxLogs:     maxLogs,
-	}
-}
-
 // NewSpinner creates a new spinner with the given message
 func NewSpinner(message string) *Spinner {
-	return newSpinnerBase(message, false, 5)
-}
-
-// NewSpinnerWithLogs creates a spinner with scrolling log functionality
-func NewSpinnerWithLogs(message string, maxLogs int) *Spinner {
-	return newSpinnerBase(message, true, maxLogs)
+	return &Spinner{
+		message: message,
+		done:    make(chan struct{}),
+	}
 }
 
 // Start begins the spinner animation
 func (s *Spinner) Start() {
 	s.mu.Lock()
-	if s.running {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+
+	s.startTime = time.Now()
+	if s.running || !interactive {
 		return
 	}
 	s.running = true
-	s.startTime = time.Now()
-	s.mu.Unlock()
 
-	fmt.Print(ansi.HideCursor)
+	hideCursor()
 	go s.spin()
-}
-
-// buildOutput creates the spinner output string
-func (s *Spinner) buildOutput() string {
-	spinnerChar := spinnerFrames[s.frame]
-	styledSpinner := SpinnerStyle.Render(spinnerChar)
-	output := fmt.Sprintf("%s %s", styledSpinner, ProgressTitleStyle.Render(s.message))
-
-	if s.showElapsed {
-		elapsed := time.Since(s.startTime)
-		output += " " + ProgressInfoStyle.Render(fmt.Sprintf("(%s)", FormatDuration(elapsed)))
-	}
-
-	return output
-}
-
-// clearLines clears n lines from the terminal
-func clearLines(n int) {
-	for i := 0; i < n; i++ {
-		if i == 0 {
-			fmt.Print("\r" + ansi.EraseLine(2)) // Erase entire line
-		} else {
-			fmt.Print(ansi.CursorUp(1) + ansi.EraseLine(2)) // Move up and erase
-		}
-	}
-	fmt.Print("\r")
 }
 
 // spin is the internal goroutine that animates the spinner
@@ -274,41 +229,13 @@ func (s *Spinner) spin() {
 			return
 		case <-ticker.C:
 			s.mu.Lock()
-
-			// Advance frame and render
 			s.frame = (s.frame + 1) % len(spinnerFrames)
-			s.render()
-
+			Printf("\r%s%s %s %s", ansi.EraseLine(0),
+				SpinnerStyle.Render(spinnerFrames[s.frame]),
+				ProgressTitleStyle.Render(s.message),
+				ProgressInfoStyle.Render(fmt.Sprintf("(%s)", FormatDuration(time.Since(s.startTime)))))
 			s.mu.Unlock()
 		}
-	}
-}
-
-// render outputs the spinner to the terminal
-func (s *Spinner) render() {
-	// In log mode, we need to clear all lines when logs change
-	// In simple mode, use in-place update to avoid flicker
-	if s.logMode && s.lineCount > 0 {
-		clearLines(s.lineCount)
-	}
-
-	// Print spinner line
-	output := s.buildOutput()
-	if s.logMode {
-		fmt.Print(output)
-	} else {
-		// In simple mode, use carriage return for smoother updates
-		fmt.Print("\r" + output)
-	}
-
-	// Print logs in log mode
-	if s.logMode {
-		for _, log := range s.logs {
-			fmt.Print("\n  " + ProgressInfoStyle.Render(log))
-		}
-		s.lineCount = len(s.logs) + 1
-	} else {
-		s.lineCount = 1
 	}
 }
 
@@ -317,23 +244,6 @@ func (s *Spinner) UpdateMessage(message string) {
 	s.mu.Lock()
 	s.message = message
 	s.mu.Unlock()
-}
-
-// AddLog adds a log entry to the scrolling log (only works in log mode)
-func (s *Spinner) AddLog(logEntry string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if !s.logMode {
-		return
-	}
-
-	s.logs = append(s.logs, logEntry)
-
-	// Keep only the last maxLogs entries
-	if len(s.logs) > s.maxLogs {
-		s.logs = s.logs[len(s.logs)-s.maxLogs:]
-	}
 }
 
 // Stop stops the spinner
@@ -346,16 +256,16 @@ func (s *Spinner) Stop() {
 	s.running = false
 	s.mu.Unlock()
 
-	s.done <- true
-	clearLines(s.lineCount)
-	fmt.Print(ansi.ShowCursor)
+	s.done <- struct{}{}
+	Print("\r" + ansi.EraseLine(2))
+	ShowCursor()
 }
 
 // printCompletionMessage formats and prints a completion message with elapsed time
 func (s *Spinner) printCompletionMessage(icon, message string, style lipgloss.Style) {
 	elapsed := time.Since(s.startTime)
 	msg := fmt.Sprintf("%s (%s)", message, FormatDuration(elapsed))
-	fmt.Printf("%s %s\n", style.Render(icon), ProgressInfoStyle.Render(msg))
+	Printf("%s %s\n", style.Render(icon), ProgressInfoStyle.Render(msg))
 }
 
 // Success stops the spinner and prints a success message

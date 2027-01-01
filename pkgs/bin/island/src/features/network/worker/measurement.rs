@@ -125,7 +125,7 @@ impl World {
         probes.gateway_address = ipv4(link.and_then(|link| link.gateway.as_ref()));
         probes.dns_address = ipv4(link.and_then(|link| link.dns.first()));
         let latency = &mut self.state.latency;
-        latency.target = settings.latency_target.clone();
+        latency.target = settings.latency_target.to_string();
         if probes.round != self.probes_seen.0 {
             self.probes_seen.0 = probes.round;
             latency.gateway = probes.gateway;
@@ -155,10 +155,11 @@ impl World {
     /// Forgets how far away the internet was once another address stands for it.
     pub(super) fn retarget(&mut self, probes: &Mutex<Probes>, settings: &Settings) {
         let latency = &mut self.state.latency;
-        if latency.target == settings.latency_target {
+        let target = settings.latency_target.to_string();
+        if latency.target == target {
             return;
         }
-        latency.target.clone_from(&settings.latency_target);
+        latency.target = target;
         latency.internet = None;
         latency.internet_history.fill(0.0);
         latency.loss = 0.0;

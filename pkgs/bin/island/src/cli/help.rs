@@ -175,6 +175,9 @@ pub fn command(sub: &Sub) -> Vec<Line> {
                     .map(|example| Line::new().plain("  ").push(Tone::Command, *example)),
             );
         }
+        Takes::One(_, []) => {
+            lines.pop();
+        }
         Takes::One(value, values) => {
             let mut title = value.to_owned();
             if let Some(first) = title.get_mut(..1) {

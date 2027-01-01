@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::format;
+use super::{format, tooltip::window};
 use crate::features::ai::{
     Ai,
     state::{Credits, Grant, Limit, Provider, Severity, Source, State},
@@ -16,9 +16,11 @@ use crate::{
     features::PanelCx,
     panel::{Block, Change, PromptView, SharedString, Text, Tone},
     theme::{GREEN, MAUVE, OVERLAY1, OVERLAY2, RED, SUBTEXT1, TEXT, YELLOW},
+    tooltip::{Row, Tooltip},
     units::{capitalise, plural, truncate},
 };
 use chrono::{Local, TimeZone, Timelike};
+use std::path::Path;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const WEEK_MS: i64 = 7 * DAY_MS;
@@ -245,6 +247,11 @@ fn weekday_time(at: i64, now: i64) -> String {
     if at - now < SOON_MS {
         return format!("in {}", format::countdown(at, now));
     }
+    day_time(at, now)
+}
+
+/// `Mon 09:00`, or `today 09:00`.
+fn day_time(at: i64, now: i64) -> String {
     let local = |ms: i64| Local.timestamp_millis_opt(ms).single();
     let Some(due) = local(at) else {
         return format!("in {}", format::countdown(at, now));
@@ -626,12 +633,24 @@ fn pack_outages(mut spans: Vec<Span>) -> (Vec<Vec<Span>>, usize) {
 }
 
 struct ResetCandidate {
-    provider: String,
     short_provider: String,
-    pool: String,
+    /// Whose limit it is, and which: `Claude weekly`.
+    limit: String,
+    logo: &'static Path,
     reset: i64,
     at: f32,
     color: u32,
+}
+
+/// A limit with its provider's name before it, as a tooltip calls it.
+fn limit_name(provider: &Provider, limit: &Limit) -> String {
+    let window = window(limit, &provider.limits).replace(" · ", " ");
+    let window = if window == "Weekly" {
+        "weekly".to_owned()
+    } else {
+        window
+    };
+    format!("{} {window}", provider.brand().brand)
 }
 
 fn approx_pin_width(label: &str) -> f32 {
@@ -662,18 +681,20 @@ fn cluster_pins(mut items: Vec<ResetCandidate>, now: i64) -> (Vec<Pin>, usize) {
                     item.short_provider,
                     weekday_time(item.reset, now)
                 );
-                let tooltip = format!(
-                    "{} · {} — resets {} (in {})",
-                    item.provider,
-                    item.pool,
-                    weekday_time(item.reset, now),
-                    format::countdown(item.reset, now)
-                );
+                let tooltip = Tooltip::fact(
+                    Row::new(
+                        item.limit.clone(),
+                        GREEN,
+                        format!("Resets {}", day_time(item.reset, now)),
+                    )
+                    .figure(format!("in {}", format::countdown(item.reset, now)), GREEN),
+                )
+                .glyph(Some(item.logo), item.color);
                 let width = approx_pin_width(&label);
                 Pin {
                     at: item.at,
                     label: label.into(),
-                    tooltip: tooltip.into(),
+                    tooltip,
                     color: item.color,
                     width,
                 }
@@ -683,23 +704,15 @@ fn cluster_pins(mut items: Vec<ResetCandidate>, now: i64) -> (Vec<Pin>, usize) {
                 let avg_at = group.iter().map(|item| item.at).sum::<f32>() / count as f32;
                 let day = weekday_short(first.reset, now);
                 let label = format!("+{count} resets · {day}");
-                let tooltip = group
-                    .iter()
-                    .map(|item| {
-                        format!(
-                            "{} · {} — {}",
-                            item.provider,
-                            item.pool,
-                            weekday_time(item.reset, now)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let tooltip = Tooltip::named("Resets").rows(group.iter().map(|item| {
+                    Row::new(item.limit.clone(), item.color, day_time(item.reset, now))
+                        .quiet(format!("in {}", format::countdown(item.reset, now)))
+                }));
                 let width = approx_pin_width(&label);
                 Pin {
                     at: avg_at,
                     label: label.into(),
-                    tooltip: tooltip.into(),
+                    tooltip,
                     color: MAUVE,
                     width,
                 }
@@ -738,15 +751,19 @@ fn horizon(seen: &[Seen<'_>], now: i64) -> Option<Timeline> {
                 } else {
                     format!("{short_prov} · {when_text}")
                 };
-                let tooltip = format!(
-                    "{} · {pool} — quota exhausted, unlocks {} (in {})",
-                    provider.name,
-                    weekday_time(reset, now),
-                    format::countdown(reset, now)
-                );
+                let tooltip = Tooltip::fact(
+                    Row::new(
+                        limit_name(provider, limit),
+                        RED,
+                        format!("Exhausted until {}", day_time(reset, now)),
+                    )
+                    .tinted()
+                    .quiet(format!("in {}", format::countdown(reset, now))),
+                )
+                .glyph(Some(provider.brand().logo.as_path()), brand_color(provider));
                 outages.push(Span {
                     label: label.into(),
-                    tooltip: tooltip.into(),
+                    tooltip,
                     from: 0.0,
                     to: in_week(reset, now),
                     color: RED,
@@ -775,15 +792,19 @@ fn horizon(seen: &[Seen<'_>], now: i64) -> Option<Timeline> {
                 } else {
                     format!("{short_prov} · {span_days}")
                 };
-                let tooltip = format!(
-                    "{} · {pool} — projected out {} (resets {})",
-                    provider.name,
-                    weekday_time(out, now),
-                    weekday_time(reset, now)
-                );
+                let tooltip = Tooltip::fact(
+                    Row::new(
+                        limit_name(provider, limit),
+                        YELLOW,
+                        format!("Runs out {}", day_time(out, now)),
+                    )
+                    .tinted()
+                    .quiet(format!("resets {}", day_time(reset, now))),
+                )
+                .glyph(Some(provider.brand().logo.as_path()), brand_color(provider));
                 outages.push(Span {
                     label: label.into(),
-                    tooltip: tooltip.into(),
+                    tooltip,
                     from: in_week(out, now),
                     to: in_week(reset, now),
                     color: YELLOW,
@@ -801,9 +822,9 @@ fn horizon(seen: &[Seen<'_>], now: i64) -> Option<Timeline> {
                     .filter(|at| *at > now && *at - now <= WEEK_MS)
             {
                 resets.push(ResetCandidate {
-                    provider: provider.name.clone(),
                     short_provider: short_prov.to_owned(),
-                    pool,
+                    limit: limit_name(provider, limit),
+                    logo: provider.brand().logo.as_path(),
                     reset,
                     at: in_week(reset, now),
                     color: brand_color(provider),

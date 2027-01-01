@@ -109,8 +109,9 @@
                 };
               };
             };
-            nil.settings.formatting = {
-              command = [ (lib.getExe pkgs.nixfmt) ];
+            nil.binary = {
+              path = lib.getExe inputs.nib.packages.${pkgs.stdenv.hostPlatform.system}.default;
+              arguments = [ "lsp" ];
             };
             yaml-language-server.settings = {
               yaml.schemas = { };

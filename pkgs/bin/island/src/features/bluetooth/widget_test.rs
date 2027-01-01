@@ -1,5 +1,5 @@
 use super::super::state::Device;
-use super::{State, Tooltip, tip};
+use super::{State, tip};
 #[test]
 fn low_batteries_lead_and_unknown_levels_stay_unknown() {
     let state = State {
@@ -15,9 +15,13 @@ fn low_batteries_lead_and_unknown_levels_stay_unknown() {
             .collect(),
         ..State::default()
     };
-    let Tooltip::Details { rows, .. } = tip(&state) else {
-        panic!()
-    };
-    assert_eq!(&*rows[0].time, "2%");
-    assert_eq!(&*rows[2].time, "—");
+    let tooltip = tip(&state, None);
+    let group = &tooltip.groups()[0];
+    let levels: Vec<_> = group
+        .rows()
+        .iter()
+        .filter_map(|row| Some(row.end()?.text()))
+        .collect();
+    assert_eq!(levels, ["2%", "90%", "—"]);
+    assert_eq!(group.pills()[0].text, "1 low");
 }

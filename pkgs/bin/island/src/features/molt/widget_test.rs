@@ -44,7 +44,7 @@ fn only_a_new_step_or_a_failure_is_news() {
 #[test]
 fn the_update_tip_keeps_ready_prs_ahead_of_recent_commits() {
     use super::super::state::{Commit, Report, WatchedPr, Watchlist};
-    use super::{Tooltip, Updates, updates_tip};
+    use super::{Updates, updates_tip};
 
     let state = Updates {
         report: Some(Report {
@@ -63,9 +63,11 @@ fn the_update_tip_keeps_ready_prs_ahead_of_recent_commits() {
         }),
         ..Updates::default()
     };
-    let Tooltip::Agenda { rows, .. } = updates_tip(&state) else {
-        panic!("missing updates")
-    };
-    assert_eq!(rows.len(), 4);
-    assert_eq!(&*rows[0].title, "Fix");
+    let tooltip = updates_tip(&state);
+    let group = &tooltip.groups()[0];
+    let pills: Vec<_> = group.pills().iter().map(|pill| &*pill.text).collect();
+    assert_eq!(pills, ["1 ready", "5 incoming"]);
+    assert_eq!(group.rows().len(), 4);
+    assert_eq!(group.rows()[0].value(), "Fix");
+    assert!(group.rows()[1].is_apart());
 }

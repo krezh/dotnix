@@ -15,7 +15,8 @@ use crate::{
     theme::{GREEN, PEACH},
 };
 
-type Row = (String, String, Option<String>, Option<String>);
+/// A row's label, value, figure and the line under it.
+type Said = (String, String, String, String);
 
 fn at(days: u64, hour: u32, minute: u32) -> i64 {
     View::today()
@@ -65,27 +66,23 @@ fn source(name: &str, color: &'static str) -> Source {
     }
 }
 
-fn rows(calendar: &Calendar, now: i64) -> Vec<Row> {
-    agenda(calendar, now)
-        .into_iter()
+fn listed(calendar: &Calendar, now: i64) -> Vec<Row> {
+    let (days, events) = agenda(calendar, now);
+    days.into_iter().chain(events).collect()
+}
+
+fn rows(calendar: &Calendar, now: i64) -> Vec<Said> {
+    listed(calendar, now)
+        .iter()
         .map(|row| {
-            (
-                row.time.to_string(),
-                row.title.to_string(),
-                row.tag.map(|tag| tag.to_string()),
-                row.detail.map(|detail| detail.to_string()),
-            )
+            let end = row.end().map_or("", |figure| figure.text());
+            said(row.label(), row.value(), end, row.under())
         })
         .collect()
 }
 
-fn entry(time: &str, title: &str, tag: Option<&str>, detail: Option<&str>) -> Row {
-    (
-        time.to_owned(),
-        title.to_owned(),
-        tag.map(str::to_owned),
-        detail.map(str::to_owned),
-    )
+fn said(label: &str, value: &str, end: &str, under: &str) -> Said {
+    (label.into(), value.into(), end.into(), under.into())
 }
 
 #[test]
@@ -94,31 +91,21 @@ fn lists_the_event_under_way_then_the_next() {
     assert_eq!(
         rows(&calendar, at(0, 14, 35)),
         [
-            entry(
-                "14:00",
-                "Review",
-                Some("now"),
-                Some("14:00 – 15:00 · 25m left")
-            ),
-            entry("17:30", "Gym", None, Some("17:30 – 18:30 · in 2h 55m")),
+            said("14:00", "Review", "25m left", "Until 15:00"),
+            said("17:30", "Gym", "in 2h 55m", "Until 18:30"),
         ]
     );
     assert_eq!(
         rows(&calendar, at(0, 15, 35)),
-        [entry(
-            "17:30",
-            "Gym",
-            None,
-            Some("17:30 – 18:30 · in 1h 55m")
-        )]
+        [said("17:30", "Gym", "in 1h 55m", "Until 18:30")]
     );
     assert_eq!(
         rows(&calendar, at(0, 19, 0)),
-        [entry(
+        [said(
             "09:30",
             "Standup",
-            None,
-            Some("Tomorrow · 09:30 – 09:45 · in 14h 30m")
+            "in 14h 30m",
+            "Tomorrow · Until 09:45"
         )]
     );
 }
@@ -133,11 +120,11 @@ fn a_later_event_names_its_date() {
     let day = words::day(today.checked_add_days(Days::new(3)).unwrap(), today);
     assert_eq!(
         rows(&calendar, at(0, 9, 0)),
-        [entry(
+        [said(
             "10:00",
             "Dentist",
-            None,
-            Some(&format!("{day} · 10:00 – 11:00 · in 3d 1h"))
+            "in 3d 1h",
+            &format!("{day} · Until 11:00")
         )]
     );
 }
@@ -158,18 +145,13 @@ fn whole_days_lead_and_rows_take_their_calendar_color() {
     assert_eq!(
         rows(&calendar, at(0, 9, 0)),
         [
-            entry("All day", "Holiday", None, None),
-            entry(
-                "14:00",
-                "Review",
-                None,
-                Some("14:00 – 15:00 · Room 3 · in 5h 0m")
-            ),
+            said("All day", "Holiday", "", ""),
+            said("14:00", "Review", "in 5h 0m", "Until 15:00 · Room 3"),
         ]
     );
-    let colors: Vec<u32> = agenda(&calendar, at(0, 9, 0))
+    let colors: Vec<u32> = listed(&calendar, at(0, 9, 0))
         .iter()
-        .map(|row| row.color)
+        .map(Row::color)
         .collect();
     assert_eq!(colors, [PEACH, GREEN]);
 }
@@ -197,12 +179,12 @@ fn says_what_sets_events_apart_and_leaves_out_declined_ones() {
     assert_eq!(
         rows(&calendar, at(0, 9, 0)),
         [
-            entry("All day", "Holiday", None, Some("Free")),
-            entry(
+            said("All day", "Holiday", "", "Free"),
+            said(
                 "14:00",
                 "Review",
-                None,
-                Some("14:00 – 15:00 · Tentative · Repeats · in 5h 0m")
+                "in 5h 0m",
+                "Until 15:00 · Tentative · Repeats"
             ),
         ]
     );
@@ -214,5 +196,5 @@ fn says_nothing_when_turned_off() {
         next_event_tip: false,
         ..calendar()
     };
-    assert!(agenda(&calendar, at(0, 14, 35)).is_empty());
+    assert!(listed(&calendar, at(0, 14, 35)).is_empty());
 }

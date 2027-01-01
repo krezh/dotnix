@@ -17,6 +17,9 @@ use crate::{
 /// The light under the step under way.
 const OPEN_SIZE: f32 = 24.0;
 const TITLE_GLYPH: f32 = 16.0;
+/// From a title to the few words after it, and how much lower they are set.
+const DETAIL_GAP: f32 = 8.0;
+const DETAIL_DROP: f32 = 3.0;
 
 pub(super) fn card_title(title: Title) -> Node {
     let open = title.open.map(|handler| {
@@ -69,7 +72,7 @@ pub(super) fn led(back: Option<Handler>, lead: Option<HeaderLead>) -> Option<Nod
             .text_size(HEADING_SIZE)
             .color(SUBTEXT1)
             .lit(TEXT)
-            .tip("Back")
+            .tip_name("Back")
             .child(text("‹"))
             .on_click(handler)
     });
@@ -89,49 +92,55 @@ pub(super) fn led(back: Option<Handler>, lead: Option<HeaderLead>) -> Option<Nod
 
 fn header_lead(lead: HeaderLead) -> Node {
     let glyph_tint = match &lead.mark {
-        Mark::Glyph(_, tint) => Some(*tint),
-        Mark::Pulsing(inner) | Mark::Marked(inner, ..) => match inner.as_ref() {
+        Some(Mark::Glyph(_, tint)) => Some(*tint),
+        Some(Mark::Pulsing(inner) | Mark::Marked(inner, ..)) => match inner.as_ref() {
             Mark::Glyph(_, tint) => Some(*tint),
             _ => None,
         },
         _ => None,
     };
-    let holder = div()
-        .size(lead.size)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .when_some(glyph_tint, |holder, tint| {
-            holder.bg(tinted(tint, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
-        })
-        .child(mark(
-            &lead.mark,
-            lead.size,
-            if glyph_tint.is_some() { 0.55 } else { 1.0 },
-            "header",
-        ));
-    let holder = match lead.on_click {
-        Some(handler) => holder.on_click(handler),
-        None => holder,
-    };
-    let holder = match lead.on_point {
-        Some(handler) => holder.on_point(handler),
-        None => holder,
-    };
+    let holder = lead.mark.map(|shown| {
+        let holder = div()
+            .size(lead.size)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(glyph_tint, |holder, tint| {
+                holder.bg(tinted(tint, ACCENT_TINT_ALPHA), CONTROL_RADIUS)
+            })
+            .child(mark(
+                &shown,
+                lead.size,
+                if glyph_tint.is_some() { 0.55 } else { 1.0 },
+                "header",
+            ));
+        let holder = match lead.on_click {
+            Some(handler) => holder.on_click(handler),
+            None => holder,
+        };
+        match lead.on_point {
+            Some(handler) => holder.on_point(handler),
+            None => holder,
+        }
+    });
+    let over = !lead.overline.is_empty() || !lead.after.is_empty();
     // Larger, the title and what is over it keep to lines no taller together than the mark.
     let large = lead.title_size.is_some();
+    let gap = if large { LEAD_GAP } else { 10.0 };
     div()
         .min_w(0.0)
         .flex()
         .items_center()
-        .gap(if large { LEAD_GAP } else { 10.0 })
-        .child(holder)
+        .gap(gap)
+        .children(holder)
         .child(
             div()
                 .min_w(0.0)
+                // Short of room, the words after the title give way first.
+                .when(!lead.detail.is_empty(), Node::flex_none)
                 .col()
-                .child(
+                .children(over.then(|| {
                     div()
                         .flex()
                         .text_size(SMALL_SIZE)
@@ -140,8 +149,8 @@ fn header_lead(lead: HeaderLead) -> Node {
                         .child(div().min_w(0.0).truncate().child(text(lead.overline)))
                         .children(lead.after.into_iter().map(|(words, tint)| {
                             div().flex_none().color(tint).child(moving(words).nowrap())
-                        })),
-                )
+                        }))
+                }))
                 .child(
                     div()
                         .truncate()
@@ -153,6 +162,19 @@ fn header_lead(lead: HeaderLead) -> Node {
                         .child(moving(lead.title)),
                 ),
         )
+        .when(!lead.detail.is_empty(), |row| {
+            row.child(
+                div()
+                    .min_w(0.0)
+                    .ml(DETAIL_GAP - gap)
+                    // Smaller, it stands on the title's baseline.
+                    .pt(DETAIL_DROP)
+                    .truncate()
+                    .text_size(SMALL_SIZE)
+                    .color(OVERLAY2)
+                    .child(moving(lead.detail)),
+            )
+        })
 }
 
 fn close_button() -> Node {

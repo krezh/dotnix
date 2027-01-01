@@ -7,7 +7,7 @@ use molt_core::build::{
     flow::{Build, Msg},
     present::{
         self, Action, ActionId, BuildView, ListView, LogView, Side, Status, Step, StepAction,
-        StepProgress, StepState, WarningsCard,
+        StepProgress, StepRun, StepState, WarningsCard,
     },
     rows::{RowContent, RowLook},
 };
@@ -33,6 +33,7 @@ use crate::{
         Width, on,
     },
     theme::{ACCENT, BLUE, CRITICAL, GREEN, OVERLAY1, OVERLAY2, SAPPHIRE, SUBTEXT1, TEXT, YELLOW},
+    tooltip::{Row, Tooltip},
     ui::{BLOCK_GAP, DISPLAY_SIZE, FIGURE_SIZE, TITLE_SIZE},
 };
 
@@ -47,8 +48,34 @@ const TOOLBAR_H: f32 = 36.0 + 1.0;
 const FILTER_W: f32 = 200.0;
 const MORE_H: f32 = 20.0;
 const SPARK_H: f32 = 48.0;
+/// How thick the bar of how far a step has come is.
+const PROGRESS_H: f32 = 8.0;
 /// Between the side column's cards.
 const GRID_GAP: f32 = RAISED_GAP;
+
+/// When a step ran, for how long, and what it did or has done so far.
+fn step_tip(step: &Step, run: &StepRun) -> Tooltip {
+    let color = match step.state {
+        StepState::Failed => CRITICAL,
+        StepState::Done => GREEN,
+        _ => ACCENT,
+    };
+    let time = match &run.to {
+        Some(to) => Row::new("Ran", color, format!("{} → {to}", run.from)),
+        None => Row::new("Since", color, run.from.clone()),
+    };
+    let summary = (!run.summary.is_empty()).then(|| {
+        let label = if step.state == StepState::Now {
+            "So far"
+        } else {
+            "Result"
+        };
+        Row::new(label, color, run.summary.clone())
+    });
+    Tooltip::named(step.name)
+        .row(time.quiet(run.took.clone()))
+        .rows(summary)
+}
 
 /// The steps as a row of cards; pressing a warning count runs `on_warnings`.
 pub(super) fn route(steps: &[Step], on_warnings: Option<&Handler>, p: &PanelCx<'_>) -> Block {
@@ -75,7 +102,7 @@ pub(super) fn route(steps: &[Step], on_warnings: Option<&Handler>, p: &PanelCx<'
                 },
                 warnings: (step.warnings > 0)
                     .then(|| (step.warnings.to_string().into(), on_warnings.cloned())),
-                tip: step.tip.clone().map(Into::into),
+                tip: step.run.as_ref().map(|run| step_tip(step, run)),
                 on_click: step.action.map(|action| {
                     let msg = move || match action {
                         StepAction::View(phase) => Msg::View(phase),
@@ -141,7 +168,13 @@ fn table(list: &ListView, inputs: bool) -> Table {
             ));
             rows.push(TableRow::Line(crate::components::table::Line {
                 cells,
-                tip: (!content.detail.is_empty()).then(|| content.detail.clone().into()),
+                tip: (!content.detail.is_empty()).then(|| {
+                    Tooltip::named(content.title.clone()).row(Row::new(
+                        "Detail",
+                        if failed { CRITICAL } else { tint },
+                        content.detail.clone(),
+                    ))
+                }),
                 under: two.then(|| (1, content.detail.clone().into())),
                 wash: failed.then_some(CRITICAL),
                 busy,
@@ -345,10 +378,13 @@ fn side(shown: &BuildView, height: f32, p: &PanelCx<'_>) -> Vec<Block> {
                     DISPLAY_SIZE,
                     &card_view.estimate,
                 ),
-                Block::Bar(match card_view.fraction {
-                    Some(fraction) => vec![(fraction, ACCENT)],
-                    None => Vec::new(),
-                }),
+                Block::Bar(
+                    PROGRESS_H,
+                    match card_view.fraction {
+                        Some(fraction) => vec![(fraction, ACCENT)],
+                        None => Vec::new(),
+                    },
+                ),
                 Block::caption(card_view.note, OVERLAY2),
                 Block::Rule,
                 Block::Item(

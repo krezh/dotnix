@@ -503,7 +503,7 @@ pub(super) fn toggle(toggle: Toggle, tint: u32, side: f32) -> Node {
         .child(div().absolute().inset(0.0).bg(tinted(tint, alpha), PILL))
         .children(toggle.glyph.map(|path| glyph(path, 16.0 * share, mark)))
         .children(corner)
-        .tip(toggle.label)
+        .tip_name(toggle.label)
         .on_click(toggle.on_click)
 }
 

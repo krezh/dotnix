@@ -2,12 +2,13 @@
 //! `island ctl clipboard clear`.
 
 use super::{
-    commands, panel, picker::Picker, runtime, runtime::Clipboard, settings, state::State, widget,
+    commands, panel, picker::Picker, runtime, runtime::Clipboard, settings::Settings, state::State,
+    widget,
 };
 use crate::bar_widget::BarWidget;
 use crate::{
     control::{Command, Report},
-    features::{Feature, Feed, GlyphSpec, Outcome, PanelCx, Surface, WidgetCx},
+    features::{Feature, Feed, GlyphSpec, Outcome, PanelCx, Reads, Surface, WidgetCx, reads},
     key::Key,
     panel::PanelView,
 };
@@ -21,12 +22,10 @@ impl Feature for Clipboard {
 
     type Event = ();
 
+    const SETTINGS: Reads = reads::<Settings>;
+
     fn start(feed: Feed<State>) -> Self {
         runtime::start(feed)
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 
     fn reload(&self, settings: Option<&toml::Value>) {

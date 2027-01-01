@@ -244,6 +244,7 @@ impl Monitor {
                             key: DEFAULT_ACTION.into(),
                             label: "View".into(),
                             opens: Some(("dashboard".into(), "overview".into())),
+                            main: false,
                         }],
                         transient: true,
                         ..Notice::new(origin, "Battery", title, body)

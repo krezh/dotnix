@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashSet};
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
-use crate::features::parse_settings;
+use crate::limits::{filled, read_as};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -14,12 +14,28 @@ pub(super) struct Settings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Entry {
+    #[serde(deserialize_with = "key")]
     pub(super) key: String,
+    #[serde(deserialize_with = "filled")]
     pub(super) desc: String,
     #[serde(default)]
     pub(super) cmd: Option<String>,
     #[serde(default)]
     pub(super) submenu: Vec<Entry>,
+}
+
+fn key<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    read_as(deserializer, |key| {
+        let mut chars = key.chars();
+        let one = chars
+            .next()
+            .is_some_and(|key| !key.is_whitespace() && !key.is_control());
+        if one && chars.next().is_none() {
+            Ok(key.to_owned())
+        } else {
+            Err(format!("key {key:?} must be one character"))
+        }
+    })
 }
 
 impl Settings {
@@ -37,21 +53,8 @@ fn check_level(entries: &[Entry], at: &str) -> Result<(), String> {
     }
     let mut keys = HashSet::new();
     for entry in entries {
-        let mut chars = entry.key.chars();
-        let one = chars
-            .next()
-            .filter(|key| !key.is_whitespace() && !key.is_control());
-        if one.is_none() || chars.next().is_some() {
-            return Err(format!(
-                "menu {at}: key {:?} must be one character",
-                entry.key
-            ));
-        }
         if !keys.insert(entry.key.as_str()) {
             return Err(format!("menu {at}: key {:?} is used twice", entry.key));
-        }
-        if entry.desc.trim().is_empty() {
-            return Err(format!("menu {at}: key {:?} needs a desc", entry.key));
         }
         let command = entry
             .cmd
@@ -75,10 +78,6 @@ fn check_level(entries: &[Entry], at: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-pub(super) fn check(settings: &toml::Value) -> Result<(), String> {
-    parse_settings::<Settings>(settings)?.check()
 }
 
 #[cfg(test)]

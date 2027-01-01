@@ -1,109 +1,115 @@
 use super::{format, overview};
 use crate::{
-    features::ai::state::{Limit, Provider, Source, State},
-    theme::{CRITICAL, GREEN, YELLOW},
-    tooltip::{MeterGroup, MeterRow, Tooltip},
+    features::ai::state::{Limit, Provider, Severity, Source, State},
+    theme::{ACCENT, CRITICAL, GREEN, OVERLAY2, YELLOW},
+    tooltip::{Row, Tooltip},
 };
 
-fn row(provider: &Provider, limit: &Limit, now: i64) -> MeterRow {
-    let freshness = provider.freshness_of(limit);
-    let label = overview::short_label(&limit.label, &provider.limits);
-    let (detail_label, detail) = format::reset(limit.resets_at, freshness, now);
-    MeterRow {
-        label: match label.as_str() {
-            "5 Hour" => "5h".into(),
-            "7 Day" => "Weekly".into(),
-            _ => label.into(),
-        },
-        percent: limit.used.clamp(0.0, 100.0) as u8,
-        value: format::percent(limit.used).into(),
-        color: overview::bar_color(limit, freshness.is_fresh()),
-        detail_label: detail_label.into(),
-        detail: detail.into(),
+/// What a limit is called where there is little room.
+pub(super) fn window(limit: &Limit, limits: &[Limit]) -> String {
+    let label = overview::short_label(&limit.label, limits);
+    match label.as_str() {
+        "5 Hour" => "5h".to_owned(),
+        "7 Day" => "Weekly".to_owned(),
+        _ => label,
     }
 }
 
-pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64) -> Tooltip {
-    if sources.is_empty() {
-        return Tooltip::text("AI usage · disabled");
+fn row(provider: &Provider, limit: &Limit, now: i64) -> Row {
+    let freshness = provider.freshness_of(limit);
+    let color = match limit.severity {
+        _ if !freshness.is_fresh() => OVERLAY2,
+        // It runs out before it resets, at this pace.
+        Severity::Ok if limit.exhausts_at.is_some() => YELLOW,
+        severity => format::color(severity),
+    };
+    Row::meter(
+        window(limit, &provider.limits),
+        color,
+        format::percent(limit.used),
+        limit.used.clamp(0.0, 100.0) as u8,
+    )
+    .quiet(format::reset(limit.resets_at, freshness, now))
+}
+
+/// An account's limits; `several` of one provider are told apart by whose they are.
+fn account(provider: &Provider, several: bool, now: i64) -> Tooltip {
+    let brand = provider.brand();
+    let mut tip = Tooltip::named(brand.brand).glyph(Some(brand.logo.as_path()), brand.color);
+    if !provider.freshness.is_fresh() {
+        tip = tip.pill(format::freshness(provider.freshness), YELLOW);
+    } else if let Some(saved) = format::saved_resets(provider) {
+        tip = tip.pill(saved, GREEN);
     }
-    let mut groups = Vec::new();
-    let mut oldest = i64::MAX;
-    let mut all_fresh = true;
+    let age = format::ago(provider.fetched_at, now);
+    tip.note(if several && !provider.account.is_empty() {
+        format!("{} · {age}", provider.account)
+    } else {
+        age
+    })
+    .rows(
+        provider
+            .limits
+            .iter()
+            .map(|limit| row(provider, limit, now)),
+    )
+}
+
+fn nothing(sources: &[Source], state: &State) -> Tooltip {
+    let (stands, color) = if sources.is_empty() {
+        ("Disabled", OVERLAY2)
+    } else if state.refreshing {
+        ("Refreshing…", ACCENT)
+    } else if !state.issues.is_empty() {
+        ("Unavailable", CRITICAL)
+    } else if state.attempted_at.is_none() {
+        ("Not refreshed yet", OVERLAY2)
+    } else {
+        ("No usage data", OVERLAY2)
+    };
+    let source = sources.first().copied().unwrap_or(Source::Claude);
+    Tooltip::named("AI usage")
+        .glyph(Some(source.info().logo.as_path()), OVERLAY2)
+        .pill(stands, color)
+}
+
+pub(in crate::features::ai) fn usage(sources: &[Source], state: &State, now: i64) -> Tooltip {
+    let mut accounts = Vec::new();
     for &source in sources {
         let providers: Vec<_> = state
             .providers
             .iter()
-            .filter(|p| p.source == source && !p.is_empty())
+            .filter(|provider| provider.source == source && !provider.is_empty())
             .collect();
-        let start = groups.len();
-        for provider in &providers {
-            let brand = provider.brand();
-            let title = if providers.len() > 1 && !provider.account.is_empty() {
-                format!("{} · {}", brand.brand, provider.account).into()
-            } else {
-                brand.brand.into()
-            };
-            let mut notes = Vec::new();
-            if provider.freshness.is_fresh() {
-                oldest = oldest.min(provider.fetched_at);
-                if let Some(saved) = format::saved_resets(provider) {
-                    notes.push((saved.into(), GREEN));
-                }
-            } else {
-                all_fresh = false;
-                let status = format::freshness(provider.freshness);
-                let age = format::ago(provider.fetched_at, now);
-                notes.push((format!("{status} · {age}").into(), YELLOW));
-            }
-            groups.push(MeterGroup {
-                icon: brand.logo.to_path_buf(),
-                color: brand.color,
-                title,
-                rows: provider
-                    .limits
-                    .iter()
-                    .map(|limit| row(provider, limit, now))
-                    .collect(),
-                notes,
+        let several = providers.len() > 1;
+        let (theirs, others): (Vec<_>, Vec<_>) = state
+            .issues
+            .iter()
+            .filter(|issue| issue.source == source)
+            .partition(|issue| {
+                providers.iter().any(|provider| {
+                    provider.account == issue.account || (issue.account.is_empty() && !several)
+                })
             });
-        }
-        for issue in state.issues.iter().filter(|issue| issue.source == source) {
-            all_fresh = false;
-            let note = (issue.message.as_str().into(), CRITICAL);
-            if let Some(index) = providers.iter().position(|p| {
-                p.account == issue.account || (issue.account.is_empty() && providers.len() == 1)
-            }) {
-                groups[start + index].notes.push(note);
-                continue;
-            }
+        let problem = |message: &str| Row::new("Error", CRITICAL, message.to_owned());
+        accounts.extend(providers.iter().map(|provider| {
+            let issues = theirs.iter().filter(|issue| {
+                provider.account == issue.account || (issue.account.is_empty() && !several)
+            });
+            account(provider, several, now).rows(issues.map(|issue| problem(&issue.message)))
+        }));
+        accounts.extend(others.iter().map(|issue| {
             let info = source.info();
-            groups.push(MeterGroup {
-                icon: info.logo.to_path_buf(),
-                color: info.color,
-                title: info.brand.into(),
-                rows: Vec::new(),
-                notes: vec![note],
-            });
-        }
+            Tooltip::named(info.brand)
+                .glyph(Some(info.logo.as_path()), info.color)
+                .pill("Unavailable", CRITICAL)
+                .row(problem(&issue.message))
+        }));
     }
-    if groups.is_empty() {
-        return Tooltip::text(if state.refreshing {
-            "AI usage · refreshing…"
-        } else if !state.issues.is_empty() {
-            "AI usage · unavailable"
-        } else if state.attempted_at.is_none() {
-            "AI usage · not refreshed yet"
-        } else {
-            "AI usage · no usage data"
-        });
-    }
-    let footer =
-        (all_fresh && oldest > 0).then(|| format!("Updated {}", format::ago(oldest, now)).into());
-    Tooltip::Meters {
-        groups: groups.into(),
-        footer,
-    }
+    accounts
+        .into_iter()
+        .reduce(Tooltip::and)
+        .unwrap_or_else(|| nothing(sources, state))
 }
 
 #[cfg(test)]

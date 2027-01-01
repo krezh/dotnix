@@ -1,8 +1,8 @@
 //! A menu of keys, each running a command or opening a further menu, replacing wlr-which-key.
 
-use super::{panel, settings, settings::Settings, state::Local};
+use super::{panel, settings::Settings, state::Local};
 use crate::{
-    features::{Current, Feature, Feed, Outcome, PanelCx, Surface},
+    features::{Current, Feature, Feed, Outcome, PanelCx, Reads, Surface, parse_settings},
     key::Key,
     panel::PanelView,
 };
@@ -19,6 +19,8 @@ impl Feature for WhichKey {
 
     type Event = ();
 
+    const SETTINGS: Reads = |section| parse_settings::<Settings>(section)?.check();
+
     fn start(feed: Feed<()>) -> Self {
         Self {
             settings: feed.current(),
@@ -27,10 +29,6 @@ impl Feature for WhichKey {
 
     fn reload(&self, settings: Option<&toml::Value>) {
         self.settings.set(settings);
-    }
-
-    fn check_settings(settings: &toml::Value) -> Result<(), String> {
-        settings::check(settings)
     }
 }
 

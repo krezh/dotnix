@@ -3,7 +3,7 @@
 //! are none; two lists passing side by side, and lines opening over a list.
 
 use crate::{
-    panel::{Block, Cover, EmptyView, FrameView, Place, Placed, SharedString},
+    panel::{Block, Cover, EmptyView, FrameView, Listed, Place, Placed, SharedString},
     ui::INSET,
 };
 
@@ -66,6 +66,8 @@ pub struct Stack {
     pub height: f32,
     pub scroll: Option<Scroll>,
     pub empty: Option<Empty>,
+    /// Names the list whose rows they are, the hover then gliding from one to the next.
+    pub glides: Option<SharedString>,
 }
 
 fn place(y: f32, height: f32, opacity: f32) -> Place {
@@ -240,7 +242,10 @@ pub fn stack(stack: Stack) -> Block {
         rewind: None,
         aside: INSET,
         spill: INSET,
-        list: None,
+        list: stack.glides.map(|scroll| Listed {
+            scroll,
+            ..Listed::default()
+        }),
         blocks,
     })
 }

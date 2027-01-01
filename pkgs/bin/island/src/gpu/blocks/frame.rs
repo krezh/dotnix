@@ -62,6 +62,16 @@ pub(super) fn frame(view: FrameView, children: Vec<Node>) -> Node {
             .gap(gap)
             .card(GROUP_RADIUS)
             .children(children),
+        Look::Card { pad } => div()
+            .px(pad)
+            .col()
+            .justify_center()
+            .when_some(min_height, Node::min_h)
+            .card(GROUP_RADIUS)
+            .when(on_click.is_some(), |node| {
+                node.child(div().absolute().inset(0.0).hover(GROUP_RADIUS))
+            })
+            .children(children),
         Look::Inset | Look::Plain | Look::Washed(_) | Look::Row { .. } => div()
             .when_some(row_pad, |node, pad| {
                 node.px(pad)

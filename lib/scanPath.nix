@@ -184,19 +184,17 @@ in
     }:
     let
       inherit
-        (
-          (scan {
-            inherit basePath;
-            config = {
-              inherit
-                extensions
-                excludeFiles
-                excludePatterns
-                includePatterns
-                ;
-            };
-          })
-        )
+        (scan {
+          inherit basePath;
+          config = {
+            inherit
+              extensions
+              excludeFiles
+              excludePatterns
+              includePatterns
+              ;
+          };
+        })
         paths
         ;
 

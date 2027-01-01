@@ -29,6 +29,7 @@ use crate::{
     },
     theme::{ACCENT, CRITICAL, GREEN, LAVENDER, MAUVE, OVERLAY1, OVERLAY2, SUBTEXT1, TEXT, YELLOW},
     time,
+    tooltip::{Row, Tooltip},
     ui::{BLOCK_GAP, DISPLAY_SIZE, INSET, SMALL_SIZE, TITLE_SIZE},
 };
 
@@ -141,11 +142,16 @@ fn changes(
                     ),
                 ],
                 tip: Some(
-                    change
-                        .opens
-                        .as_ref()
-                        .map_or_else(|| change.version_plain.clone(), |(_, _, tip)| tip.clone())
-                        .into(),
+                    Tooltip::named(change.name.clone())
+                        .rows((!change.path).then(|| {
+                            Row::new("Version", hue(group.hue), change.version_plain.clone())
+                        }))
+                        .rows(
+                            change
+                                .opens
+                                .as_ref()
+                                .map(|(_, _, shows)| Row::new("Opens", ACCENT, *shows)),
+                        ),
                 ),
                 on_click: opens.map(|opens| {
                     p.on_local::<Molt>(move |molt, view: &mut View| match &opens {

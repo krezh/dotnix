@@ -19,22 +19,13 @@ fn reads_reports_from_before_the_watchlist() {
 }
 
 #[test]
-fn sums_up_incoming_changes_and_ready_prs() {
-    let mut report: Report = serde_json::from_str(CHECK).unwrap();
-    let updates = |report: &Report| Updates {
-        report: Some(report.clone()),
+fn counts_incoming_changes_and_ready_prs() {
+    let report: Report = serde_json::from_str(CHECK).unwrap();
+    let updates = Updates {
+        report: Some(report),
         ..Updates::default()
     };
-    assert_eq!(updates(&report).summary(), "5 incoming changes");
-    if let Some(watchlist) = report.watchlist.as_mut() {
-        watchlist.ready = 1;
-    }
-    assert_eq!(
-        updates(&report).summary(),
-        "5 incoming changes · 1 watched PR ready"
-    );
-    report.incoming = 0;
-    assert_eq!(updates(&report).summary(), "1 watched PR ready");
+    assert_eq!((updates.incoming(), updates.ready()), (5, 0));
 }
 
 fn reviewed() -> Updates {

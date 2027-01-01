@@ -43,22 +43,31 @@ var ListServicesCmd = &cobra.Command{
 			return
 		}
 
-		headers := []string{"Service Name", "Last Run", "Timer Status", "Next Run"}
+		lastBackups, lastErr := km.LastAutomatedBackups()
+		if lastErr != nil {
+			log.Warn("Could not read backup times from the repository", "error", lastErr)
+		}
+
+		headers := []string{"Service Name", "Last Backup", "Timer Status", "Next Run"}
 		var rows [][]string
 
 		for _, service := range services {
-			// Get last run time
-			lastRun := getServiceLastRun(fmt.Sprintf("kopia-backup-%s.service", service))
+			lastBackup := "Never"
+			if t, ok := lastBackups[service]; ok {
+				lastBackup = formatAge(time.Since(t))
+			} else if lastErr != nil {
+				lastBackup = "Unknown"
+			}
 
 			// Get timer status and next run
 			timerName := fmt.Sprintf("kopia-backup-%s.timer", service)
 			timerStatus := getServiceActiveStatus(timerName)
 			nextRun := getTimerNextRun(timerName)
 
-			rows = append(rows, []string{service, lastRun, timerStatus, nextRun})
+			rows = append(rows, []string{service, lastBackup, timerStatus, nextRun})
 		}
 
-		fmt.Print(ui.RenderTable("Available Backup Services", headers, rows))
+		ui.Println(ui.RenderTable("Available Backup Services", headers, rows))
 	},
 }
 
@@ -71,58 +80,22 @@ func getServiceActiveStatus(serviceName string) string {
 	}
 	status := strings.TrimSpace(string(output))
 	if status == "active" {
-		return "\033[32mactive\033[0m" // Green
-	} else if status == "inactive" {
-		return "\033[90minactive\033[0m" // Gray
+		return ui.SuccessStyle.Render(status)
 	}
 	return status
 }
 
-// getServiceLastRun extracts last run time for a service and formats it relatively.
-func getServiceLastRun(serviceName string) string {
-	cmd := exec.Command("systemctl", "--user", "show", serviceName, "--property=ExecMainStartTimestamp")
-	output, err := cmd.Output()
-	if err != nil {
-		return "Never"
+func formatAge(age time.Duration) string {
+	switch {
+	case age < time.Minute:
+		return "Just now"
+	case age < time.Hour:
+		return fmt.Sprintf("%dm ago", int(age.Minutes()))
+	case age < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(age.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(age.Hours()/24))
 	}
-
-	line := strings.TrimSpace(string(output))
-	if !strings.HasPrefix(line, "ExecMainStartTimestamp=") {
-		return "Never"
-	}
-
-	timestamp := strings.TrimPrefix(line, "ExecMainStartTimestamp=")
-	if timestamp == "" || timestamp == "0" {
-		return "Never"
-	}
-
-	// Parse the timestamp format: "Mon 2006-01-02 15:04:05 MST"
-	if t, err := time.Parse("Mon 2006-01-02 15:04:05 MST", timestamp); err == nil {
-		now := time.Now()
-		duration := now.Sub(t)
-
-		// Format relative time
-		if duration < time.Minute {
-			return "Just now"
-		} else if duration < time.Hour {
-			return fmt.Sprintf("%.0fm ago", duration.Minutes())
-		} else if duration < 24*time.Hour {
-			return fmt.Sprintf("%.0fh ago", duration.Hours())
-		} else {
-			days := int(duration.Hours() / 24)
-			return fmt.Sprintf("%dd ago", days)
-		}
-	}
-
-	// Fallback: show just the date part
-	if strings.Contains(timestamp, " ") {
-		parts := strings.Fields(timestamp)
-		if len(parts) >= 3 {
-			return fmt.Sprintf("%s %s", parts[0], parts[2][:5])
-		}
-	}
-
-	return "Unknown"
 }
 
 // getTimerNextRun parses the next run time for a timer and formats it succinctly.

@@ -333,6 +333,10 @@ fn message(kind: Kind, notification: &Notification, look: Look, standing: Standi
     let item = Item {
         id: kind.element_id("item"),
         lead: Some(Lead {
+            tint: match &mark {
+                Mark::Glyph(_, tint) => Some(*tint),
+                _ => None,
+            },
             mark: Some(mark),
             size: Some(ICON),
             ..Default::default()
@@ -360,7 +364,7 @@ fn message(kind: Kind, notification: &Notification, look: Look, standing: Standi
             glyph: action.icon.clone(),
             color: None,
             label: action.label.clone().into(),
-            active: false,
+            active: action.main,
             badge: None,
             enabled: true,
             busy: false,
@@ -543,6 +547,7 @@ pub fn missed(rows: &MissedList, looks: Vec<RowLook>, empty: EmptyView) -> Block
             still: rows.full_height(),
         }),
         empty,
+        glides: None,
     })
 }
 
@@ -605,6 +610,7 @@ pub fn earlier(list: &EarlierList, mut looks: Vec<Option<Look>>, empty: EmptyVie
             still: list.full_height(),
         }),
         empty,
+        glides: None,
     })
 }
 

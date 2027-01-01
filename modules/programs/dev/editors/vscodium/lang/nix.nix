@@ -2,6 +2,9 @@
 {
   flake.modules.homeManager.editors =
     { lib, pkgs, ... }:
+    let
+      nib = inputs.nib.packages.${pkgs.stdenv.hostPlatform.system};
+    in
     {
       vscodium.extensionIds = [
         "jnoortheen.nix-ide"
@@ -10,7 +13,18 @@
 
       programs.vscodium = {
         profiles.default = {
+          extensions = [
+            (pkgs.vscode-utils.buildVscodeExtension {
+              pname = "nib-vscode";
+              inherit (nib.vscode-extension) version;
+              src = nib.vscode-extension;
+              vscodeExtPublisher = "manic-systems";
+              vscodeExtName = "nib-vscode";
+              vscodeExtUniqueId = "manic-systems.nib-vscode";
+            })
+          ];
           userSettings = {
+            nib.server.path = lib.getExe nib.default;
             nix = {
               enableLanguageServer = true;
               serverPath = lib.getExe pkgs.nixd;
