@@ -3,9 +3,12 @@
 
 use super::{Bluetooth, glyphs, runtime::Request, state::State};
 use crate::{
-    features::{Battery, PanelCx},
-    panel::ActionTile,
+    components::card,
+    features::{Battery, PanelCx, Surface, battery},
+    panel::{self, ActionTile, Block, Item, Lead, Mark, Trail, TrailButton},
+    panels,
     theme::BLUE,
+    ui::TITLE_SIZE,
 };
 
 pub fn switches(state: &State, p: &PanelCx<'_>) -> Vec<ActionTile> {
@@ -40,6 +43,57 @@ pub fn batteries(state: &State) -> Vec<Battery> {
                 level: device.battery?,
                 charging: false,
             })
+        })
+        .collect()
+}
+
+pub fn device_cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
+    state
+        .connected()
+        .filter_map(|device| {
+            let level = device.battery?;
+            let mut detail = vec!["Bluetooth".to_owned()];
+            if let Some(codec) = &device.codec {
+                detail.push(codec.clone());
+            }
+            if let Some(rssi) = device.rssi {
+                detail.push(format!("{rssi} dBm"));
+            }
+            let open = TrailButton {
+                label: None,
+                glyph: p.glyph("tab-bluetooth"),
+                turned: false,
+                tint: None,
+                on_click: panel::on(|ui| ui.open(Bluetooth::panel_handle())),
+            };
+            let header = Item {
+                id: format!("devices-bt-{}", device.address).into(),
+                lead: Some(Lead {
+                    mark: p
+                        .glyph(glyphs::device(&device.icon))
+                        .map(|path| Mark::Glyph(path, BLUE)),
+                    size: Some(16.0),
+                    whole: true,
+                    ..Default::default()
+                }),
+                title: device.name.clone().into(),
+                title_size: Some(TITLE_SIZE),
+                trail: vec![Trail::Button(open)],
+                ..Default::default()
+            };
+            Some(Block::Card(
+                None,
+                card::Size::Medium,
+                vec![
+                    Block::Item(header, Vec::new()),
+                    panels::battery_bar(
+                        format!("devices-bt-{}-battery", device.address),
+                        detail.join(" · "),
+                        Some(level),
+                        battery::level_color(level),
+                    ),
+                ],
+            ))
         })
         .collect()
 }

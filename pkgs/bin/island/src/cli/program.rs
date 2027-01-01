@@ -81,6 +81,12 @@ pub const ISLAND: &[Opt] = &[
     },
 ];
 
+pub const CHECK: &[Opt] = &[opt(
+    "config",
+    ("path", Kind::Path),
+    "Config file, by default $XDG_CONFIG_HOME/island/config.toml",
+)];
+
 pub const LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 
 fn times() -> Vec<&'static str> {
@@ -265,6 +271,13 @@ pub fn commands() -> Vec<Sub> {
             note: Some(
                 "greetd starts it inside umbriel. With --preview before it, any password but wrong logs in.",
             ),
+            for_programs: false,
+        },
+        Sub {
+            name: "check",
+            about: "Validate a config file and exit",
+            takes: Takes::Options(CHECK),
+            note: Some("Also accepts a path directly: island check /path/to/config.toml."),
             for_programs: false,
         },
         Sub {

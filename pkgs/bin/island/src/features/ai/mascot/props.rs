@@ -180,14 +180,7 @@ fn nub(
     stroke_loop(shapes, &placed, width, color(rgb(CRUST), alpha));
 }
 
-fn baby_jelly(
-    shapes: &mut Vec<Shape>,
-    cx: f32,
-    ground_y: f32,
-    size: f32,
-    tint: u32,
-    small: bool,
-) {
+fn baby_jelly(shapes: &mut Vec<Shape>, cx: f32, ground_y: f32, size: f32, tint: u32, small: bool) {
     let bw = size;
     let bh = bw / 1.35;
     let cy = ground_y - bh / 2.0;
@@ -712,8 +705,22 @@ fn paint_running(f: &Frame, shapes: &mut Vec<Shape>) {
         w * if f.small { 0.12 } else { 0.10 } * p,
         h * if f.small { 0.13 } else { 0.11 } * p,
     );
-    nub(shapes, f, false, (-kw * 0.64, ky - kh * 0.72 - l_up), nr, -0.2);
-    nub(shapes, f, false, (kw * 0.64, ky - kh * 0.72 - r_up), nr, 0.2);
+    nub(
+        shapes,
+        f,
+        false,
+        (-kw * 0.64, ky - kh * 0.72 - l_up),
+        nr,
+        -0.2,
+    );
+    nub(
+        shapes,
+        f,
+        false,
+        (kw * 0.64, ky - kh * 0.72 - r_up),
+        nr,
+        0.2,
+    );
 
     if f.detail {
         let sp = (f.clock * 3.0).rem_euclid(1.0);
@@ -1019,7 +1026,10 @@ fn paint_asleep(f: &Frame, shapes: &mut Vec<Shape>) {
                 let (sa, ca) = a.sin_cos();
                 stroke(
                     shapes,
-                    &f.face(vec![(mx + ca * r1, my + sa * r1), (mx + ca * r2, my + sa * r2)]),
+                    &f.face(vec![
+                        (mx + ca * r1, my + sa * r1),
+                        (mx + ca * r2, my + sa * r2),
+                    ]),
                     1.3,
                     color(rgb(TEXT), 1.0 - p),
                 );
@@ -1073,11 +1083,12 @@ fn paint_cheering(f: &Frame, shapes: &mut Vec<Shape>) {
     let count = if f.small { 3 } else { 4 };
     for (i, tint) in cols.into_iter().take(count).enumerate() {
         let sp = (f.clock * 1.25 + i as f32 / count as f32).rem_euclid(1.0);
-        let a = -PI * if f.small {
-            0.20 + i as f32 * 0.30
-        } else {
-            0.16 + i as f32 * 0.22
-        };
+        let a = -PI
+            * if f.small {
+                0.20 + i as f32 * 0.30
+            } else {
+                0.16 + i as f32 * 0.22
+            };
         let dist = f.side * (0.29 + sp * 0.14);
         let sr = f.side * if f.small { 0.082 } else { 0.042 } * (sp * PI).sin();
         if sr <= 0.4 {

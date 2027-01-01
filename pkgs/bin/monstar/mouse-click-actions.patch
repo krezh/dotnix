@@ -1,0 +1,86 @@
+diff -ruN a/src/App.zig b/src/App.zig
+--- a/src/App.zig	2026-12-29 20:18:16.613237252 +0100
++++ b/src/App.zig	2026-12-29 20:18:27.995731265 +0100
+@@ -4055,9 +4055,22 @@
+                 self.forwardMouseButton(button, mouse_button.?);
+                 return;
+             }
+-            if (button.button == 274 and button.state == .pressed) {
+-                // BTN_MIDDLE: paste the primary selection.
+-                self.beginPaste(.primary);
++            if (button.button == 273 and button.state == .pressed) {
++                switch (self.config.right_click_action) {
++                    .ignore => {},
++                    .paste => self.beginPaste(.clipboard),
++                    .copy => self.copyToClipboard(),
++                    .@"copy-or-paste" => if (self.term.screens.active.selection != null)
++                        self.copyToClipboard()
++                    else
++                        self.beginPaste(.clipboard),
++                }
++            } else if (button.button == 274 and button.state == .pressed) {
++                switch (self.config.middle_click_action) {
++                    .@"primary-paste" => self.beginPaste(.primary),
++                    .@"clipboard-paste" => self.beginPaste(.clipboard),
++                    .ignore => {},
++                }
+             }
+         },
+         .axis_source => |source| self.scroll_source = source.axis_source,
+diff -ruN a/src/Config.zig b/src/Config.zig
+--- a/src/Config.zig	2026-12-29 20:18:16.613165092 +0100
++++ b/src/Config.zig	2026-12-29 20:18:27.984731234 +0100
+@@ -171,6 +171,8 @@
+ copy_highlight_duration: u32 = 200,
+ /// Where a finished mouse selection is copied.
+ copy_on_select: CopyOnSelect = .primary,
++right_click_action: RightClickAction = .ignore,
++middle_click_action: MiddleClickAction = .@"primary-paste",
+ /// Whether applications may read the clipboard and primary selection with
+ /// OSC 52, or must ask first. OSC 5522 reads keep their own paste grants.
+ clipboard_read: ClipboardRead = .ask,
+@@ -208,6 +210,8 @@
+ /// Parsed from Ghostty's values: `false` is `off`, `true` is `primary`, and
+ /// `clipboard` copies to both the primary selection and the clipboard.
+ pub const CopyOnSelect = enum { off, primary, clipboard };
++pub const RightClickAction = enum { ignore, paste, copy, @"copy-or-paste" };
++pub const MiddleClickAction = enum { @"primary-paste", @"clipboard-paste", ignore };
+ /// `deny` answers OSC 52 reads with an empty report, as for an empty
+ /// clipboard, and keeps OSC 52 writes working.
+ pub const ClipboardRead = enum { allow, deny, ask };
+@@ -505,6 +509,10 @@
+             .clipboard
+         else
+             return error.InvalidValue;
++    } else if (std.mem.eql(u8, key, "right-click-action")) {
++        self.right_click_action = std.meta.stringToEnum(RightClickAction, value) orelse return error.InvalidValue;
++    } else if (std.mem.eql(u8, key, "middle-click-action")) {
++        self.middle_click_action = std.meta.stringToEnum(MiddleClickAction, value) orelse return error.InvalidValue;
+     } else if (std.mem.eql(u8, key, "clipboard-read")) {
+         self.clipboard_read = std.meta.stringToEnum(ClipboardRead, value) orelse return error.InvalidValue;
+     } else if (std.mem.eql(u8, key, "background-opacity")) {
+@@ -1597,3 +1605,24 @@
+     try std.testing.expectEqual(FontSize{ .points = 11 }, config.font_size);
+     try std.testing.expectEqualStrings("literal", config.app_id);
+ }
++
++test "right-click-action and middle-click-action parse and validate" {
++    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
++    defer arena_state.deinit();
++    const arena = arena_state.allocator();
++
++    const defaults: Config = .{};
++    try std.testing.expectEqual(RightClickAction.ignore, defaults.right_click_action);
++    try std.testing.expectEqual(MiddleClickAction.@"primary-paste", defaults.middle_click_action);
++
++    const parsed = parse(arena,
++        \\right-click-action = copy-or-paste
++        \\middle-click-action = clipboard-paste
++    );
++    try std.testing.expectEqual(RightClickAction.@"copy-or-paste", parsed.right_click_action);
++    try std.testing.expectEqual(MiddleClickAction.@"clipboard-paste", parsed.middle_click_action);
++
++    var invalid: Config = .{};
++    try std.testing.expectError(error.InvalidValue, invalid.set(arena, "right-click-action", "bogus"));
++    try std.testing.expectError(error.InvalidValue, invalid.set(arena, "middle-click-action", "bogus"));
++}

@@ -25,7 +25,6 @@
         kernelModules = [ "kvm-amd" ]; # AMD hardware virtualization
         kernel.sysctl = {
           "kernel.nmi_watchdog" = 0; # off: costs a little power/latency, only useful for debugging hard lockups
-          "kernel.sched_bore" = "1"; # CachyOS BORE scheduler; favours interactive tasks
           "vm.swappiness" = 1; # swap only under real memory pressure — zswap absorbs the rest
         };
         consoleLogLevel = 0;

@@ -110,7 +110,11 @@ fn poking_while_asleep_pops_the_sleep_bubble_and_recovers() {
     let mut body = Body::new(false, asleep, start, 1);
     assert!(body.pose(start).bubble_pop.is_none());
     body.poke(start);
-    assert!(body.pose(start + Duration::from_millis(100)).bubble_pop.is_some());
+    assert!(
+        body.pose(start + Duration::from_millis(100))
+            .bubble_pop
+            .is_some()
+    );
     let later = start + Duration::from_secs(3);
     body.wake(later);
     assert!(body.pose(later).bubble_pop.is_none());

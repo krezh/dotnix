@@ -121,6 +121,7 @@ pub fn cards(state: &State, p: &PanelCx<'_>) -> Vec<Block> {
             history: None,
             phase: None,
         },
+        on_click: None,
     };
     let numbers = vec![
         number("Download", down, &down_unit, TEAL),

@@ -76,17 +76,20 @@ impl Island {
                 local.panel_opened();
             });
         }
-        if mode == Mode::Open(Panel::Dashboard) {
-            let watches: Vec<Box<dyn Any>> = features::dashboard_tabs()
-                .into_iter()
-                .filter_map(|(name, _, _)| self.stage.features.get(name)?.panel_opened())
-                .chain(
-                    self.stage
-                        .features
-                        .iter()
-                        .filter_map(|feature| feature.dashboard_opened()),
-                )
+        if matches!(mode, Mode::Open(Panel::Dashboard | Panel::Devices)) {
+            let mut watches: Vec<Box<dyn Any>> = self
+                .stage
+                .features
+                .iter()
+                .filter_map(|feature| feature.dashboard_opened())
                 .collect();
+            if mode == Mode::Open(Panel::Dashboard) {
+                watches.extend(
+                    features::dashboard_tabs()
+                        .into_iter()
+                        .filter_map(|(name, _, _)| self.stage.features.get(name)?.panel_opened()),
+                );
+            }
             self.panel_watch = Some(Box::new(watches));
         }
         self.offsets = match mode {

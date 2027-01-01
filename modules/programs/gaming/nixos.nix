@@ -2,6 +2,56 @@
 {
   flake.modules.nixos.gaming =
     { pkgs, ... }:
+    let
+      systemctl = "${pkgs.systemd}/bin/systemctl";
+      setSystemCpus = cpus: "${systemctl} set-property --runtime system.slice AllowedCPUs=${cpus}";
+      reservedSystemCpus = "8-15,24-31";
+      allCpus = "0-31";
+
+      gamemodeHook =
+        {
+          name,
+          verb,
+          cpus,
+          title,
+          success,
+          failure,
+        }:
+        "${pkgs.writeShellScript name ''
+          id_file="$XDG_RUNTIME_DIR/gamemode-notification-id"
+
+          notify() {
+            local replace=()
+            local id
+            if [[ -r $id_file ]] && read -r id < "$id_file" && [[ $id =~ ^[0-9]+$ ]]; then
+              replace=(--replace-id="$id")
+            fi
+            ${pkgs.libnotify}/bin/notify-send \
+              --app-name=GameMode \
+              --icon=applications-games \
+              --print-id \
+              "''${replace[@]}" \
+              "$@" > "$id_file"
+          }
+
+          system_cpus_are() {
+            local current
+            for _ in {1..10}; do
+              read -r current < /sys/fs/cgroup/system.slice/cpuset.cpus.effective
+              [[ $current == "$1" ]] && return 0
+              ${pkgs.coreutils}/bin/sleep 0.1
+            done
+            return 1
+          }
+
+          if ${systemctl} ${verb} game-cores.service && system_cpus_are ${cpus}; then
+            notify --transient --expire-time=3000 --hint=boolean:suppress-sound:true \
+              "${title}" "${success}"
+          else
+            notify --expire-time=10000 "${title}, with a problem" "${failure}"
+          fi
+        ''}";
+    in
     {
       imports = [
         inputs.steam-config-nix.nixosModules.default
@@ -30,7 +80,31 @@
 
       services = {
         lact.enable = true;
+        scx-loader = {
+          enable = true;
+          config.default_sched = "scx_bpfland";
+        };
       };
+
+      systemd.services.game-cores = {
+        description = "Keep system services off the X3D cache cores";
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = setSystemCpus reservedSystemCpus;
+          ExecStop = setSystemCpus allCpus;
+        };
+      };
+
+      security.polkit.extraConfig = ''
+        polkit.addRule(function(action, subject) {
+          if (action.id == "org.freedesktop.systemd1.manage-units" &&
+              action.lookup("unit") == "game-cores.service" &&
+              subject.isInGroup("gamemode")) {
+            return polkit.Result.YES;
+          }
+        });
+      '';
 
       programs = {
         gamemode = {
@@ -38,8 +112,22 @@
           enableRenice = true;
           settings = {
             custom = {
-              start = "${pkgs.libnotify}/bin/notify-send --transient -t 5000 'GameMode' 'Started'";
-              end = "${pkgs.libnotify}/bin/notify-send --transient -t 5000 'GameMode' 'Ended'";
+              start = gamemodeHook {
+                name = "gamemode-start";
+                verb = "start";
+                cpus = reservedSystemCpus;
+                title = "Game mode on";
+                success = "X3D cores reserved for your game";
+                failure = "Couldn't reserve the X3D cores";
+              };
+              end = gamemodeHook {
+                name = "gamemode-end";
+                verb = "stop";
+                cpus = allCpus;
+                title = "Game mode off";
+                success = "All cores available again";
+                failure = "System services are still limited to half the cores";
+              };
             };
           };
         };
@@ -60,6 +148,7 @@
         };
         steam = {
           enable = true;
+          extest.enable = true;
           package = pkgs.steam.override {
             extraEnv = {
               MANGOHUD = 1;

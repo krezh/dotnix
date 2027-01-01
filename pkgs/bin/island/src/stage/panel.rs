@@ -6,6 +6,8 @@ use crate::features;
 pub enum Panel {
     /// The dashboard's overview: every feature's switches and cards together.
     Dashboard,
+    /// Connected peripherals with their live telemetry and actions.
+    Devices,
     Feature(&'static str),
     /// Every feature pop-up with something to show, together, such as an OSD below notification
     /// cards.
@@ -25,11 +27,12 @@ pub enum Grab {
 
 impl Panel {
     /// Feature panels' layers follow these.
-    const ALL: [Panel; 2] = [Panel::Popups, Panel::Dashboard];
+    const ALL: [Panel; 3] = [Panel::Popups, Panel::Dashboard, Panel::Devices];
 
     pub fn name(self) -> &'static str {
         match self {
             Panel::Dashboard => "dashboard",
+            Panel::Devices => "devices",
             Panel::Popups => "popups",
             Panel::Feature(name) => features::panel_of(name).unwrap_or(name),
         }
@@ -40,9 +43,13 @@ impl Panel {
     }
 
     pub fn parse(name: &str) -> Option<Self> {
-        (name == Panel::Dashboard.name())
-            .then_some(Panel::Dashboard)
-            .or_else(|| features::panel_named(name).map(Panel::Feature))
+        if name == Panel::Dashboard.name() {
+            Some(Panel::Dashboard)
+        } else if name == Panel::Devices.name() {
+            Some(Panel::Devices)
+        } else {
+            features::panel_named(name).map(Panel::Feature)
+        }
     }
 
     pub fn layer(self) -> usize {

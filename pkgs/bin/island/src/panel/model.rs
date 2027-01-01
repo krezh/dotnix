@@ -378,8 +378,9 @@ pub struct Warning {
 
 /// How [`Block::Columns`] shares its blocks between columns.
 pub enum Split {
-    /// Cards shared between two columns of about the same height, each named by its title.
-    Balanced,
+    /// Cards shared between two columns of about the same height, each named by its title. With
+    /// `level`, each column's last card stretches so both columns end together.
+    Balanced { level: bool },
     /// The first block this wide and the rest sharing what is left, all this tall, such as a list
     /// beside what is picked in it.
     Lead { width: f32, height: f32 },
@@ -691,7 +692,8 @@ impl Block {
                 }
             }
             // Which column each card goes in follows from which cards there are, in order.
-            Block::Columns(Split::Balanced, blocks) => {
+            Block::Columns(Split::Balanced { level }, blocks) => {
+                level.hash(hasher);
                 for (index, block) in blocks.iter().enumerate() {
                     block.balanced_key(index).hash(hasher);
                     block.hash_shape(hasher);
@@ -867,7 +869,7 @@ impl Block {
             Block::Meters(columns, meters) => {
                 (columns, meters.len()).hash(hasher);
                 for meter in meters {
-                    discriminant(&meter.shape).hash(hasher);
+                    (discriminant(&meter.shape), meter.on_click.is_some()).hash(hasher);
                     if let MeterShape::History { history, .. } = &meter.shape {
                         history.is_some().hash(hasher);
                     }

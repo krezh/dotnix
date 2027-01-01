@@ -4,7 +4,7 @@
 | -------------- | -------------------------------------------- |
 | **Status**     | Proposed                                     |
 | **Date**       | 2026-05-24                                   |
-| **Revised**    | 2026-12-16 (see Revision History)            |
+| **Revised**    | 2026-12-29 (see Revision History)            |
 | **Deciders**   | _TBD_                                        |
 | **Supersedes** | N/A                                          |
 | **Tags**       | infrastructure, storage, zfs, nixos, homelab |
@@ -23,7 +23,7 @@ The server runs TrueNAS 25.10.7 with OpenZFS 2.3.9 and boots by UEFI.
 | Garage web UI 1.1.0 | Same image under Podman, `garage.int.plexuz.xyz`                                                             |
 | Nginx Proxy Manager | `services.nginx` with one Cloudflare DNS-01 certificate. The management UI is dropped.                       |
 | Dozzle 11.5.0       | Dropped: most services no longer run in containers, and their logs are in the journal.                       |
-| Scrutiny            | `services.scrutiny`. Existing history is not migrated.                                                       |
+| Scrutiny            | `services.scrutiny` (`scrutiny.plexuz.xyz`). Existing history is not migrated.                               |
 | tftpd-hpa           | `tftpd` systemd service                                                                                      |
 | Dragonify           | Dropped: it only connects TrueNAS app networks to each other                                                 |
 
@@ -90,7 +90,9 @@ The pool disks are not touched during the OS change. SMB and NFS are re-implemen
 | Snapshots             | `services.sanoid`, replacing TrueNAS periodic snapshot tasks.                                                                                                                                                   |
 | Apps                  | Kept on this host, replaced as listed in the inventory. No app data is migrated. `tank/ix-apps` stays untouched for rollback and is not mounted on NixOS.                                                       |
 | Maintenance           | `services.zfs.autoScrub`, `services.zfs.trim`, and `services.zfs.zed` with Gotify notifications.                                                                                                                |
-| Boot drives           | NixOS takes both Kingston SSDs as a mirrored `rpool` with a bootloader on each. This erases TrueNAS; going back means reinstalling it.                                                                          |
+| UPS                   | `power.ups` NUT netclient monitoring `ups@rpi01.lan.plexuz.xyz` (`nut/password` secret).                                                                                                                        |
+| Auto-deploy           | `services.comin` (GitHub `main`), kept disabled during cutover until the installer's commit with re-keyed secrets is pushed.                                                                                    |
+| Boot drives           | NixOS takes both Kingston SSDs as a mirrored `rpool` (`ashift=12`) with a bootloader on each, installed via the `dotnix-installer` ISO (`magic`). This erases TrueNAS; going back means reinstalling it.        |
 | Network               | `systemd-networkd` with the current static addresses: `bond1` 10.10.0.2/27, 192.168.20.2/24 and 192.168.10.19/24.                                                                                               |
 
 ZFS baseline for the host module:
@@ -113,61 +115,93 @@ ZFS baseline for the host module:
 
 ### Pre-Migration Requirements (Hard Gates)
 
-All must be true before the pool is exported. Failing any gate stops the migration.
+> Optional before starting (not a gate): copy the ~200 GB of irreplaceable data (`tank/media/immich`, `tank/shares`, `tank/k8s/zipline`, `tank/media/paperless`).
 
-1. **Backup** (optional, not a gate): a copy of the irreplaceable data, about 200 GB: `tank/media/immich`, `tank/shares`, `tank/k8s/zipline` and `tank/media/paperless`.
-2. **Pool health**: `zpool status -v tank` reports `ONLINE` with zero read, write and checksum errors.
-3. **Scrub**: completed within the last 30 days with zero errors.
-4. **Disks**: SMART data reviewed for every pool member, with no pre-failure indicators.
-5. **Encryption keys** (if any): exported per dataset, stored in two independent places, and verified with an unload/load cycle. TrueNAS configuration backups no longer contain pool keys (the `pool_keys` option is ignored as of TrueNAS 26), so the config file is not a key backup.
-6. **TrueNAS config**: configuration file downloaded, including secrets.
-7. **Version record**: TrueNAS version, `zfs version`, `zpool get all tank | grep feature@`, and `zpool get altroot tank` plus `zfs get mountpoint tank`. Do not upgrade TrueNAS or click **Upgrade Pool** between this record and the migration.
-8. **ACL inventory**: `zfs get -r -t filesystem acltype,aclmode,xattr tank`. For each `nfsv4` dataset, save its ACL (`nfs4xdr_getfacl <path>`) and write down the POSIX owner, group, mode and any `setfacl` entries that will replace it.
-9. **Share inventory**: every SMB share and NFS export (path, users, options) is already written into the NixOS configuration.
-10. **System dataset** moved off `tank` (System → Advanced Settings → Storage).
-11. **Services stopped**: SMB, NFS and any replication tasks.
-12. **Rollback anchor**: recursive snapshot `tank@final-before-nixos`.
-13. **Apps**: the inventory above is still current, and losing the contents of the `cnpg` and `xilo` buckets is accepted. The S3 key ID and secret used by each client are at hand so they can be imported again. The apps are then stopped together with the services in gate 11 and before the snapshot in gate 12.
-14. **Secrets**: `garage/adminToken`, `cloudflare/dnsToken`, `gotify/zedToken` and `samba/usernameMap` are in `modules/hosts/jotunheim/secrets.sops.yaml`, and jotunheim can decrypt both that file and the shared user secrets in `modules/users/krezh/sops`. Neither has a jotunheim key as a recipient yet, and the matching SSH host key must be placed on the new system during installation.
-15. **Users**: share accounts are declared under neutral names in `modules/hosts/jotunheim/users/shares.nix`: krezh (UID 1000), `share1` (1001) and `share2` (1002), matching the current UIDs. The real login names appear only in the `samba/usernameMap` secret, one `<account> = <login name>` line each. Have each user's SMB password ready, because Samba passwords are not declarative.
+All gates below must be satisfied before `tank` is exported. Failing any gate stops the migration.
 
-Installing NixOS erases the TrueNAS boot mirror. Keep the configuration file from gate 6 and a TrueNAS 25.10.7 installer off the server.
+#### Pre-flight (before downtime)
+
+1. **Pool health**: `zpool status -v tank` reports `ONLINE` with zero read, write and checksum errors.
+2. **Scrub**: completed within the last 30 days with zero errors.
+3. **Disks**: SMART data reviewed for every pool member, with no pre-failure indicators.
+4. **Encryption keys** (if any): exported per dataset, stored in two independent places, and verified with an unload/load cycle. TrueNAS configuration backups no longer contain pool keys (the `pool_keys` option is ignored as of TrueNAS 26), so the config file is not a key backup.
+5. **TrueNAS config**: configuration file downloaded, including secrets.
+6. **Version and dataset record**: record the TrueNAS version, `zfs version`, `zpool get all tank | grep feature@`, `zpool get altroot tank`, `zfs list -r -o name,mountpoint tank`, and `zfs get -r -o name,property,value,source mountpoint tank`. Recording the full tree captures original `tank/shares/*` dataset names and any local child mountpoints for rollback. Do not upgrade TrueNAS or click **Upgrade Pool** between this record and the migration.
+7. **ACL inventory**: `zfs get -r -t filesystem acltype,aclmode,xattr tank`. For each `nfsv4` dataset, save its ACL (`nfs4xdr_getfacl <path>`) and write down the POSIX owner, group, mode and any `setfacl` entries that will replace it.
+8. **Share and network inventory**: every SMB share and NFS export (path, users, options) is written into the NixOS configuration, and all four NIC `PermanentMACAddress` values in `network.nix` are verified against the running TrueNAS host.
+9. **Host activated, secrets populated, and build verified**:
+   - Rename `modules/hosts/_jotunheim` to `modules/hosts/jotunheim` (the `_` prefix excludes it from `scanPath` and `.sops.yaml`).
+   - Add `garage/adminToken`, `cloudflare/dnsToken`, `gotify/zedToken` and `samba/usernameMap` to `modules/hosts/jotunheim/secrets.sops.yaml` (encrypted to your user/YubiKey keys; `magic` adds `system_jotunheim` and re-keys both `secrets.sops.yaml` files during installation).
+   - Verify `nix build .#nixosConfigurations.jotunheim.config.system.build.toplevel` evaluates and builds cleanly, and push to `main` (or expose the repo URL to `magic --repo`).
+   - Have the YubiKey at hand for `magic` to unlock and re-key secrets.
+10. **Users**: share accounts are declared under neutral names in `modules/hosts/jotunheim/users/shares.nix`: krezh (UID 1000), `share1` (1001) and `share2` (1002), matching the current UIDs. The real login names appear only in the `samba/usernameMap` secret, one `<account> = <login name>` line each. Have each user's SMB password ready, because Samba passwords are not declarative.
+11. **Apps**: the inventory above is still current, and losing the contents of the `cnpg` and `xilo` buckets is accepted. The S3 key ID and secret used by each client are at hand so they can be imported again.
+12. **Installer ISO**: build and flash `.#images.x86_64-linux.installer` (`dotnix-installer`), which includes OpenZFS 2.4.x, `disko`, and `magic`.
+
+#### Cutover freeze (start of downtime)
+
+13. **System dataset** moved off `tank` to `boot-pool` (System → Advanced Settings → Storage).
+14. **Clients and services stopped**: stop/drain Kubernetes workloads holding NFS mounts (`media`, `kopia`, `k8s`) so they do not hang or hit stale handles across the cutover, then stop TrueNAS SMB, NFS, apps, and any replication tasks.
+15. **Rollback anchor**: take recursive snapshot `zfs snapshot -r tank@final-before-nixos`.
+
+Installing NixOS erases the TrueNAS boot mirror. Keep the configuration file from gate 5 and a TrueNAS 25.10.7 installer off the server.
 
 ### Migration Procedure (Summary)
 
-1. Satisfy all hard gates.
+1. Satisfy all pre-flight gates (1–12), then run the cutover freeze (13–15).
 2. `zpool export tank` on TrueNAS; confirm with `zpool list`.
 3. Shut down TrueNAS cleanly.
-4. **Dry-run import from the NixOS 26.11 live ISO, before installing anything:**
+4. **Dry-run import from the `dotnix-installer` live ISO, before running `magic`:**
    - `zfs version` reports 2.4.x. If ZFS is not available on the ISO, stop; do not install on faith.
    - `zpool import` lists `tank` as `ONLINE`, with no "unsupported feature" status.
-   - `zpool import -o readonly=on -N tank`, then `zpool status -v tank` and `zfs list -r tank` match the records from gate 7.
+   - `zpool import -o readonly=on -N tank`, then `zpool status -v tank` and `zfs list -r tank` match the records from gate 6.
    - `zpool export tank`.
 
    If any check fails, stop here. TrueNAS is still bootable and nothing has been written.
 
-5. Install NixOS to both Kingston SSDs (`50026B77834EF632` and `50026B77834EE7DD`). Check both serials before running disko; `disk.nix` declares no other disks. TrueNAS is gone from this point on. Then, still in the live environment, run `zpool import -N tank`, `zfs set mountpoint=/mnt/tank tank`, `zfs set mountpoint=none tank/ix-apps`, `zfs create -u tank/garage` and `zpool export tank`, so every service finds its paths on first boot. Finally, run `umount -R /mnt` and `zpool export rpool` before rebooting. Without the export the first boot fails, because `forceImportRoot = false` refuses a pool last used by the installer.
-6. Apply the configuration. The first boot imports `tank`; verify with `zpool status -v tank` and `zfs list -r tank`.
+5. **Install NixOS with `magic`:**
+   - Run `magic` (add `--repo <url>` if installing from a non-`main` branch or local server).
+   - Select `jotunheim`, then unlock with the YubiKey: `magic` generates `/etc/ssh/ssh_host_ed25519_key`, adds `system_jotunheim` to `.sops.yaml`, re-keys `modules/hosts/jotunheim/secrets.sops.yaml` and `modules/users/krezh/sops/secrets.sops.yaml`, stages `/home/krezh/.config/sops/age/keys.txt`, and commits the changes in `/home/krezh/dotnix`.
+   - Select both Kingston SSDs (`50026B77834EF632` and `50026B77834EE7DD`) for `ssd1`/`ssd2`; verify the review screen confirms all `tank` drives are untouched. TrueNAS is gone from this point on.
+   - When `magic` finishes (it already unmounts `/mnt`), press **`q`** (**quit to shell, not Enter/restart**).
+   - Still in the live shell, configure `tank` and export both pools before rebooting:
+     - `zpool import -N tank`
+     - `zfs set mountpoint=/mnt/tank tank`
+     - `zfs set mountpoint=none tank/ix-apps`
+     - `zfs create -u tank/garage`
+     - `zpool export tank`
+     - `zpool export rpool` (`magic` unmounts `/mnt` but does not export ZFS pools; without this export first boot fails because `forceImportRoot = false` refuses a pool last used by the installer).
+   - Reboot and remove the installer drive.
+6. Verify first boot imports `tank` (`zpool status -v tank` and `zfs list -r tank`). Push the commit waiting in `~/dotnix` to GitHub before pulling updates or enabling `services.comin`, because GitHub `main` does not yet have `system_jotunheim` in its secrets.
 7. Check that `/mnt/tank` and `/mnt/tank/garage` are mounted; Garage refuses to start if its dataset is not. Then set up the empty Garage: assign and apply a layout, create the `cnpg` and `xilo` buckets, import the existing access keys with `garage key import`, and allow them on their buckets. Take a fresh CNPG base backup straight away, because the old ones are not carried over.
-8. Take `tank@pre-acl-conversion`. For each `nfsv4` dataset, run `zfs set acltype=posix xattr=sa aclmode=discard tank/<dataset>` and re-apply the ownership and permissions recorded in gate 8 (`chown`, `chmod`, `setfacl`).
+8. Take `zfs snapshot -r tank@pre-acl-conversion`. For each `nfsv4` dataset, run `zfs set acltype=posix xattr=sa aclmode=discard tank/<dataset>` and re-apply the ownership and permissions recorded in gate 7 (`chown`, `chmod`, `setfacl`).
    - About 1,450 files under `tank/shares` are owned by root and reachable only through NFSv4 ACLs, so ownership must be reset. Before anyone connects, use `zfs rename` to rename each user's dataset to its account name (`tank/shares/krezh`, `tank/shares/share1`), then run `chown -R 1000:1000 /mnt/tank/shares/krezh` and `chown -R 1001:1001 /mnt/tank/shares/share1`.
-   - Run `chmod 0711 /mnt/tank/shares` so users can reach their own folder, and keep each user's folder at `0770`. Today's ACLs let every SMB user into every folder; after this, each user reaches only their own.
+   - Run `chmod 0711 /mnt/tank/shares` so users can reach their own folder, and set each user's folder to `0700` (matching `createShareFolder` in `shares.nix`). Today's ACLs let every SMB user into every folder; after this, each user reaches only their own.
    - `share2` has no folder yet. Samba creates it at first login.
    - Set SMB passwords with `smbpasswd -a` for `krezh`, `share1` and `share2`. Users keep logging in with their current names.
 9. `zpool scrub tank` and wait for it to finish with zero errors.
-10. Verify from clients: SMB from Windows/macOS and NFS from Linux, including a write test by every user who needs access. Verify `s3.fast` and `s3.int` with a CI cache read and write and a CNPG backup. Check the cluster's NFS mounts (`media`, `kopia`, `k8s`), all app hostnames, and a ZED test notification in Gotify.
-11. After a soak period with no reason to roll back, mark this ADR **Accepted**, which closes the rollback window. Only then consider `zpool upgrade tank`.
+10. Verify from clients: SMB from Windows/macOS and NFS from Linux, including a write test by every user who needs access. Restart/verify the cluster's NFS mounts (`media`, `kopia`, `k8s`). Verify `s3.fast` and `s3.int` with a CI cache read/write and a CNPG backup, check `garage.int.plexuz.xyz` and `scrutiny.plexuz.xyz`, check NUT UPS monitoring (`upsc ups@rpi01.lan.plexuz.xyz`), and trigger a ZED test notification in Gotify.
+11. Once the `~/dotnix` commit is pushed and verified, re-enable `services.comin`. After a soak period with no reason to roll back, mark this ADR **Accepted**, which closes the rollback window. Only then consider `zpool upgrade tank`.
 
 ### Rollback Plan
 
 The rollback window is open from the export until this ADR is marked Accepted.
 
 1. `zpool export tank` on NixOS.
-2. Reinstall **the same TrueNAS version** recorded in gate 7, not a newer one, and restore the configuration file from gate 6.
+2. Reinstall **the same TrueNAS version** recorded in gate 6, not a newer one, and restore the configuration file from gate 5.
 3. Import `tank` in the TrueNAS UI.
-4. Roll each dataset back to `@final-before-nixos`. This restores file data and the original NFSv4 ACLs, and discards anything written on NixOS, so copy new data off first.
-5. Restore the dataset properties recorded in gates 7 and 8 (`acltype`, `aclmode`, `xattr`, `mountpoint`). For mountpoints that means `zfs inherit mountpoint tank` and `zfs set mountpoint=/.ix-apps tank/ix-apps`. `zfs rollback` reverts data and ACLs but not properties.
-6. If the pool is unrecoverable on both systems, recreate it, restore what was copied in gate 1, if anything, and download the media again.
+4. Roll every dataset back to `@final-before-nixos`. Because `zfs rollback` is not recursive across child datasets and `-r` is needed to drop newer snapshots (`@pre-acl-conversion`, Sanoid), loop over every snapshot:
+   ```sh
+   for snap in $(zfs list -H -t snapshot -o name | grep '@final-before-nixos$'); do
+     zfs rollback -r "$snap"
+   done
+   ```
+   This restores file data and the original NFSv4 ACLs, and discards anything written on NixOS, so copy new data off first.
+5. Undo dataset changes that `zfs rollback` does not revert:
+   - Rename `tank/shares/krezh` and `tank/shares/share1` back to the original names recorded in gate 6 (`zfs rename`).
+   - Destroy newly created datasets (`tank/garage`, and `tank/shares/share2` if created) after copying off any new data (`zfs destroy -r`).
+   - Restore the dataset properties recorded in gates 6 and 7 (`acltype`, `aclmode`, `xattr`, `mountpoint`). For mountpoints that means `zfs inherit mountpoint tank`, `zfs set mountpoint=/.ix-apps tank/ix-apps`, and any other local child mountpoints recorded in gate 6.
+6. If the pool is unrecoverable on both systems, recreate it, restore the optional ~200 GB backup if taken, and download the media again.
 
 Never run `zpool upgrade tank` while the window is open: it can enable features the original TrueNAS version cannot import.
 
@@ -235,6 +269,7 @@ Rejected for added complexity without offsetting benefit. TrueNAS in a VM with H
 - **2026-12-16**: The full backup gate is dropped: 17 TB is not feasible to copy, and the install does not touch `tank`. Copying the irreplaceable data is optional.
 - **2026-12-16**: Share folders are created at first login and follow the Unix account. Accounts use neutral names; real login names are kept in a secret.
 - **2026-12-16**: Boot layout tested in a VM. It boots with both SSDs and with either one alone, provided `rpool` is exported before the first reboot; that step is added.
+- **2026-12-29**: Switched installation to the custom `dotnix-installer` ISO (`magic`) with YubiKey-driven host key generation and re-keying; split hard gates into pre-flight vs cutover freeze (moving the optional 200 GB backup out of the gates); fixed rollback plan for non-recursive `zfs rollback -r`, dataset renames, and newly created datasets; added k8s NFS mount drain; documented NUT, `comin` (disabled until installer commit is pushed), `scrutiny.plexuz.xyz`, and aligned share permissions to `0700`.
 
 ## References
 

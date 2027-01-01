@@ -23,21 +23,22 @@ let
     libxi
     libxrandr
     libxcursor
+    (lib.getLib fontconfig)
   ];
 in
 pkgs.rustPlatform.buildRustPackage (finalAttrs: {
   pname = "serein";
   # renovate: datasource=github-releases depName=ViceVerse-cz/Serein
-  version = "1.0.0-nightly.20261227.147";
+  version = "1.0.0-nightly.20261231.152";
 
   src = pkgs.fetchFromGitHub {
     owner = "ViceVerse-cz";
     repo = "Serein";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-Wy9YDWh1NIMYOu+5gVXQFULJBUwj3m+B8jXvOmt1UUo=";
+    hash = "sha256-YDCapYnlZgNQ5ezMpHnKDf1++FARn0em4k5dN8Mt8O4=";
   };
 
-  cargoHash = "sha256-dLzExMb8eBhmDPUec8hV9WOwhfuyj7Asukd50VyQ6Z0=";
+  cargoHash = "sha256-Z6y9qWrFMWzVXqyHebAfAE0J2O7jMSa7b636FtQeqZ4=";
 
   preConfigure = ''
     ${pkgs.python3.interpreter} .github/release/version.py ${finalAttrs.version}

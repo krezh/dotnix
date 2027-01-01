@@ -79,7 +79,7 @@ impl Island {
             features
                 .iter()
                 .map(|feature| Panel::Feature(feature.name()))
-                .chain([Panel::Dashboard])
+                .chain([Panel::Dashboard, Panel::Devices])
                 .collect()
         });
         let Some(panel) = warm.pop() else {
@@ -95,6 +95,7 @@ impl Island {
         let lent = self.stage.lent.borrow().clone();
         let view = match panel {
             Panel::Dashboard => Some(panels::dashboard(self.stage.dashboard(glyphs, &redraw))),
+            Panel::Devices => Some(panels::devices(self.stage.devices(glyphs, &redraw), glyphs)),
             Panel::Feature(name) => self.stage.feature_panel(name, glyphs, &redraw),
             Panel::Popups => None,
         };
@@ -173,6 +174,10 @@ impl Island {
         let view = match panel {
             Panel::Dashboard => Some(panels::dashboard(
                 self.stage.dashboard(glyphs, &self.redraw),
+            )),
+            Panel::Devices => Some(panels::devices(
+                self.stage.devices(glyphs, &self.redraw),
+                glyphs,
             )),
             Panel::Feature(name) => self.stage.feature_panel(name, glyphs, &self.redraw),
             Panel::Popups => self.stage.popups(glyphs, &self.redraw),

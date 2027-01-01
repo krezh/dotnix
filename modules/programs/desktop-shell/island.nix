@@ -35,6 +35,7 @@
             "audio"
             "headset"
             "zowie"
+            "controller"
             "clock"
             "session"
             "notifications"
@@ -46,6 +47,7 @@
             "audio"
             "headset"
             "zowie"
+            "controller"
           ];
           overFullscreen = [
             "disk"

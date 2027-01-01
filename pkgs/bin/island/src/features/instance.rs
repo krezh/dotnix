@@ -21,7 +21,7 @@ use crate::{
     config::Battery as BatterySettings,
     control::{Reply, Row},
     key::{Key, Modifier},
-    panel::{Mark, PanelView},
+    panel::{Block, Mark, PanelView},
     rim::Rim,
     sync::{Watchers, Watching},
 };
@@ -127,6 +127,7 @@ pub trait AnyFeature {
     fn lead(&self, local: &dyn AnyLocal, mood: Option<&str>) -> Option<Mark>;
     fn dashboard_order(&self) -> u8;
     fn dashboard(&self, p: &mut PanelCx<'_>) -> Dashboard;
+    fn device_cards(&self, p: &mut PanelCx<'_>) -> Vec<Block>;
     fn batteries(&self) -> Vec<Battery>;
     fn suggestion(&self) -> Option<Suggestion>;
     fn inhibits_idle(&self) -> bool;
@@ -262,6 +263,11 @@ impl<F: Surface> AnyFeature for Rc<Instance<F>> {
     fn dashboard(&self, p: &mut PanelCx<'_>) -> Dashboard {
         p.instance = Some(self.clone());
         self.feature.dashboard(&self.state.borrow(), p)
+    }
+
+    fn device_cards(&self, p: &mut PanelCx<'_>) -> Vec<Block> {
+        p.instance = Some(self.clone());
+        self.feature.device_cards(&self.state.borrow(), p)
     }
 
     fn batteries(&self) -> Vec<Battery> {

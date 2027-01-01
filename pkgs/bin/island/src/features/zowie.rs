@@ -6,12 +6,16 @@ use std::{
 use serde_json::Value;
 use tracing::{debug, warn};
 
-use super::{Battery as Power, Feature, Feed, Refreshed, Surface, Wake, WidgetCx};
+use super::{Battery as Power, Feature, Feed, PanelCx, Refreshed, Surface, Wake, WidgetCx};
 use crate::{
     bar_widget::BarWidget,
+    components::card,
     control::{self, Command, Group, Report, Row, Takes},
-    run,
+    panel::{Block, Item, Lead, Mark, Trail, TrailButton},
+    panels, run,
     stage::Panel,
+    theme::PEACH,
+    ui::TITLE_SIZE,
 };
 
 const INTERVAL: Duration = Duration::from_secs(60);
@@ -182,12 +186,64 @@ impl Feature for Zowie {
 }
 
 impl Surface for Zowie {
-    const GLYPHS: &'static [super::GlyphSpec] = &[("mouse", &["mouse"])];
+    const DASHBOARD_ORDER: u8 = 50;
+
+    const GLYPHS: &'static [super::GlyphSpec] =
+        &[("mouse", &["mouse"]), ("zowie-refresh", &["refresh-cw"])];
 
     type Local = ();
 
     fn present(_: &str, state: &Refreshed<Reading>) -> bool {
         matches!(state.value, Reading::Present(_))
+    }
+
+    fn device_cards(&self, state: &Refreshed<Reading>, p: &PanelCx<'_>) -> Vec<Block> {
+        let Reading::Present(battery) = &state.value else {
+            return Vec::new();
+        };
+        let Some(power) = self.batteries(state).pop() else {
+            return Vec::new();
+        };
+        let connection = match battery.power.as_deref() {
+            Some("usb") => "Wired · USB power",
+            Some("external") => "Wired · External power",
+            Some("battery") => "Wired",
+            _ => "Wireless",
+        };
+        let voltage = format!("{:.2} V", battery.voltage_mv as f32 / 1000.0);
+        let refresh = TrailButton {
+            label: None,
+            glyph: p.glyph("zowie-refresh"),
+            turned: false,
+            tint: None,
+            on_click: p.call(Zowie::refresh),
+        };
+        let header = Item {
+            id: "devices-zowie".into(),
+            lead: Some(Lead {
+                mark: p.glyph("mouse").map(|path| Mark::Glyph(path, PEACH)),
+                size: Some(16.0),
+                whole: true,
+                ..Default::default()
+            }),
+            title: power.name.clone(),
+            title_size: Some(TITLE_SIZE),
+            trail: vec![Trail::Button(refresh)],
+            ..Default::default()
+        };
+        vec![Block::Card(
+            None,
+            card::Size::Medium,
+            vec![
+                Block::Item(header, Vec::new()),
+                panels::battery_bar(
+                    "devices-zowie-battery",
+                    format!("{connection} · {voltage}"),
+                    Some(battery.percent),
+                    power.color(),
+                ),
+            ],
+        )]
     }
 
     fn widget(

@@ -1,6 +1,11 @@
 {
   flake.modules.nixos.jotunheim =
-    { config, pkgs, ... }:
+    {
+      config,
+      lib,
+      pkgs,
+      ...
+    }:
     let
       garageDir = "/mnt/tank/garage";
     in
@@ -48,11 +53,6 @@
         };
       };
 
-      systemd.tmpfiles.rules = [
-        "d ${garageDir}/meta 0700 garage garage -"
-        "d ${garageDir}/data 0700 garage garage -"
-      ];
-
       systemd.services.garage = {
         after = [ "zfs-mount.service" ];
         unitConfig.AssertPathIsMountPoint = garageDir;
@@ -60,6 +60,8 @@
           DynamicUser = false;
           User = "garage";
           Group = "garage";
+          ReadWritePaths = lib.mkForce [ garageDir ];
+          ExecStartPre = "+${pkgs.coreutils}/bin/install -d -m 0700 -o garage -g garage ${garageDir}/meta ${garageDir}/data";
           Restart = "on-failure";
         };
       };

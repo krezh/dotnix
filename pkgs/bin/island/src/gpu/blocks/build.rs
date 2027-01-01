@@ -304,7 +304,7 @@ impl Blocks<'_, '_> {
         match block {
             Block::Card(title, size, blocks) => self.card(title, size, blocks, at),
             Block::Row(gap, blocks) => div().flex().gap(gap).children(self.all(blocks, at)),
-            Block::Columns(Split::Balanced, blocks) => self.balanced(blocks, at),
+            Block::Columns(Split::Balanced { level }, blocks) => self.balanced(blocks, level, at),
             Block::Columns(Split::Lead { width, height }, blocks) => {
                 let columns =
                     self.all(blocks, at)
@@ -492,7 +492,7 @@ impl Blocks<'_, '_> {
     }
 
     /// The taller column as short as it can be, each keeping the cards' order.
-    fn balanced(&mut self, blocks: Vec<Block>, at: &str) -> Node {
+    fn balanced(&mut self, blocks: Vec<Block>, stretch: bool, at: &str) -> Node {
         let cards: Vec<Node> = blocks
             .into_iter()
             .enumerate()
@@ -509,16 +509,24 @@ impl Blocks<'_, '_> {
         }
         let level = |cards: Vec<Node>| {
             let last = cards.len().saturating_sub(1);
-            cards
-                .into_iter()
-                .enumerate()
-                .map(move |(index, card)| if index == last { card.grow(1.0) } else { card })
+            cards.into_iter().enumerate().map(move |(index, card)| {
+                if stretch && index == last {
+                    card.grow(1.0)
+                } else {
+                    card
+                }
+            })
         };
         let [left, right] = sides;
-        div()
+        let row = div()
             .flex()
+            .when(!stretch, Node::items_start)
             .gap(card::GAP)
-            .child(div().col().gap(card::GAP).children(level(left)))
-            .child(div().col().gap(card::GAP).children(level(right)))
+            .child(div().col().gap(card::GAP).children(level(left)));
+        if right.is_empty() {
+            row
+        } else {
+            row.child(div().col().gap(card::GAP).children(level(right)))
+        }
     }
 }

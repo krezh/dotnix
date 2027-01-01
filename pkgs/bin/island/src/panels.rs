@@ -8,7 +8,11 @@ use crate::{
     },
     features::{self, Battery},
     glyphs::Glyphs,
-    panel::{Block, Header, Meter, MeterShape, PanelView, SharedString, Split, Warning},
+    panel::{
+        self, Block, Header, Item, Meter, MeterShape, PanelView, SharedString, Slider, Split,
+        Trail, Warning,
+    },
+    stage::Panel,
     theme::{GREEN, RED},
 };
 
@@ -79,8 +83,9 @@ pub(crate) fn titled(
     }
 }
 
-/// Every battery as a ring, as many to a row as fit.
-pub fn batteries_card(batteries: &[Battery], glyphs: &Glyphs) -> Block {
+/// Every device as a ring; clicking the title or any ring opens the Devices view.
+pub fn devices_card(batteries: &[Battery], glyphs: &Glyphs) -> Block {
+    let open = || panel::on(|ui| ui.open(Panel::Devices));
     let rings = batteries
         .iter()
         .map(|battery| Meter {
@@ -90,17 +95,70 @@ pub fn batteries_card(batteries: &[Battery], glyphs: &Glyphs) -> Block {
             level: Some((battery.fraction(), false)),
             color: battery.color(),
             shape: MeterShape::Ring,
+            on_click: Some(open()),
         })
         .collect();
-    let title = card::Title::from("Batteries").glyph(
-        glyphs.get("dashboard-battery").map(Path::to_path_buf),
-        GREEN,
-    );
+    let title = card::Title::from("Devices")
+        .glyph(
+            glyphs.get("dashboard-battery").map(Path::to_path_buf),
+            GREEN,
+        )
+        .opens(open());
     Block::Card(
         Some(title),
         card::Size::Medium,
         vec![Block::Meters(1, rings)],
     )
+}
+
+/// A full-width battery bar with its status detail and percentage.
+pub(crate) fn battery_bar(
+    id: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+    level: Option<u8>,
+    color: u32,
+) -> Block {
+    let amount = level.map_or_else(|| "—".to_owned(), |level| format!("{level}%"));
+    let item = Item {
+        id: id.into(),
+        title: "Battery".into(),
+        detail: detail.into(),
+        trail: vec![Trail::Text(amount.into(), color)],
+        ..Default::default()
+    };
+    let under = level
+        .map(|level| {
+            Block::Slider(Slider {
+                thin: false,
+                bars: None,
+                value: f32::from(level.min(100)) / 100.0,
+                color,
+                signal: None,
+                on_change: None,
+                label: None,
+            })
+        })
+        .into_iter()
+        .collect();
+    Block::Item(item, under)
+}
+
+/// The Devices dashboard view: connected devices as compact cards in two balanced columns.
+pub fn devices(cards: Vec<Block>, glyphs: &Glyphs) -> PanelView {
+    let blocks = if cards.is_empty() {
+        vec![Block::empty_panel(
+            glyphs.get("tab-devices").map(Path::to_path_buf),
+            "No devices connected",
+            "Connect a controller, headset or mouse to see it here.",
+        )]
+    } else {
+        vec![Block::Columns(Split::Balanced { level: false }, cards)]
+    };
+    PanelView {
+        scroll: true,
+        header: Header::Tabs,
+        blocks,
+    }
 }
 
 pub fn battery_warnings(batteries: &[Battery], glyphs: &Glyphs) -> Vec<Warning> {
@@ -126,9 +184,12 @@ pub fn dashboard(dashboard: features::Dashboard) -> PanelView {
     if !dashboard.switches.is_empty() {
         blocks.push(Block::Switches(dashboard.switches));
     }
-    blocks.push(Block::Columns(Split::Balanced, dashboard.cards));
+    blocks.push(Block::Columns(
+        Split::Balanced { level: true },
+        dashboard.cards,
+    ));
     PanelView {
-        scroll: false,
+        scroll: true,
         header: Header::Tabs,
         blocks,
     }

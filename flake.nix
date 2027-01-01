@@ -1,7 +1,7 @@
 {
   description = "Krezh's NixOS Flake";
   nixConfig = {
-    extra-trusted-substituters = [
+    extra-substituters = [
       "https://xilo.plexuz.xyz/c/admin/main"
       "https://nix-community.cachix.org"
       "https://cache.numtide.com"
@@ -28,7 +28,7 @@
     };
 
     nix-cachyos-kernel = {
-      url = "github:krezh/nix-cachyos-kernel/v7.4.0-5";
+      url = "github:krezh/nix-cachyos-kernel/v7.4.0-5.1";
     };
 
     # Do not follow nixpkgs here: chaotic's binary cache is built against its
@@ -105,7 +105,7 @@
     };
 
     zen-browser = {
-      url = "github:0xc000022070/zen-browser-flake/9239ea01dc0f5a652df6a1e3119df34112a11c63";
+      url = "github:0xc000022070/zen-browser-flake/5010e32623de48a08797e7d3f2993af0e61970f3";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         home-manager.follows = "home-manager";
@@ -157,7 +157,7 @@
     };
 
     kauth = {
-      url = "github:krezh/kauth/0.5.0";
+      url = "github:krezh/kauth/0.6.0";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         go-overlay.follows = "go-overlay";

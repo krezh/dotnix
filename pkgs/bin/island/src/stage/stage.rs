@@ -21,7 +21,7 @@ use crate::{
     config,
     features::{self, AnyLocal, Features, IslandInfo, PanelCx},
     glyphs::Glyphs,
-    panel::PanelView,
+    panel::{Block, PanelView},
     panels,
     presence::Presence,
     wm::{Monitor, Snapshot},
@@ -198,7 +198,7 @@ impl Stage {
     pub fn shows_local(&self, name: &str) -> bool {
         match self.mode {
             Mode::Collapsed => false,
-            Mode::Open(Panel::Dashboard) => true,
+            Mode::Open(Panel::Dashboard | Panel::Devices) => true,
             Mode::Open(Panel::Popups) => self.local(name).is_some_and(|local| local.popup()),
             Mode::Open(Panel::Feature(open)) => open == name || self.lent.borrow().contains(name),
         }
@@ -207,7 +207,7 @@ impl Stage {
     /// Whether a change to `name` can change what is open: the dashboard shows only the features
     /// that give it something, and one that gave nothing is asked again.
     pub fn shows_feature(&self, name: &str, glyphs: &Glyphs) -> bool {
-        if self.mode != Mode::Open(Panel::Dashboard) {
+        if !matches!(self.mode, Mode::Open(Panel::Dashboard | Panel::Devices)) {
             return self.shows_local(name);
         }
         let lent = self.lent.borrow().contains(name);
@@ -218,6 +218,12 @@ impl Stage {
         let Some(feature) = self.features.get(name) else {
             return false;
         };
+        if self.mode == Mode::Open(Panel::Devices) {
+            let redraw = Cell::new(None);
+            return !feature
+                .device_cards(&mut self.panel_cx(name, glyphs, &redraw))
+                .is_empty();
+        }
         if feature.dashboard_order() == u8::MAX {
             return !feature.batteries().is_empty();
         }
@@ -545,12 +551,12 @@ impl Stage {
             warnings: panels::battery_warnings(&batteries, glyphs),
             ..features::Dashboard::default()
         };
-        let mut batteries =
-            (!batteries.is_empty()).then(|| panels::batteries_card(&batteries, glyphs));
+        let mut devices_card =
+            (!batteries.is_empty()).then(|| panels::devices_card(&batteries, glyphs));
         let mut shown = HashSet::new();
         for feature in features {
             if feature.dashboard_order() > BATTERIES_ORDER
-                && let Some(card) = batteries.take()
+                && let Some(card) = devices_card.take()
             {
                 all.cards.push(card);
             }
@@ -562,9 +568,26 @@ impl Stage {
             all.cards.extend(part.cards);
             all.warnings.extend(part.warnings);
         }
-        all.cards.extend(batteries);
+        all.cards.extend(devices_card);
         self.shown.replace(shown);
         all
+    }
+
+    /// Every connected device's card for the dashboard's Devices view.
+    pub fn devices(&self, glyphs: &Glyphs, redraw: &Cell<Option<Duration>>) -> Vec<Block> {
+        let mut features: Vec<_> = self.features.iter().collect();
+        features.sort_by_key(|feature| feature.dashboard_order());
+        let mut cards = Vec::new();
+        let mut shown = HashSet::new();
+        for feature in features {
+            let part = feature.device_cards(&mut self.panel_cx(feature.name(), glyphs, redraw));
+            if !part.is_empty() {
+                shown.insert(feature.name());
+            }
+            cards.extend(part);
+        }
+        self.shown.replace(shown);
+        cards
     }
 }
 

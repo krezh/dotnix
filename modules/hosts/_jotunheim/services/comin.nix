@@ -3,8 +3,9 @@
   flake.modules.nixos.jotunheim = {
     imports = [ inputs.comin.nixosModules.comin ];
 
+    # Enable after pushing the dotnix-installer commit (re-keyed secrets) to main.
     services.comin = {
-      enable = true;
+      enable = false;
       remotes = [
         {
           name = "origin";
