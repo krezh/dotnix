@@ -869,16 +869,16 @@
         "nixpkgs": "nixpkgs_3"
       },
       "locked": {
-        "lastModified": 1798288878,
-        "narHash": "sha256-b5dwddd0CBl+s84B8WBhH8ZqVVsa8LwMqW/npuz1FsE=",
+        "lastModified": 1798820902,
+        "narHash": "sha256-2qHJo+LJlTAxCmWG9GO/NtKqEl/Q408dJCzPLp9Dc8g=",
         "owner": "krezh",
         "repo": "nix-cachyos-kernel",
-        "rev": "eb0eeee76c3a9b4039b504726dafa68fcb17cea1",
+        "rev": "b29cce1c9dc5c411d170d241845350681ebfb676",
         "type": "github"
       },
       "original": {
         "owner": "krezh",
-        "ref": "v7.4.0-5",
+        "ref": "v7.4.0-5.1",
         "repo": "nix-cachyos-kernel",
         "type": "github"
       }
