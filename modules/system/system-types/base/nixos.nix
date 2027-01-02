@@ -49,10 +49,12 @@
           ];
           extra-substituters = [
             "https://xilo.plexuz.xyz/c/admin/main"
+            "https://nixsmith.plexuz.xyz/cache/main"
             "https://nix-community.cachix.org"
           ];
           extra-trusted-public-keys = [
             "xilo.plexuz.xyz/admin/main-1:nsKBG8CcrM2riqeEDUHEnsmdBhjGDs8pI6VU1R+4Ag0="
+            "nixsmith-main-1:JYdriqW2OjUL78fxhJsyx/UKc0u0QU9xQ5Dri5ahN5w="
             "nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs="
           ];
         };
