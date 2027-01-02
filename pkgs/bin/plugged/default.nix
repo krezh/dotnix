@@ -26,16 +26,16 @@ in
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "plugged";
   # renovate: datasource=github-releases depName=TriptoAfsin/plugged
-  version = "1.1.0";
+  version = "1.2.0";
 
   src = pkgs.fetchFromGitHub {
     owner = "TriptoAfsin";
     repo = "plugged";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-fhxq4e13TTbsMhe/RQzJMPa0tIX6oXYNHSZn1oUJ3dQ=";
+    hash = "sha256-uKzEMsLul7gRZojFEYT6/3mhGhf1hGZRm0IKHQy2EL0=";
   };
 
-  cargoHash = "sha256-ZTFY0FMtYSj+pLC9reTV6Kuds0mdUjnxt0Nu8XUsbEk=";
+  cargoHash = "sha256-OWSml6l3KCq6V2j1FHoZx6KARJa1LYJM7mIjd8dCl1o=";
 
   postPatch = ''
     substituteInPlace crates/plugged-probe/src/linux.rs \
